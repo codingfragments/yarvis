@@ -249,7 +249,22 @@ pub struct EmailPreview {
     pub subject: String,
     pub sender: String,
     pub summary: String,
+    pub action_needed: Option<String>,
     pub urgency: String,
+    pub link_url: Option<String>,
+    pub received_at: Option<String>,
+    pub tags: Vec<TagBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlackMessagePreview {
+    pub id: i64,
+    pub external_ts: String,
+    pub author: String,
+    pub summary: String,
+    pub urgency: String,
+    pub link_url: Option<String>,
+    pub posted_at: String,
     pub tags: Vec<TagBadge>,
 }
 
@@ -260,6 +275,20 @@ pub struct SlackChannelPreview {
     pub activity_level: String,
     pub summary: String,
     pub message_count: i64,
+    pub link_url: Option<String>,
+    pub tags: Vec<TagBadge>,
+    pub messages: Vec<SlackMessagePreview>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SlackDmPreview {
+    pub id: i64,
+    pub sender: String,
+    pub summary: String,
+    pub action_needed: Option<String>,
+    pub urgency: String,
+    pub link_url: Option<String>,
+    pub posted_at: String,
     pub tags: Vec<TagBadge>,
 }
 
@@ -271,7 +300,22 @@ pub struct IntelPreview {
     pub title: String,
     pub summary: String,
     pub source_name: Option<String>,
+    pub link_url: Option<String>,
+    pub published_at: Option<String>,
     pub tags: Vec<TagBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub date: Option<String>,
+    pub title: String,
+    pub snippet: String,
+    pub subtitle: String,
+    pub link_url: Option<String>,
+    pub doc_id: Option<i64>,
+    pub tab: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -304,6 +348,7 @@ pub struct DayOverview {
     pub questions: Vec<QuestionPreview>,
     pub emails: Vec<EmailPreview>,
     pub slack_channels: Vec<SlackChannelPreview>,
+    pub slack_dms: Vec<SlackDmPreview>,
     pub intel_items: Vec<IntelPreview>,
 }
 

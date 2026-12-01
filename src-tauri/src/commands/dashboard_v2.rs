@@ -10,9 +10,10 @@ use yarvis_core::db::{
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
-    DocumentContent, QuestionPreview, TagRecord,
+    DocumentContent, QuestionPreview, SearchHit, TagRecord,
 };
 use yarvis_core::queries::get_day_overview_response;
+use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
 use yarvis_core::tags::{list_tags, set_tag_pinned};
 
@@ -105,6 +106,18 @@ pub fn dashboard_v2_answer_question(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     answer_question(&conn, question_id, &answer).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_search(
+    db_path: String,
+    query: String,
+    date: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<SearchHit>, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    search_fts(&conn, &query, date.as_deref(), limit.unwrap_or(25)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

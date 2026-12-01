@@ -11,6 +11,7 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
+use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
 use yarvis_core::tags::{
     list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
@@ -62,6 +63,20 @@ enum Commands {
     Questions {
         #[command(subcommand)]
         action: QuestionsAction,
+    },
+    /// Full-text search across briefings, attendees, deep briefs, actions & docs (SQLite FTS5)
+    Search {
+        /// Search query
+        query: String,
+        /// Scope to a single YYYY-MM-DD date (default: all history unless --date given)
+        #[arg(long)]
+        date: Option<String>,
+        /// Maximum hits to return
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp,
@@ -281,6 +296,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Mcp => {
             yarvis_mcp::run_stdio_server(&db_path)?;
+        }
+        Commands::Search {
+            query,
+            date,
+            limit,
+            json,
+        } => {
+            let conn = open_and_migrate(&db_path)?;
+            let hits = search_fts(&conn, &query, date.as_deref(), limit)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&hits)?);
+            } else if hits.is_empty() {
+                println!("No matches for '{query}'.");
+            } else {
+                for h in &hits {
+                    println!(
+                        "[{:<14}] {} ({})",
+                        h.entity_type, h.title, h.subtitle
+                    );
+                }
+            }
         }
         Commands::Actions { action } => {
             let conn = open_and_migrate(&db_path)?;
