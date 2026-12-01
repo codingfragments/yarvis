@@ -19,7 +19,7 @@ The current dashboard reads flat `daily.json`, `question.md`, and `briefing_conf
 - Clean start on the new database — no legacy `daily.json` / `question.md` importer or dual-read fallback.
 
 ### Delivery Principle: Vertical, Testable Prototypes Early
-Rather than building backend, CLI, MCP, and UI in horizontal silos (where nothing is visible until late), we ship **six vertical slices (Slice 0 → Slice 5)**. Every slice runs end-to-end against real SQLite WAL data and is testable in the live Tauri window using a **deterministic v2-native fixture/mockup generator** (`yarvis db seed`).
+Rather than building backend, CLI, MCP, and UI in horizontal silos (where nothing is visible until late), we ship **seven vertical slices (Slice 0 → Slice 6)**. Slices 0–5 run end-to-end against real SQLite WAL data using a **deterministic v2-native fixture/mockup generator** (`yarvis db seed`), while MCP tools and their embedded docs (`yarvis://docs/*`) ship incrementally alongside each slice — culminating in **Slice 6 (Live LLM Harness Cutover)** where your real Claude briefing harness takes over from mock fixtures.
 
 Mockup fixtures may draw realism from existing daily workflows (multi-deal days, conflicts, prep docs, 40+ tags, candidate/company meetings), **without** mirroring or locking us into the old `daily.json` schema.
 
@@ -35,19 +35,25 @@ Yarvis/
 ├── crates/
 │   ├── yarvis-core/               # SQLite (WAL) pool/conn, migrations, domain structs,
 │   │                              # typed queries, filter engine, FTS5, fixture generator
-│   ├── yarvis-cli/                # CLI binary (`yarvis`): db init/migrate/seed/purge/vacuum,
-│   │                              # structured queries, tags admin, docs admin
-│   └── yarvis-mcp/                # MCP server (`yarvis-mcp`): typed domain write/read tools
-│                                  # + embedded schema & workflow documentation resources
-├── src-tauri/                     # Tauri v2 app: embeds yarvis-core, exposes commands,
+│   ├── yarvis-mcp/                # MCP server library: typed domain write/read tools
+│   │                              # + embedded schema & workflow documentation resources
+│   └── yarvis-cli/                # Single headless CLI binary (`yarvis`):
+│                                  # `yarvis db|query|tags|docs ...` + `yarvis mcp` (stdio)
+├── src-tauri/                     # Tauri v2 GUI app (`Yarvis.app`): embeds yarvis-core,
 │                                  # watches SQLite DB/WAL via `notify` → live UI events
 └── src/                           # Svelte 5 UI: modernized Dashboard + Lucide icons +
                                    # compact tag bar + collapsible right rail/inspector
 ```
 
+### Packaging Desktop App + Single `yarvis` CLI/MCP Binary
+- **Two distinct binaries with zero GUI overhead for agents:** `src-tauri` builds the macOS GUI app (`Yarvis.app`), while `crates/yarvis-cli` builds the single headless `yarvis` executable (exposing both CLI subcommands and `yarvis mcp` for Claude / MCP clients).
+- **Single Homebrew install:** `yarvis` is bundled inside `Yarvis.app/Contents/MacOS/yarvis` (or as a Tauri external binary) and exposed on `PATH` via Homebrew Cask’s `binary` stanza (same pattern as VS Code’s `code` or Ghostty’s `ghostty`), so `brew install --cask yarvis` installs both the desktop app and `yarvis` CLI/MCP in one step.
+
 ### Concurrency & Live Updates
-- **SQLite WAL mode:** Opened with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and `PRAGMA busy_timeout = 5000`. Yarvis (read/light writes), `yarvis-cli`, and `yarvis-mcp` (harness writes) operate concurrently across processes without DuckDB-style single-writer lock contention.
-- **Database path:** `~/.yarvis/yarvis.db` (configurable via Yarvis Settings).
+- **SQLite WAL mode:** Opened with `PRAGMA journal_mode = WAL`, `PRAGMA foreign_keys = ON`, and `PRAGMA busy_timeout = 5000`. `Yarvis.app` (read/light writes) and `yarvis` CLI / `yarvis mcp` (harness writes) operate concurrently across processes without DuckDB-style single-writer lock contention.
+- **Default paths (both configurable in Settings):**
+  - SQLite database: `~/.yarvis/yarvis.db`
+  - Managed Markdown docs: `~/.yarvis/docs/` (external briefings/vault notes stay wherever they live and are referenced by full path)
 - **Live push updates:** `src-tauri` watches the DB + `-wal` file with `notify` and emits a debounced `dashboard:updated` Tauri event (~300–500ms debounce) so MCP midday updates appear automatically in the open dashboard within ~1 second. Manual refresh stays available as fallback.
 
 ---
@@ -111,7 +117,7 @@ Routine briefing upserts from MCP **never overwrite user-owned state**:
   - `yarvis docs prune-broken` (flags external `.md` references whose path no longer exists)
 - **Inspection & Admin:** `yarvis query <domain> [--date ...] [--tag ...] [--json]`, `yarvis tags list|add|pin|archive`, `yarvis docs list|register`.
 
-### 4.2 `yarvis-mcp` (Agent Harness Surface)
+### 4.2 `yarvis mcp` (Agent Harness Surface via `yarvis-mcp` crate)
 Designed so the external briefing harness stays thin, type-safe, and self-guided without raw SQL mutations:
 
 - **Embedded Documentation (MCP Resources & Prompts):**
@@ -203,7 +209,7 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 - **Build:**
   - Implement namespaced M:N tag queries (`OR` within namespace, `AND` across namespaces) and per-day tag counts in `yarvis-core`.
   - Build the compact Tag Filter Bar (`+ Filter` shortcut `F`, searchable namespace-grouped popover, active chips, capped pinned/hot-today strip).
-  - Wire `yarvis tags` CLI commands and `upsert_tag` / `list_tags` in `yarvis-mcp`.
+  - Wire `yarvis tags` CLI commands, `upsert_tag` / `list_tags` in `yarvis mcp`, and publish the first embedded MCP doc resource (`yarvis://docs/tagging-conventions`).
 - **Testable checkpoint:** Run `yarvis db seed --scenario tag-stress --tags 80` → filter across multiple namespaces with keyboard only (`F`) → verify zero multi-row chip sprawl and consistent counts across all tabs.
 
 ### Slice 2 — Calendar / Schedule View + Detail Inspector (Flagship Vertical)
@@ -211,36 +217,43 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
   - Implement Calendar queries & mutations in `yarvis-core` (events, attendees, conflicts, `deep_briefs`, `event_updates`, `documents`, cross-linked actions/context).
   - Build the modernized Calendar Agenda list (live `"now"` line, focus gaps, inline conflicts, quick row badges & Join).
   - Build the Right-Hand **Detail Inspector** (Prep & Objectives + `MarkdownViewer` for managed/external docs, `deep_briefs` summary + open, `event_updates` Slack summary cards, rich RSVP attendees, inline checkable related actions).
-  - Implement Calendar MCP tools (`upsert_calendar_event`, `upsert_conflict`, `upsert_deep_brief`, `add_event_update`, `register_document`).
-- **Testable checkpoint:** Open a seeded customer/candidate meeting in the Inspector → inspect attendees, prep, and deep brief → toggle the header timezone switch between **Local** and **Pinned** and verify event times, `"now"` line, and update timestamps convert cleanly from UTC → invoke `add_event_update` via CLI/MCP to attach a midday Slack summary → watch it appear live in the open Inspector.
+  - Implement Calendar MCP tools (`upsert_calendar_event`, `upsert_conflict`, `upsert_deep_brief`, `add_event_update`, `register_document`) and publish the Calendar + Update-Run sections of `yarvis://docs/data-model` and `yarvis://docs/workflows/update-run`.
+- **Testable checkpoint:** Open a seeded customer/candidate meeting in the Inspector → inspect attendees, prep, and deep brief → toggle the header timezone switch between **Local** and **Pinned** and verify event times, `"now"` line, and update timestamps convert cleanly from UTC → invoke `add_event_update` via CLI or a live Claude test session against `yarvis mcp` to attach a midday Slack summary → watch it appear live in the open Inspector.
 
 ### Slice 3 — Right-Hand Actions Rail, Summary Tab & Questions Loop
 - **Build:**
   - Implement durable cross-day `action_items` (done/dismiss/Things dedup) and `questions` (`pending`/`answered`/`processed`) with user-state protection invariants.
   - Build the modernized **Actions Rail** (default right-rail mode, toggles cleanly with Inspector) and **Summary Tab** (Today’s focus, Questions + `QuestionEditor`, compact Fun card).
-  - Implement MCP tools (`upsert_action_item`, `upsert_question`, `mark_question_processed`, `list_open_actions`, `list_answered_questions`).
+  - Implement MCP tools (`upsert_action_item`, `upsert_question`, `mark_question_processed`, `list_open_actions`, `list_answered_questions`) and update `yarvis://docs/data-model` + user-state protection docs.
 - **Testable checkpoint:** Check off an action and answer a question in the UI → switch dates to confirm open actions carry forward → run a simulated morning/update MCP rerun and verify user answers & done states are preserved and readable by MCP.
 
 ### Slice 4 — Email, Slack & Research Tabs + FTS5 Command Palette (`⌘K`)
 - **Build:**
-  - Implement Email, Slack (with message-level tags & active-only toggle), and Research queries + MCP upsert tools.
+  - Implement Email, Slack (with message-level tags & active-only toggle), and Research queries + MCP upsert tools (`upsert_email_item`, `upsert_slack_channel`, `upsert_slack_dm`, `upsert_intel_item`), completing `yarvis://docs/data-model` and `yarvis://docs/workflows/morning-run`.
   - Modernize `EmailTab`, `SlackTab`, and `ResearchTab` under the new visual system and tag filter bar.
   - Wire SQLite `search_fts` into `CommandPalette` (`⌘K`) supporting instant jump to tabs, opening the Event Inspector, opening managed/external docs, and searching across history.
-- **Testable checkpoint:** Multi-tag filter across Email/Slack/Research; search an attendee, deep brief, or Slack snippet via `⌘K` and jump directly to its Inspector or doc.
+- **Testable checkpoint:** Multi-tag filter across Email/Slack/Research; search an attendee, deep brief, or Slack snippet via `⌘K` and jump directly to its Inspector or doc. At the end of Slice 4, `yarvis mcp` has full 5-tab coverage + embedded docs ready for live LLM trials on a scratch DB.
 
-### Slice 5 — MCP Self-Documentation, CLI Purge/Clean, Home Page & Cleanup
+### Slice 5 — CLI Maintenance (`purge`/`clean`), Home Page, Settings & Packaging
 - **Build:**
-  - Complete `yarvis-mcp` embedded documentation resources (`data-model`, `workflows/morning-run`, `workflows/update-run`, `tagging-conventions`) and add automated end-to-end tests simulating a full morning run + midday update run purely through MCP.
+  - Add automated end-to-end MCP tests simulating a full morning run + midday update run purely through `yarvis mcp`.
   - Implement `yarvis db purge` / `vacuum` / `docs prune-broken`.
   - Migrate Home page (`src/routes/+page.svelte`) and Settings (`DashboardSettings.svelte`: `db_path`, `managed_docs_dir`, `timezone_mode`, `pinned_timezone`, `action_done_grace_seconds`) to `yarvis-core`, removing legacy JSON dashboard readers.
-  - Update `CLAUDE.md` to document the new Rust workspace, Lucide icon convention, and modernized dashboard primitives.
-- **Testable checkpoint:** Full clean-room run: `yarvis db init` → populate via `yarvis-mcp` test driver → browse Dashboard + Home page → run `yarvis db purge --older-than 14d --dry-run` → `bun run check` + `cargo test` green.
+  - Wire single `yarvis` binary packaging with `Yarvis.app` (and Homebrew cask `binary` stanza) and update `CLAUDE.md` conventions.
+- **Testable checkpoint:** Full clean-room run: `yarvis db init` → populate via `yarvis mcp` test driver → browse Dashboard + Home page → run `yarvis db purge --older-than 14d --dry-run` → `bun run check` + `cargo test` green.
+
+### Slice 6 — Live LLM Harness Cutover (Exit Mockup Data)
+- **Build:**
+  - Rewrite the external briefing skill/harness (`ai/daily-dashboard-SKILL.md` / Claude runner) to stop emitting `daily.json` and `question.md` and instead read `yarvis://docs/*` and write directly via `yarvis mcp`.
+  - Configure Claude / your agent harness to connect to `yarvis mcp` pointing at the real `~/.yarvis/yarvis.db` (referencing existing external briefing `.md` paths where appropriate, and storing dashboard-only docs in `~/.yarvis/docs/`).
+  - Keep `yarvis db seed` strictly as a developer/CI fixture tool for future UI & regression testing.
+- **Testable checkpoint:** Run a real **morning briefing** with Claude into `~/.yarvis/yarvis.db` → inspect real meetings, deep briefs, actions, questions, email, Slack, and research in Yarvis → check off an action and answer a question → run a real **midday update** attaching a live Slack summary to an upcoming meeting → confirm live push update in the open window and verify user answers/completions are preserved and read back cleanly.
 
 ---
 
-## 7. Review Checkpoints Before Starting Slice 0
+## 7. Resolved Decisions (Ready for Slice 0)
 
-Before kicking off implementation, confirm any adjustments you want on:
-1. **Binary / command naming:** `yarvis` (CLI) and `yarvis-mcp` (MCP server) — or a single binary `yarvis` with `yarvis mcp` subcommand?
-2. **Database & managed docs default paths:** `~/.yarvis/yarvis.db` and `~/.yarvis/docs/` (both configurable in Settings).
-3. **Slice ordering:** Are you happy with tackling **Tag Bar (Slice 1)** and **Calendar + Inspector (Slice 2)** right after the Walking Skeleton (Slice 0)?
+1. **Binary layout:** Single headless `yarvis` binary (`yarvis db|query|tags|docs` + `yarvis mcp`) packaged alongside `Yarvis.app` and exposed on `PATH` via Homebrew Cask `binary` stanza.
+2. **Default paths:** `~/.yarvis/yarvis.db` and `~/.yarvis/docs/` (both configurable in Settings; external briefings/notes stay where they live and are referenced by full path).
+3. **Timestamps & timezones:** Strict UTC (RFC 3339 `Z`) in SQLite; display toggles between OS Local timezone and a Settings-pinned IANA timezone from the Dashboard header.
+4. **Mockup → Live LLM transition:** Static v2-native mock fixtures drive early vertical prototypes (Slices 0–5), embedded MCP docs ship incrementally (Slices 1–4) enabling early live Claude trials as soon as Slice 2/4, and **Slice 6** performs the full live LLM harness cutover.
