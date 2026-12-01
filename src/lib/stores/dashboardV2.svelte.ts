@@ -6,7 +6,8 @@ import type {
 	DayOverviewV2,
 	DbStatus,
 	DbUpdatedPayload,
-	QuestionPreviewV2
+	QuestionPreviewV2,
+	SearchHitV2
 } from '$lib/types/dashboardV2';
 
 export type V2TabKey = 'summary' | 'calendar' | 'email' | 'slack' | 'research';
@@ -285,6 +286,16 @@ export function getDashboardV2Store() {
 			} catch (e) {
 				questionEditor = { ...questionEditor, saving: false, error: String(e) };
 			}
+		},
+
+		async search(query: string, allHistory = false): Promise<SearchHitV2[]> {
+			if (!activeDbPath || !isTauri()) return [];
+			return v2Service.searchFts(
+				activeDbPath,
+				query,
+				allHistory ? null : selectedDate,
+				30
+			);
 		},
 
 		async openDocument(docId: number, fallbackTitle = 'Document') {

@@ -3,17 +3,21 @@
 	import { Database, Sparkles } from 'lucide-svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
-	import { isTauri } from '$lib/services/tauri';
+	import { isTauri, openUrl } from '$lib/services/tauri';
 	import { resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import type { SearchHitV2 } from '$lib/types/dashboardV2';
 	import MarkdownViewer from '$lib/components/dashboard/MarkdownViewer.svelte';
 	import V2Header from '$lib/components/dashboard/v2/V2Header.svelte';
 	import V2TabStrip from '$lib/components/dashboard/v2/V2TabStrip.svelte';
 	import V2TagFilterBar from '$lib/components/dashboard/v2/V2TagFilterBar.svelte';
-	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
 	import V2SummaryTab from '$lib/components/dashboard/v2/V2SummaryTab.svelte';
 	import V2CalendarTab from '$lib/components/dashboard/v2/V2CalendarTab.svelte';
+	import V2EmailTab from '$lib/components/dashboard/v2/V2EmailTab.svelte';
+	import V2SlackTab from '$lib/components/dashboard/v2/V2SlackTab.svelte';
+	import V2ResearchTab from '$lib/components/dashboard/v2/V2ResearchTab.svelte';
 	import V2RightRail from '$lib/components/dashboard/v2/V2RightRail.svelte';
 	import V2QuestionEditor from '$lib/components/dashboard/v2/V2QuestionEditor.svelte';
+	import V2CommandPalette from '$lib/components/dashboard/v2/V2CommandPalette.svelte';
 
 	const store = getDashboardV2Store();
 	const settings = getSettingsStore();
@@ -25,6 +29,7 @@
 
 	const latestRun = $derived(store.overview?.runs[0] ?? null);
 
+	let paletteOpen = $state(false);
 	let stopWatch: (() => void) | null = null;
 	let watchedPath = '';
 
@@ -33,7 +38,19 @@
 		if ((V2_TAB_KEYS as readonly string[]).includes(h)) {
 			store.activeTab = h as V2TabKey;
 		}
+
+		const onKey = (e: KeyboardEvent) => {
+			if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+				// Defer to MarkdownViewer or QuestionEditor when a modal is already open
+				if (store.docViewer.open || store.questionEditor.open) return;
+				e.preventDefault();
+				paletteOpen = !paletteOpen;
+			}
+		};
+		window.addEventListener('keydown', onKey);
+
 		return () => {
+			window.removeEventListener('keydown', onKey);
 			stopWatch?.();
 			stopWatch = null;
 		};
@@ -73,6 +90,48 @@
 		const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
 		await store.triggerMiddayUpdate(dbPath);
 	}
+
+	async function handleSearchSelect(hit: SearchHitV2, openExternal: boolean) {
+		paletteOpen = false;
+
+		if (openExternal && hit.link_url) {
+			void openUrl(hit.link_url);
+			return;
+		}
+
+		// Open registered markdown documents directly in MarkdownViewer
+		if ((hit.entity_type === 'document' || hit.entity_type === 'deep_brief') && hit.doc_id) {
+			await store.openDocument(hit.doc_id, hit.title);
+			return;
+		}
+
+		// Switch date if the hit belongs to another briefing day
+		if (hit.date && hit.date !== store.selectedDate && store.availableDates.includes(hit.date)) {
+			await store.selectDate(hit.date);
+		}
+
+		if (hit.entity_type === 'calendar_event') {
+			store.activeTab = 'calendar';
+			await store.inspectEvent(hit.entity_id);
+			return;
+		}
+
+		if (hit.entity_type === 'action_item') {
+			store.showActionsRail();
+			return;
+		}
+
+		if (hit.entity_type === 'question') {
+			store.activeTab = 'summary';
+			const match = store.overview?.questions.find((q) => q.id === hit.entity_id);
+			if (match) store.openQuestionEditor(match);
+			return;
+		}
+
+		if ((V2_TAB_KEYS as readonly string[]).includes(hit.tab)) {
+			store.activeTab = hit.tab as V2TabKey;
+		}
+	}
 </script>
 
 <!-- Locked to exact viewport minus layout fixed top bar (3.5rem) + bottom status bar (2.5rem) -->
@@ -94,6 +153,7 @@
 			onNextDate={() => void store.nextDate()}
 			onGoToLatest={() => void store.goToLatest()}
 			onToggleTimezoneMode={() => void toggleTimezoneMode()}
+			onOpenSearch={() => (paletteOpen = true)}
 			onRefresh={() => void handleRefresh()}
 			onToggleRightRail={() => store.toggleRightRail()}
 		/>
@@ -108,7 +168,8 @@
 			<p class="mt-1.5 text-xs text-base-content/65 leading-relaxed">
 				Dashboard v2 reads directly from SQLite WAL via Tauri commands. Run
 				<code class="px-1 py-0.5 rounded bg-base-300 font-mono">mise run dev</code> to test live
-				SQLite queries, high-scale tag filtering, Calendar Inspector, Actions, and WAL push updates.
+				SQLite queries, high-scale tag filtering, Calendar Inspector, FTS5 search, and WAL push
+				updates.
 			</p>
 		</div>
 	{:else if store.error}
@@ -202,129 +263,33 @@
 						onClearTags={() => void store.clearTags()}
 					/>
 				{:else if store.activeTab === 'email'}
-					<div class="flex flex-col gap-2 max-w-4xl">
-						{#if ov.emails.length === 0}
-							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
-								<span>
-									{store.hasActiveFilters
-										? 'No emails match the active tag filters.'
-										: 'No emails for this day.'}
-								</span>
-								{#if store.hasActiveFilters}
-									<button
-										type="button"
-										class="btn btn-xs btn-ghost text-primary"
-										onclick={() => void store.clearTags()}
-									>
-										Clear filters
-									</button>
-								{/if}
-							</div>
-						{:else}
-							{#each ov.emails as em (em.id)}
-								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-sm font-medium text-base-content/95">{em.subject}</span>
-										<span
-											class="badge badge-xs font-mono {em.bucket === 'act_today'
-												? 'badge-warning badge-soft'
-												: 'badge-ghost'}"
-										>
-											{em.bucket}
-										</span>
-									</div>
-									<div class="text-xs text-base-content/50">{em.sender}</div>
-									<p class="text-xs text-base-content/75 leading-relaxed">{em.summary}</p>
-									<V2TagPills
-										tags={em.tags}
-										selectedTagIds={store.selectedTagIds}
-										onToggleTag={(id) => void store.toggleTag(id)}
-									/>
-								</div>
-							{/each}
-						{/if}
-					</div>
+					<V2EmailTab
+						emails={ov.emails}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						displayZone={displayTz.zone}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+					/>
 				{:else if store.activeTab === 'slack'}
-					<div class="flex flex-col gap-2 max-w-4xl">
-						{#if ov.slack_channels.length === 0}
-							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
-								<span>
-									{store.hasActiveFilters
-										? 'No Slack channels match the active tag filters.'
-										: 'No Slack updates for this day.'}
-								</span>
-								{#if store.hasActiveFilters}
-									<button
-										type="button"
-										class="btn btn-xs btn-ghost text-primary"
-										onclick={() => void store.clearTags()}
-									>
-										Clear filters
-									</button>
-								{/if}
-							</div>
-						{:else}
-							{#each ov.slack_channels as ch (ch.id)}
-								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-sm font-medium font-mono text-base-content/95">
-											{ch.channel_name}
-										</span>
-										<span class="text-xs font-mono text-base-content/55">
-											{ch.activity_level} · {ch.message_count} msgs
-										</span>
-									</div>
-									<p class="text-xs text-base-content/75 leading-relaxed">{ch.summary}</p>
-									<V2TagPills
-										tags={ch.tags}
-										selectedTagIds={store.selectedTagIds}
-										onToggleTag={(id) => void store.toggleTag(id)}
-									/>
-								</div>
-							{/each}
-						{/if}
-					</div>
+					<V2SlackTab
+						channels={ov.slack_channels}
+						dms={ov.slack_dms}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						displayZone={displayTz.zone}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+					/>
 				{:else if store.activeTab === 'research'}
-					<div class="flex flex-col gap-2 max-w-4xl">
-						{#if ov.intel_items.length === 0}
-							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
-								<span>
-									{store.hasActiveFilters
-										? 'No research items match the active tag filters.'
-										: 'No research items for this day.'}
-								</span>
-								{#if store.hasActiveFilters}
-									<button
-										type="button"
-										class="btn btn-xs btn-ghost text-primary"
-										onclick={() => void store.clearTags()}
-									>
-										Clear filters
-									</button>
-								{/if}
-							</div>
-						{:else}
-							{#each ov.intel_items as item (item.id)}
-								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="text-sm font-medium text-base-content/95">{item.title}</span>
-										<span class="badge badge-xs badge-ghost font-mono">{item.category_label}</span>
-									</div>
-									<p class="text-xs text-base-content/75 leading-relaxed">{item.summary}</p>
-									<div class="flex items-center justify-between gap-2 flex-wrap">
-										<V2TagPills
-											tags={item.tags}
-											selectedTagIds={store.selectedTagIds}
-											onToggleTag={(id) => void store.toggleTag(id)}
-										/>
-										{#if item.source_name}
-											<span class="text-xs text-base-content/45">{item.source_name}</span>
-										{/if}
-									</div>
-								</div>
-							{/each}
-						{/if}
-					</div>
+					<V2ResearchTab
+						items={ov.intel_items}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						displayZone={displayTz.zone}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+					/>
 				{/if}
 			</main>
 
@@ -381,4 +346,13 @@
 	error={store.questionEditor.error}
 	onSave={(ans) => void store.saveQuestionAnswer(ans)}
 	onClose={() => store.closeQuestionEditor()}
+/>
+
+<!-- SQLite FTS5 Command Palette (⌘K) -->
+<V2CommandPalette
+	open={paletteOpen}
+	selectedDate={store.selectedDate}
+	onSearch={(q, all) => store.search(q, all)}
+	onSelect={(hit, ext) => void handleSearchSelect(hit, ext)}
+	onClose={() => (paletteOpen = false)}
 />
