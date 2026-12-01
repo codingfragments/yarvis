@@ -1,0 +1,192 @@
+use crate::models::{DbStatus, TableCounts};
+use crate::time::now_utc;
+use crate::Result;
+use rusqlite::{Connection, OptionalExtension};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const MIGRATIONS: &[(i64, &str, &str)] = &[(
+    1,
+    "0001_initial",
+    include_str!("../migrations/0001_initial.sql"),
+)];
+
+pub fn default_data_dir() -> PathBuf {
+    dirs::home_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join(".yarvis")
+}
+
+pub fn default_db_path() -> PathBuf {
+    default_data_dir().join("yarvis.db")
+}
+
+pub fn default_managed_docs_dir() -> PathBuf {
+    default_data_dir().join("docs")
+}
+
+/// Expand a leading `~` or `~/` to the user's home directory.
+pub fn expand_tilde(path: &str) -> PathBuf {
+    let trimmed = path.trim();
+    if trimmed == "~" {
+        return dirs::home_dir().unwrap_or_else(|| PathBuf::from(trimmed));
+    }
+    if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            return home.join(rest);
+        }
+    }
+    PathBuf::from(trimmed)
+}
+
+/// Open (creating parent directories if needed) and configure SQLite in WAL mode.
+pub fn open_db<P: AsRef<Path>>(path: P) -> Result<Connection> {
+    let path = path.as_ref();
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let conn = Connection::open(path)?;
+    configure_connection(&conn)?;
+    Ok(conn)
+}
+
+/// Open an in-memory SQLite database configured like production (for tests).
+pub fn open_memory_db() -> Result<Connection> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;",
+    )?;
+    Ok(conn)
+}
+
+fn configure_connection(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA foreign_keys = ON;
+         PRAGMA busy_timeout = 5000;
+         PRAGMA synchronous = NORMAL;",
+    )?;
+    Ok(())
+}
+
+/// Apply all pending schema migrations inside transactions. Returns the latest applied version.
+pub fn migrate(conn: &Connection) -> Result<i64> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+        );",
+    )?;
+
+    let current: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| r.get(0),
+    )?;
+
+    let mut latest = current;
+    for &(version, name, sql) in MIGRATIONS {
+        if version > current {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute_batch(sql)?;
+            tx.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![version, name, now_utc()],
+            )?;
+            tx.commit()?;
+            latest = version;
+        }
+    }
+
+    Ok(latest)
+}
+
+/// Open the database and ensure all migrations are applied.
+pub fn open_and_migrate<P: AsRef<Path>>(path: P) -> Result<Connection> {
+    let conn = open_db(path)?;
+    migrate(&conn)?;
+    Ok(conn)
+}
+
+pub fn db_status<P: AsRef<Path>>(conn: &Connection, path: P) -> Result<DbStatus> {
+    let path_ref = path.as_ref();
+    let journal_mode: String = conn.query_row("PRAGMA journal_mode", [], |r| r.get(0))?;
+    let schema_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let file_size_bytes = fs::metadata(path_ref).map(|m| m.len()).unwrap_or(0);
+
+    let count = |table: &str| -> i64 {
+        conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap_or(0)
+    };
+
+    let latest_date: Option<String> = conn
+        .query_row("SELECT MAX(date) FROM briefing_days", [], |r| r.get(0))
+        .optional()?
+        .flatten();
+
+    let latest_run_at: Option<String> = conn
+        .query_row(
+            "SELECT COALESCE(completed_at, started_at) FROM briefing_runs ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+
+    Ok(DbStatus {
+        db_path: path_ref.to_string_lossy().to_string(),
+        exists: path_ref.exists(),
+        journal_mode,
+        schema_version,
+        file_size_bytes,
+        latest_date,
+        latest_run_at,
+        counts: TableCounts {
+            days: count("briefing_days"),
+            runs: count("briefing_runs"),
+            tags: count("tags"),
+            documents: count("documents"),
+            calendar_events: count("calendar_events"),
+            event_updates: count("event_updates"),
+            deep_briefs: count("deep_briefs"),
+            action_items: count("action_items"),
+            questions: count("questions"),
+            email_items: count("email_items"),
+            slack_channels: count("slack_channels"),
+            intel_items: count("intel_items"),
+        },
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn wal_mode_and_idempotent_migrations() {
+        let dir = tempdir().unwrap();
+        let db_file = dir.path().join("test.db");
+        let conn = open_and_migrate(&db_file).unwrap();
+        let v1 = migrate(&conn).unwrap();
+        let v2 = migrate(&conn).unwrap();
+        assert_eq!(v1, 1);
+        assert_eq!(v2, 1);
+
+        let status = db_status(&conn, &db_file).unwrap();
+        assert_eq!(status.journal_mode.to_lowercase(), "wal");
+        assert_eq!(status.schema_version, 1);
+        assert!(status.exists);
+    }
+}

@@ -14,7 +14,13 @@ export interface Settings {
 	auto_refresh_enabled: boolean;
 	auto_refresh_interval_minutes: number;
 	action_done_grace_seconds: number;
+	db_path: string;
+	managed_docs_dir: string;
+	timezone_mode: 'local' | 'pinned' | string;
+	pinned_timezone: string;
 }
+
+export * from './dashboardV2';
 
 export interface DateEntry {
 	key: string;
