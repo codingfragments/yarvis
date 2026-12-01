@@ -17,7 +17,11 @@ const DEFAULT_SETTINGS: Settings = {
 	daily_src_dir: '~/claude-chats/src/daily',
 	auto_refresh_enabled: true,
 	auto_refresh_interval_minutes: 5,
-	action_done_grace_seconds: 3
+	action_done_grace_seconds: 3,
+	db_path: '~/.yarvis/yarvis.db',
+	managed_docs_dir: '~/.yarvis/docs',
+	timezone_mode: 'local',
+	pinned_timezone: 'UTC'
 };
 
 let settings = $state<Settings>({ ...DEFAULT_SETTINGS });
