@@ -18,6 +18,7 @@
 		mode: RightRailMode;
 		openActions: ActionItemPreviewV2[];
 		completedActions: ActionItemPreviewV2[];
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		eventDetail: CalendarEventDetailV2 | null;
 		detailLoading: boolean;
 		detailError: string | null;
@@ -42,6 +43,7 @@
 		mode,
 		openActions,
 		completedActions,
+		highlightedItem = null,
 		eventDetail,
 		detailLoading,
 		detailError,
@@ -208,6 +210,7 @@
 		<V2ActionsRail
 			{openActions}
 			{completedActions}
+			{highlightedItem}
 			{selectedTagIds}
 			{hasActiveFilters}
 			onToggleDone={onToggleActionDone}

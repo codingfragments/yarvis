@@ -5,6 +5,7 @@
 		Calendar,
 		CheckSquare,
 		Compass,
+		CornerDownLeft,
 		ExternalLink,
 		FileText,
 		HelpCircle,
@@ -33,6 +34,7 @@
 	let loading = $state(false);
 	let activeIdx = $state(0);
 	let inputEl: HTMLInputElement | undefined = $state();
+	let listEl: HTMLDivElement | undefined = $state();
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let reqSeq = 0;
 
@@ -44,6 +46,50 @@
 			void tick().then(() => inputEl?.focus());
 		}
 	});
+
+	// Reliable global keyboard navigation while the palette is open
+	$effect(() => {
+		if (!open) return;
+
+		const onWinKey = (e: KeyboardEvent) => {
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (results.length > 0) {
+					activeIdx = (activeIdx + 1) % results.length;
+					scrollActiveIntoView();
+				}
+			} else if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				e.stopPropagation();
+				if (results.length > 0) {
+					activeIdx = (activeIdx - 1 + results.length) % results.length;
+					scrollActiveIntoView();
+				}
+			} else if (e.key === 'Enter') {
+				const hit = results[activeIdx];
+				if (hit) {
+					e.preventDefault();
+					e.stopPropagation();
+					onSelect(hit, e.metaKey || e.ctrlKey);
+				}
+			} else if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
+				onClose();
+			}
+		};
+
+		window.addEventListener('keydown', onWinKey, true);
+		return () => window.removeEventListener('keydown', onWinKey, true);
+	});
+
+	function scrollActiveIntoView() {
+		void tick().then(() => {
+			const row = listEl?.querySelector(`[data-hit-idx="${activeIdx}"]`) as HTMLElement | null;
+			row?.scrollIntoView({ block: 'nearest' });
+		});
+	}
 
 	$effect(() => {
 		if (!open) return;
@@ -69,21 +115,35 @@
 			} finally {
 				if (seq === reqSeq) loading = false;
 			}
-		}, 120);
+		}, 100);
 	});
 
-	function handleKeydown(e: KeyboardEvent) {
-		if (e.key === 'ArrowDown') {
-			e.preventDefault();
-			if (results.length > 0) activeIdx = (activeIdx + 1) % results.length;
-		} else if (e.key === 'ArrowUp') {
-			e.preventDefault();
-			if (results.length > 0) activeIdx = (activeIdx - 1 + results.length) % results.length;
-		} else if (e.key === 'Enter') {
-			e.preventDefault();
-			const hit = results[activeIdx];
-			if (hit) onSelect(hit, e.metaKey || e.ctrlKey);
+	const queryTokens = $derived(
+		query
+			.trim()
+			.split(/[^a-zA-Z0-9_]+/)
+			.map((t) => t.trim())
+			.filter((t) => t.length >= 2)
+	);
+
+	function highlightParts(text: string): { text: string; match: boolean }[] {
+		if (!text || queryTokens.length === 0) return [{ text, match: false }];
+		const escaped = queryTokens.map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+		const re = new RegExp(`(${escaped.join('|')})`, 'gi');
+		const parts: { text: string; match: boolean }[] = [];
+		let last = 0;
+		for (const m of text.matchAll(re)) {
+			const idx = m.index ?? 0;
+			if (idx > last) {
+				parts.push({ text: text.slice(last, idx), match: false });
+			}
+			parts.push({ text: m[0], match: true });
+			last = idx + m[0].length;
 		}
+		if (last < text.length) {
+			parts.push({ text: text.slice(last), match: false });
+		}
+		return parts.length > 0 ? parts : [{ text, match: false }];
 	}
 
 	function kindLabel(t: string): string {
@@ -112,7 +172,7 @@
 	}
 </script>
 
-<Overlay {open} {onClose} onKeydown={handleKeydown} ariaLabel="Search dashboard">
+<Overlay {open} {onClose} placement="top" ariaLabel="Search dashboard">
 	{#snippet header()}
 		<div class="flex items-center gap-2.5 px-4 py-3 border-b border-base-content/10 shrink-0">
 			<Search class="w-4 h-4 text-primary shrink-0" />
@@ -155,7 +215,7 @@
 		</div>
 	{/snippet}
 
-	<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 max-h-[26rem]">
+	<div bind:this={listEl} class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2 max-h-[26rem]">
 		{#if query.trim().length < 2}
 			<div class="py-10 text-center text-xs text-base-content/45 flex flex-col items-center gap-1.5">
 				<span>Type at least 2 characters to search SQLite FTS5.</span>
@@ -179,13 +239,16 @@
 				{/if}
 			</div>
 		{:else}
-			<div class="flex flex-col gap-1">
+			<div class="flex flex-col gap-1" role="listbox" aria-label="Search results">
 				{#each results as hit, idx (`${hit.entity_type}-${hit.entity_id}`)}
 					{@const active = idx === activeIdx}
 					<button
 						type="button"
+						role="option"
+						aria-selected={active}
+						data-hit-idx={idx}
 						class="w-full text-left rounded-lg px-3 py-2 flex items-start justify-between gap-3 transition-colors cursor-pointer {active
-							? 'bg-primary/12 border border-primary/35'
+							? 'bg-primary/20 border border-primary/50 ring-1 ring-primary/35'
 							: 'border border-transparent hover:bg-base-200/70'}"
 						onmouseenter={() => (activeIdx = idx)}
 						onclick={(e) => onSelect(hit, e.metaKey || e.ctrlKey)}
@@ -214,24 +277,49 @@
 							<div class="min-w-0 flex-1">
 								<div class="flex items-center gap-2">
 									<span class="text-xs font-semibold text-base-content/95 truncate">
-										{hit.title}
+										{#each highlightParts(hit.title) as seg}
+											{#if seg.match}
+												<mark class="bg-warning/35 text-base-content rounded px-0.5 font-semibold"
+													>{seg.text}</mark
+												>
+											{:else}
+												{seg.text}
+											{/if}
+										{/each}
 									</span>
 									<span class="badge badge-xs badge-ghost font-mono shrink-0">
 										{kindLabel(hit.entity_type)}
 									</span>
 								</div>
-								<div class="text-[11px] text-base-content/50 truncate mt-0.5">{hit.subtitle}</div>
+								<div class="text-[11px] text-base-content/55 truncate mt-0.5">{hit.subtitle}</div>
 								{#if hit.snippet}
-									<p class="text-[11px] text-base-content/65 line-clamp-1 mt-0.5">{hit.snippet}</p>
+									<p class="text-[11px] text-base-content/75 line-clamp-1 mt-0.5">
+										{#each highlightParts(hit.snippet) as seg}
+											{#if seg.match}
+												<mark class="bg-warning/35 text-base-content rounded px-0.5 font-medium"
+													>{seg.text}</mark
+												>
+											{:else}
+												{seg.text}
+											{/if}
+										{/each}
+									</p>
 								{/if}
 							</div>
 						</div>
 
-						{#if hit.link_url}
-							<span class="text-base-content/35 shrink-0 pt-0.5" title="⌘+Enter to open external URL">
-								<ExternalLink class="w-3.5 h-3.5" />
-							</span>
-						{/if}
+						<div class="flex items-center gap-1.5 shrink-0 pt-0.5">
+							{#if hit.link_url}
+								<span class="text-base-content/35" title="⌘+Enter to open external URL">
+									<ExternalLink class="w-3.5 h-3.5" />
+								</span>
+							{/if}
+							{#if active}
+								<span class="text-primary" aria-hidden="true">
+									<CornerDownLeft class="w-3.5 h-3.5" />
+								</span>
+							{/if}
+						</div>
 					</button>
 				{/each}
 			</div>
@@ -243,7 +331,7 @@
 			class="px-4 py-2 border-t border-base-content/10 shrink-0 flex items-center justify-between text-[11px] text-base-content/45"
 		>
 			<span>SQLite FTS5 · {results.length} hit{results.length === 1 ? '' : 's'}</span>
-			<span class="font-mono">↑↓ · ↵ open · ⌘↵ link · Esc</span>
+			<span class="font-mono">↑↓ move · ↵ jump · ⌘↵ link · Esc</span>
 		</footer>
 	{/snippet}
 </Overlay>

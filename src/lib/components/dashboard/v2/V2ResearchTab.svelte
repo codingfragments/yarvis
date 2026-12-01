@@ -7,6 +7,7 @@
 
 	interface Props {
 		items: IntelPreviewV2[];
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
@@ -16,6 +17,7 @@
 
 	let {
 		items,
+		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
@@ -83,8 +85,12 @@
 
 				<div class="flex flex-col gap-2">
 					{#each group.items as item (item.id)}
+						{@const isFound = highlightedItem?.entityType === 'intel_item' && highlightedItem?.entityId === item.id}
 						<article
-							class="rounded-xl bg-base-200/45 border border-base-content/10 px-3.5 py-3 flex flex-col gap-1.5"
+							data-v2-item="intel_item-{item.id}"
+							class="rounded-xl border px-3.5 py-3 flex flex-col gap-1.5 transition-all {isFound
+								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+								: 'bg-base-200/45 border-base-content/10'}"
 						>
 							<div class="flex items-start justify-between gap-3">
 								<h3 class="text-sm font-medium text-base-content/95 leading-snug">

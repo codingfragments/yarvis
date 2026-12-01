@@ -16,6 +16,7 @@
 	interface Props {
 		channels: SlackChannelPreviewV2[];
 		dms: SlackDmPreviewV2[];
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
@@ -26,6 +27,7 @@
 	let {
 		channels,
 		dms,
+		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
@@ -34,6 +36,15 @@
 	}: Props = $props();
 
 	let activeOnly = $state(true);
+
+	$effect(() => {
+		if (highlightedItem?.entityType === 'slack_channel') {
+			const target = channels.find((c) => c.id === highlightedItem.entityId);
+			if (target && target.message_count === 0 && target.messages.length === 0) {
+				activeOnly = false;
+			}
+		}
+	});
 
 	const visibleChannels = $derived(
 		activeOnly
@@ -86,8 +97,12 @@
 
 				<div class="flex flex-col gap-2">
 					{#each dms as dm (dm.id)}
+						{@const isFound = highlightedItem?.entityType === 'slack_dm' && highlightedItem?.entityId === dm.id}
 						<article
-							class="rounded-xl bg-base-200/50 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5"
+							data-v2-item="slack_dm-{dm.id}"
+							class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all {isFound
+								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+								: 'bg-base-200/50 border-base-content/10'}"
 						>
 							<div class="flex items-center justify-between gap-2">
 								<div class="flex items-center gap-2">
@@ -157,8 +172,12 @@
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each visibleChannels as ch (ch.id)}
+						{@const isFound = highlightedItem?.entityType === 'slack_channel' && highlightedItem?.entityId === ch.id}
 						<article
-							class="rounded-xl bg-base-200/45 border border-base-content/10 px-3.5 py-3 flex flex-col gap-2"
+							data-v2-item="slack_channel-{ch.id}"
+							class="rounded-xl border px-3.5 py-3 flex flex-col gap-2 transition-all {isFound
+								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+								: 'bg-base-200/45 border-base-content/10'}"
 						>
 							<div class="flex items-center justify-between gap-2 flex-wrap">
 								<div class="flex items-center gap-2 min-w-0">
@@ -196,7 +215,13 @@
 							{#if ch.messages.length > 0}
 								<div class="mt-0.5 pt-2 border-t border-base-content/10 flex flex-col gap-1.5">
 									{#each ch.messages as msg (msg.id)}
-										<div class="rounded-lg bg-base-300/35 px-2.5 py-2 flex flex-col gap-1">
+										{@const isMsgFound = highlightedItem?.entityType === 'slack_message' && highlightedItem?.entityId === msg.id}
+										<div
+											data-v2-item="slack_message-{msg.id}"
+											class="rounded-lg px-2.5 py-2 flex flex-col gap-1 transition-all {isMsgFound
+												? 'bg-primary/20 ring-2 ring-primary/55'
+												: 'bg-base-300/35'}"
+										>
 											<div class="flex items-center justify-between gap-2 text-xs">
 												<span class="font-medium text-base-content/90">{msg.author}</span>
 												<div class="flex items-center gap-2 shrink-0">

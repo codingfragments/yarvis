@@ -14,6 +14,7 @@
 	interface Props {
 		openActions: ActionItemPreviewV2[];
 		completedActions: ActionItemPreviewV2[];
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		onToggleDone: (id: number, currentStatus: string) => void;
@@ -27,6 +28,7 @@
 	let {
 		openActions,
 		completedActions,
+		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		onToggleDone,
@@ -39,6 +41,15 @@
 
 	let showDone = $state(false);
 	let sendingId = $state<number | null>(null);
+
+	$effect(() => {
+		if (
+			highlightedItem?.entityType === 'action_item' &&
+			completedActions.some((a) => a.id === highlightedItem.entityId)
+		) {
+			showDone = true;
+		}
+	});
 
 	async function handleThings(action: ActionItemPreviewV2) {
 		if (sendingId !== null) return;
@@ -106,8 +117,12 @@
 		{#each openActions as action (action.id)}
 			{@const inThings = Boolean(action.things_dedup_key)}
 			{@const isSending = sendingId === action.id}
+			{@const isFound = highlightedItem?.entityType === 'action_item' && highlightedItem?.entityId === action.id}
 			<div
-				class="group rounded-lg bg-base-200/60 border border-base-content/10 hover:border-base-content/20 px-3 py-2.5 flex flex-col gap-1.5 transition-colors"
+				data-v2-item="action_item-{action.id}"
+				class="group rounded-lg border px-3 py-2.5 flex flex-col gap-1.5 transition-all {isFound
+					? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+					: 'bg-base-200/60 border-base-content/10 hover:border-base-content/20'}"
 			>
 				<div class="flex items-start gap-2">
 					<button
@@ -198,8 +213,12 @@
 					Completed ({completedActions.length})
 				</div>
 				{#each completedActions as action (action.id)}
+					{@const isFound = highlightedItem?.entityType === 'action_item' && highlightedItem?.entityId === action.id}
 					<div
-						class="rounded-lg bg-base-200/35 border border-base-content/10 px-3 py-2 flex items-start gap-2 opacity-65 hover:opacity-90 transition-opacity"
+						data-v2-item="action_item-{action.id}"
+						class="rounded-lg border px-3 py-2 flex items-start gap-2 transition-all {isFound
+							? 'bg-primary/15 border-primary ring-2 ring-primary/50 opacity-100'
+							: 'bg-base-200/35 border-base-content/10 opacity-65 hover:opacity-90'}"
 					>
 						<button
 							type="button"

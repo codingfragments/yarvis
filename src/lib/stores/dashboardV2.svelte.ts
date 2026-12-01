@@ -1,3 +1,4 @@
+import { tick } from 'svelte';
 import * as v2Service from '$lib/services/dashboardV2';
 import { isTauri } from '$lib/services/tauri';
 import type {
@@ -74,6 +75,9 @@ let questionEditor = $state<QuestionEditorState>({
 	saving: false,
 	error: null
 });
+
+let highlightedItem = $state<{ entityType: string; entityId: number } | null>(null);
+let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
 let activeDbPath = '';
 
@@ -186,6 +190,9 @@ export function getDashboardV2Store() {
 		get questionEditor() {
 			return questionEditor;
 		},
+		get highlightedItem() {
+			return highlightedItem;
+		},
 		get canGoPrev() {
 			return canGoPrev;
 		},
@@ -296,6 +303,23 @@ export function getDashboardV2Store() {
 				allHistory ? null : selectedDate,
 				30
 			);
+		},
+
+		async highlightItem(entityType: string, entityId: number) {
+			if (highlightTimer) clearTimeout(highlightTimer);
+			highlightedItem = { entityType, entityId };
+			await tick();
+			// Give DOM one animation frame after tab/date switch before scrolling
+			requestAnimationFrame(() => {
+				const el = document.querySelector(
+					`[data-v2-item="${entityType}-${entityId}"]`
+				) as HTMLElement | null;
+				el?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+			});
+			highlightTimer = setTimeout(() => {
+				highlightedItem = null;
+				highlightTimer = null;
+			}, 3000);
 		},
 
 		async openDocument(docId: number, fallbackTitle = 'Document') {

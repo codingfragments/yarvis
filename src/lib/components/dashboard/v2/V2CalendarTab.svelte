@@ -26,6 +26,7 @@
 		conflicts: ConflictRecordV2[];
 		selectedEventId: number | null;
 		inspectorOpen: boolean;
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
@@ -43,6 +44,7 @@
 		conflicts,
 		selectedEventId,
 		inspectorOpen,
+		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
@@ -270,6 +272,7 @@
 				{:else}
 					{@const ev = row.event}
 					{@const isSelected = selectedEventId === ev.id && inspectorOpen}
+					{@const isFound = highlightedItem?.entityType === 'calendar_event' && highlightedItem?.entityId === ev.id}
 					{@const live = isEventLive(ev)}
 					{@const past = isEventPast(ev)}
 					{@const undecided = ev.rsvp_tentative + ev.rsvp_pending}
@@ -277,13 +280,16 @@
 					<div
 						role="button"
 						tabindex="0"
-						class="text-left rounded-xl border px-3.5 py-2.5 transition-colors flex items-start justify-between gap-3 cursor-pointer {isSelected
-							? 'bg-primary/10 border-primary/45 shadow-xs'
-							: live
-								? 'bg-error/5 border-error/35 hover:bg-error/10'
-								: ev.has_conflict
-									? 'bg-warning/5 border-warning/30 hover:bg-warning/10'
-									: 'bg-base-200/45 border-base-content/10 hover:bg-base-200/75'} {past && !isSelected
+						data-v2-item="calendar_event-{ev.id}"
+						class="text-left rounded-xl border px-3.5 py-2.5 transition-all flex items-start justify-between gap-3 cursor-pointer {isFound
+							? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+							: isSelected
+								? 'bg-primary/10 border-primary/45 shadow-xs'
+								: live
+									? 'bg-error/5 border-error/35 hover:bg-error/10'
+									: ev.has_conflict
+										? 'bg-warning/5 border-warning/30 hover:bg-warning/10'
+										: 'bg-base-200/45 border-base-content/10 hover:bg-base-200/75'} {past && !isSelected && !isFound
 							? 'opacity-65'
 							: ''}"
 						onclick={() => onInspectEvent(ev.id)}

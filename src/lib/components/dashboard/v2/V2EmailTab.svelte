@@ -13,6 +13,7 @@
 
 	interface Props {
 		emails: EmailPreviewV2[];
+		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
@@ -22,6 +23,7 @@
 
 	let {
 		emails,
+		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
@@ -33,6 +35,15 @@
 
 	const actToday = $derived(emails.filter((e) => e.bucket === 'act_today'));
 	const fyi = $derived(emails.filter((e) => e.bucket !== 'act_today'));
+
+	$effect(() => {
+		if (
+			highlightedItem?.entityType === 'email_item' &&
+			fyi.some((e) => e.id === highlightedItem.entityId)
+		) {
+			fyiOpen = true;
+		}
+	});
 
 	function urgencyDot(u: string): string {
 		switch (u) {
@@ -82,8 +93,12 @@
 			{:else}
 				<div class="flex flex-col gap-2">
 					{#each actToday as em (em.id)}
+						{@const isFound = highlightedItem?.entityType === 'email_item' && highlightedItem?.entityId === em.id}
 						<article
-							class="rounded-xl bg-base-200/55 border border-warning/25 px-3.5 py-3 flex flex-col gap-1.5"
+							data-v2-item="email_item-{em.id}"
+							class="rounded-xl border px-3.5 py-3 flex flex-col gap-1.5 transition-all {isFound
+								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+								: 'bg-base-200/55 border-warning/25'}"
 						>
 							<div class="flex items-start justify-between gap-3">
 								<div class="flex items-start gap-2 min-w-0">
@@ -158,8 +173,12 @@
 				{#if fyiOpen}
 					<div class="flex flex-col gap-1.5">
 						{#each fyi as em (em.id)}
+							{@const isFound = highlightedItem?.entityType === 'email_item' && highlightedItem?.entityId === em.id}
 							<article
-								class="rounded-xl bg-base-200/35 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5"
+								data-v2-item="email_item-{em.id}"
+								class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all {isFound
+									? 'bg-primary/15 border-primary ring-2 ring-primary/50'
+									: 'bg-base-200/35 border-base-content/10'}"
 							>
 								<div class="flex items-start justify-between gap-3">
 									<div class="min-w-0">

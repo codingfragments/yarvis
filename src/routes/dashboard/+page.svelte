@@ -113,11 +113,13 @@
 		if (hit.entity_type === 'calendar_event') {
 			store.activeTab = 'calendar';
 			await store.inspectEvent(hit.entity_id);
+			await store.highlightItem(hit.entity_type, hit.entity_id);
 			return;
 		}
 
 		if (hit.entity_type === 'action_item') {
 			store.showActionsRail();
+			await store.highlightItem(hit.entity_type, hit.entity_id);
 			return;
 		}
 
@@ -130,6 +132,7 @@
 
 		if ((V2_TAB_KEYS as readonly string[]).includes(hit.tab)) {
 			store.activeTab = hit.tab as V2TabKey;
+			await store.highlightItem(hit.entity_type, hit.entity_id);
 		}
 	}
 </script>
@@ -253,6 +256,7 @@
 						conflicts={ov.conflicts}
 						selectedEventId={store.selectedEventId}
 						inspectorOpen={store.rightRailOpen && store.rightRailMode === 'inspector'}
+						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
@@ -265,6 +269,7 @@
 				{:else if store.activeTab === 'email'}
 					<V2EmailTab
 						emails={ov.emails}
+						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
@@ -275,6 +280,7 @@
 					<V2SlackTab
 						channels={ov.slack_channels}
 						dms={ov.slack_dms}
+						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
@@ -284,6 +290,7 @@
 				{:else if store.activeTab === 'research'}
 					<V2ResearchTab
 						items={ov.intel_items}
+						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
@@ -299,6 +306,7 @@
 					mode={store.rightRailMode}
 					openActions={ov.open_actions}
 					completedActions={ov.completed_actions}
+					highlightedItem={store.highlightedItem}
 					eventDetail={store.eventDetail}
 					detailLoading={store.detailLoading}
 					detailError={store.detailError}
