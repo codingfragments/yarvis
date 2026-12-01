@@ -1,6 +1,7 @@
 import * as v2Service from '$lib/services/dashboardV2';
 import { isTauri } from '$lib/services/tauri';
 import type {
+	CalendarEventDetailV2,
 	DayOverviewV2,
 	DbStatus,
 	DbUpdatedPayload
@@ -16,6 +17,16 @@ export const V2_TAB_KEYS: readonly V2TabKey[] = [
 	'slack',
 	'research'
 ];
+
+export interface DocViewerState {
+	open: boolean;
+	docId: number | null;
+	title: string;
+	subtitle: string | null;
+	content: string | null;
+	loading: boolean;
+	error: string | null;
+}
 
 let status = $state<DbStatus | null>(null);
 let availableDates = $state<string[]>([]);
@@ -33,13 +44,25 @@ let activeTab = $state<V2TabKey>('summary');
 let rightRailOpen = $state(true);
 let rightRailMode = $state<RightRailMode>('actions');
 let selectedEventId = $state<number | null>(null);
+let eventDetail = $state<CalendarEventDetailV2 | null>(null);
+let detailLoading = $state(false);
+let detailError = $state<string | null>(null);
+
+let docViewer = $state<DocViewerState>({
+	open: false,
+	docId: null,
+	title: '',
+	subtitle: null,
+	content: null,
+	loading: false,
+	error: null
+});
 
 let activeDbPath = '';
 
 const selectedDateIndex = $derived(
 	selectedDate ? availableDates.indexOf(selectedDate) : -1
 );
-// availableDates is DESC (index 0 = newest, last = oldest)
 const canGoPrev = $derived(
 	selectedDateIndex >= 0 && selectedDateIndex < availableDates.length - 1
 );
@@ -53,6 +76,27 @@ const selectedEvent = $derived(
 );
 
 const hasActiveFilters = $derived(selectedTagIds.length > 0);
+
+async function fetchEventDetail(eventId: number, silent = false) {
+	if (!activeDbPath || !isTauri()) return;
+	if (!silent) {
+		detailLoading = true;
+		detailError = null;
+	}
+	try {
+		const detail = await v2Service.getEventDetail(activeDbPath, eventId);
+		if (selectedEventId === eventId) {
+			eventDetail = detail;
+			detailError = null;
+		}
+	} catch (e) {
+		if (selectedEventId === eventId) {
+			detailError = String(e);
+		}
+	} finally {
+		if (!silent) detailLoading = false;
+	}
+}
 
 export function getDashboardV2Store() {
 	return {
@@ -110,6 +154,18 @@ export function getDashboardV2Store() {
 		get selectedEvent() {
 			return selectedEvent;
 		},
+		get eventDetail() {
+			return eventDetail;
+		},
+		get detailLoading() {
+			return detailLoading;
+		},
+		get detailError() {
+			return detailError;
+		},
+		get docViewer() {
+			return docViewer;
+		},
 		get canGoPrev() {
 			return canGoPrev;
 		},
@@ -129,10 +185,83 @@ export function getDashboardV2Store() {
 			rightRailOpen = true;
 		},
 
-		inspectEvent(eventId: number) {
+		async inspectEvent(eventId: number) {
+			const changed = selectedEventId !== eventId;
 			selectedEventId = eventId;
 			rightRailMode = 'inspector';
 			rightRailOpen = true;
+			if (changed) {
+				eventDetail = null;
+			}
+			await fetchEventDetail(eventId, !changed && eventDetail !== null);
+		},
+
+		async toggleConflictResolved(conflictId: number, currentResolved: boolean) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.setConflictResolved(activeDbPath, conflictId, !currentResolved);
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async toggleActionDone(actionId: number, currentStatus: string) {
+			if (!activeDbPath || !isTauri()) return;
+			const nextStatus = currentStatus === 'done' ? 'open' : 'done';
+			try {
+				await v2Service.setActionStatus(activeDbPath, actionId, nextStatus);
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async openDocument(docId: number, fallbackTitle = 'Document') {
+			if (!activeDbPath || !isTauri()) return;
+			docViewer = {
+				open: true,
+				docId,
+				title: fallbackTitle,
+				subtitle: null,
+				content: null,
+				loading: true,
+				error: null
+			};
+			try {
+				const res = await v2Service.readDocument(activeDbPath, docId);
+				docViewer = {
+					open: true,
+					docId: res.document.id,
+					title: res.document.title,
+					subtitle: `${res.document.ownership} · ${res.document.path}`,
+					content: res.content,
+					loading: false,
+					error: null
+				};
+			} catch (e) {
+				docViewer = {
+					...docViewer,
+					loading: false,
+					error: String(e)
+				};
+			}
+		},
+
+		async openDocumentExternal(docId: number, reveal = false) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.openDocumentExternal(activeDbPath, docId, reveal);
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		closeDocument() {
+			docViewer = {
+				...docViewer,
+				open: false
+			};
 		},
 
 		async load(dbPath: string, date?: string | null) {
@@ -159,7 +288,10 @@ export function getDashboardV2Store() {
 					(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
 				) {
 					selectedEventId = null;
+					eventDetail = null;
 					if (rightRailMode === 'inspector') rightRailMode = 'actions';
+				} else if (selectedEventId !== null && rightRailMode === 'inspector') {
+					void fetchEventDetail(selectedEventId, true);
 				}
 			} catch (e) {
 				error = String(e);
@@ -186,7 +318,10 @@ export function getDashboardV2Store() {
 					(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
 				) {
 					selectedEventId = null;
+					eventDetail = null;
 					if (rightRailMode === 'inspector') rightRailMode = 'actions';
+				} else if (selectedEventId !== null && rightRailMode === 'inspector') {
+					await fetchEventDetail(selectedEventId, true);
 				}
 			} catch (e) {
 				error = String(e);

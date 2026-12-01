@@ -1,8 +1,12 @@
 import { invoke, isTauri } from './tauri';
 import type {
+	ActionItemPreviewV2,
+	CalendarEventDetailV2,
+	ConflictRecordV2,
 	DayOverviewResponseV2,
 	DbStatus,
 	DbUpdatedPayload,
+	DocumentContentV2,
 	SeedReportV2,
 	TagRecordV2
 } from '$lib/types/dashboardV2';
@@ -20,6 +24,59 @@ export async function getDayOverview(
 		dbPath,
 		date: date ?? null,
 		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
+	});
+}
+
+export async function getEventDetail(
+	dbPath: string,
+	eventId: number
+): Promise<CalendarEventDetailV2 | null> {
+	return invoke<CalendarEventDetailV2 | null>('dashboard_v2_event_detail', {
+		dbPath,
+		eventId
+	});
+}
+
+export async function setConflictResolved(
+	dbPath: string,
+	conflictId: number,
+	resolved: boolean
+): Promise<ConflictRecordV2> {
+	return invoke<ConflictRecordV2>('dashboard_v2_set_conflict_resolved', {
+		dbPath,
+		conflictId,
+		resolved
+	});
+}
+
+export async function setActionStatus(
+	dbPath: string,
+	actionId: number,
+	status: 'open' | 'done' | 'dismissed'
+): Promise<ActionItemPreviewV2> {
+	return invoke<ActionItemPreviewV2>('dashboard_v2_set_action_status', {
+		dbPath,
+		actionId,
+		status
+	});
+}
+
+export async function readDocument(dbPath: string, docId: number): Promise<DocumentContentV2> {
+	return invoke<DocumentContentV2>('dashboard_v2_read_document', {
+		dbPath,
+		docId
+	});
+}
+
+export async function openDocumentExternal(
+	dbPath: string,
+	docId: number,
+	reveal = false
+): Promise<void> {
+	return invoke<void>('dashboard_v2_open_document', {
+		dbPath,
+		docId,
+		reveal
 	});
 }
 

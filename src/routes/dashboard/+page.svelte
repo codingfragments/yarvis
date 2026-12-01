@@ -1,28 +1,16 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import {
-		AlertTriangle,
-		BookOpen,
-		Database,
-		FileText,
-		HelpCircle,
-		MessageSquare,
-		Sparkles,
-		Users,
-		Zap
-	} from 'lucide-svelte';
+	import { Database, HelpCircle, Sparkles, Zap } from 'lucide-svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { isTauri } from '$lib/services/tauri';
-	import {
-		formatUtcClockWithZone,
-		formatUtcTime,
-		resolveDisplayTimeZone
-	} from '$lib/dashboard/timezone';
+	import { formatUtcClockWithZone, resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import MarkdownViewer from '$lib/components/dashboard/MarkdownViewer.svelte';
 	import V2Header from '$lib/components/dashboard/v2/V2Header.svelte';
 	import V2TabStrip from '$lib/components/dashboard/v2/V2TabStrip.svelte';
 	import V2TagFilterBar from '$lib/components/dashboard/v2/V2TagFilterBar.svelte';
 	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
+	import V2CalendarTab from '$lib/components/dashboard/v2/V2CalendarTab.svelte';
 	import V2RightRail from '$lib/components/dashboard/v2/V2RightRail.svelte';
 
 	const store = getDashboardV2Store();
@@ -115,7 +103,7 @@
 			<p class="mt-1.5 text-xs text-base-content/65 leading-relaxed">
 				Dashboard v2 reads directly from SQLite WAL via Tauri commands. Run
 				<code class="px-1 py-0.5 rounded bg-base-300 font-mono">mise run dev</code> to test live
-				SQLite queries, high-scale tag filtering, timezone switching, and WAL push updates.
+				SQLite queries, high-scale tag filtering, Calendar Inspector, and WAL push updates.
 			</p>
 		</div>
 	{:else if store.error}
@@ -295,103 +283,22 @@
 						{/if}
 					</div>
 				{:else if store.activeTab === 'calendar'}
-					<div class="flex flex-col gap-3 max-w-4xl">
-						{#if ov.day.calendar_summary && !store.hasActiveFilters}
-							<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2 text-xs text-base-content/70 flex items-center justify-between gap-2">
-								<span>{ov.day.calendar_summary}</span>
-								<span class="font-mono text-base-content/50 shrink-0">{displayTz.shortName}</span>
-							</div>
-						{/if}
-
-						{#if ov.calendar_events.length === 0}
-							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
-								<span>
-									{store.hasActiveFilters
-										? 'No calendar events match the active tag filters.'
-										: 'No events scheduled for this day.'}
-								</span>
-								{#if store.hasActiveFilters}
-									<button
-										type="button"
-										class="btn btn-xs btn-ghost text-primary"
-										onclick={() => void store.clearTags()}
-									>
-										Clear filters
-									</button>
-								{/if}
-							</div>
-						{:else}
-							<div class="flex flex-col gap-1.5">
-								{#each ov.calendar_events as ev (ev.id)}
-									{@const isSelected = store.selectedEventId === ev.id && store.rightRailMode === 'inspector'}
-									<!-- svelte-ignore a11y_no_static_element_interactions -->
-									<div
-										role="button"
-										tabindex="0"
-										class="text-left rounded-lg border px-3.5 py-2.5 transition-colors flex items-start justify-between gap-3 cursor-pointer {isSelected
-											? 'bg-primary/10 border-primary/40'
-											: 'bg-base-200/40 border-base-content/10 hover:bg-base-200/70'}"
-										onclick={() => store.inspectEvent(ev.id)}
-										onkeydown={(e) => {
-											if (e.key === 'Enter' || e.key === ' ') {
-												e.preventDefault();
-												store.inspectEvent(ev.id);
-											}
-										}}
-									>
-										<div class="flex items-start gap-3 min-w-0">
-											<div class="font-mono text-xs text-base-content/65 w-24 shrink-0 pt-0.5">
-												{formatUtcTime(ev.start_at, displayTz.zone)}–{formatUtcTime(ev.end_at, displayTz.zone)}
-											</div>
-											<div class="flex flex-col gap-1.5 min-w-0">
-												<div class="flex items-center gap-2 flex-wrap">
-													<span class="text-sm font-medium text-base-content/95">{ev.title}</span>
-													{#if ev.has_conflict}
-														<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warning/15 text-warning text-xs font-medium">
-															<AlertTriangle class="w-3 h-3" />
-															Conflict
-														</span>
-													{/if}
-												</div>
-												<div class="flex items-center gap-3 text-xs text-base-content/55 flex-wrap">
-													{#if ev.attendee_count > 0}
-														<span class="inline-flex items-center gap-1">
-															<Users class="w-3 h-3" />
-															{ev.attendee_count}{#if ev.external_attendee_count > 0} · {ev.external_attendee_count} ext{/if}
-														</span>
-													{/if}
-													{#if ev.has_prep}
-														<span class="inline-flex items-center gap-1 text-primary/85">
-															<FileText class="w-3 h-3" />
-															Prep
-														</span>
-													{/if}
-													{#if ev.deep_brief_count > 0}
-														<span class="inline-flex items-center gap-1 text-secondary">
-															<BookOpen class="w-3 h-3" />
-															Deep Brief ({ev.deep_brief_count})
-														</span>
-													{/if}
-													{#if ev.update_count > 0}
-														<span class="inline-flex items-center gap-1 text-info">
-															<MessageSquare class="w-3 h-3" />
-															{ev.update_count} update{ev.update_count === 1 ? '' : 's'}
-														</span>
-													{/if}
-												</div>
-												<V2TagPills
-													tags={ev.tags}
-													selectedTagIds={store.selectedTagIds}
-													onToggleTag={(id) => void store.toggleTag(id)}
-												/>
-											</div>
-										</div>
-										<span class="text-xs text-base-content/40 shrink-0 pt-0.5">Inspect →</span>
-									</div>
-								{/each}
-							</div>
-						{/if}
-					</div>
+					<V2CalendarTab
+						calendarSummary={ov.day.calendar_summary}
+						selectedDate={ov.day.date}
+						events={ov.calendar_events}
+						conflicts={ov.conflicts}
+						selectedEventId={store.selectedEventId}
+						inspectorOpen={store.rightRailOpen && store.rightRailMode === 'inspector'}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						displayZone={displayTz.zone}
+						displayZoneShort={displayTz.shortName}
+						onInspectEvent={(id) => void store.inspectEvent(id)}
+						onToggleConflictResolved={(id, cur) => void store.toggleConflictResolved(id, cur)}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+					/>
 				{:else if store.activeTab === 'email'}
 					<div class="flex flex-col gap-2 max-w-4xl">
 						{#if ov.emails.length === 0}
@@ -519,20 +426,43 @@
 				{/if}
 			</main>
 
-			<!-- Collapsible Right Rail (Actions <-> Inspector) -->
+			<!-- Collapsible Right Rail (Actions <-> Event Inspector) -->
 			{#if store.rightRailOpen}
 				<V2RightRail
 					mode={store.rightRailMode}
 					openActions={ov.open_actions}
-					selectedEvent={store.selectedEvent}
+					eventDetail={store.eventDetail}
+					detailLoading={store.detailLoading}
+					detailError={store.detailError}
 					selectedTagIds={store.selectedTagIds}
 					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}
 					onShowActions={() => store.showActionsRail()}
 					onToggleTag={(id) => void store.toggleTag(id)}
 					onClearTags={() => void store.clearTags()}
+					onToggleConflictResolved={(id, cur) => void store.toggleConflictResolved(id, cur)}
+					onToggleActionDone={(id, cur) => void store.toggleActionDone(id, cur)}
+					onOpenDocument={(docId, title) => void store.openDocument(docId, title)}
+					onOpenDocumentExternal={(docId, reveal) => void store.openDocumentExternal(docId, reveal)}
 				/>
 			{/if}
 		</div>
 	{/if}
 </div>
+
+<!-- Hybrid Managed / External Markdown Document Viewer (Meeting Preps & Deep Briefs) -->
+<MarkdownViewer
+	open={store.docViewer.open}
+	title={store.docViewer.title}
+	subtitle={store.docViewer.subtitle}
+	content={store.docViewer.content}
+	loading={store.docViewer.loading}
+	error={store.docViewer.error}
+	onClose={() => store.closeDocument()}
+	onOpenSource={store.docViewer.docId !== null
+		? () => void store.openDocumentExternal(store.docViewer.docId!, false)
+		: undefined}
+	onRevealSource={store.docViewer.docId !== null
+		? () => void store.openDocumentExternal(store.docViewer.docId!, true)
+		: undefined}
+/>
