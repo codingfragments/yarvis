@@ -6,6 +6,9 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
+use yarvis_core::tags::{
+    list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -28,6 +31,11 @@ enum Commands {
     Db {
         #[command(subcommand)]
         action: DbAction,
+    },
+    /// Manage unified namespaced tags (deal, topic, person, category, custom)
+    Tags {
+        #[command(subcommand)]
+        action: TagsAction,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp,
@@ -77,6 +85,51 @@ enum DbAction {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum TagsAction {
+    /// List tags with per-day and total item counts
+    List {
+        /// Logical date (YYYY-MM-DD) for day counts (defaults to latest briefing day)
+        #[arg(long)]
+        date: Option<String>,
+        /// Filter to a single namespace (deal, topic, person, category, custom)
+        #[arg(long)]
+        namespace: Option<String>,
+        /// Include archived tags
+        #[arg(long)]
+        include_archived: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create or update a tag
+    Add {
+        /// Namespace: deal, topic, person, category, custom
+        namespace: String,
+        /// Stable slug (kebab-case)
+        slug: String,
+        /// Human-readable display label
+        label: String,
+        /// Optional hex color (e.g. #8aadf4)
+        #[arg(long)]
+        color: Option<String>,
+        /// Pin this tag to the quick-access strip
+        #[arg(long)]
+        pinned: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pin a tag (e.g. deal:acme-corp or numeric id)
+    Pin { spec: String },
+    /// Unpin a tag
+    Unpin { spec: String },
+    /// Archive a tag
+    Archive { spec: String },
+    /// Unarchive a tag
+    Unarchive { spec: String },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -110,6 +163,91 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mcp => {
             yarvis_mcp::run_stdio_server(&db_path)?;
         }
+        Commands::Tags { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                TagsAction::List {
+                    date,
+                    namespace,
+                    include_archived,
+                    json,
+                } => {
+                    let tags = list_tags(
+                        &conn,
+                        date.as_deref(),
+                        namespace.as_deref(),
+                        include_archived,
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&tags)?);
+                    } else if tags.is_empty() {
+                        println!("No tags found.");
+                    } else {
+                        for t in &tags {
+                            let pin = if t.pinned { "*" } else { " " };
+                            let arch = if t.archived { " [archived]" } else { "" };
+                            println!(
+                                "{pin} {:>3}  {:<32} {:<24} day={:<3} total={}{arch}",
+                                t.id,
+                                format!("{}:{}", t.namespace, t.slug),
+                                t.label,
+                                t.day_item_count,
+                                t.total_item_count,
+                            );
+                        }
+                        println!("Total: {} tag(s)", tags.len());
+                    }
+                }
+                TagsAction::Add {
+                    namespace,
+                    slug,
+                    label,
+                    color,
+                    pinned,
+                    json,
+                } => {
+                    let tag = upsert_tag(
+                        &conn,
+                        &UpsertTagInput {
+                            namespace,
+                            slug,
+                            label,
+                            color,
+                            metadata_json: None,
+                            pinned: if pinned { Some(true) } else { None },
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&tag)?);
+                    } else {
+                        println!(
+                            "Upserted tag #{} {}:{} ({})",
+                            tag.id, tag.namespace, tag.slug, tag.label
+                        );
+                    }
+                }
+                TagsAction::Pin { spec } => {
+                    let t = resolve_tag_spec(&conn, &spec)?;
+                    let updated = set_tag_pinned(&conn, t.id, true)?;
+                    println!("Pinned {}:{}", updated.namespace, updated.slug);
+                }
+                TagsAction::Unpin { spec } => {
+                    let t = resolve_tag_spec(&conn, &spec)?;
+                    let updated = set_tag_pinned(&conn, t.id, false)?;
+                    println!("Unpinned {}:{}", updated.namespace, updated.slug);
+                }
+                TagsAction::Archive { spec } => {
+                    let t = resolve_tag_spec(&conn, &spec)?;
+                    let updated = set_tag_archived(&conn, t.id, true)?;
+                    println!("Archived {}:{}", updated.namespace, updated.slug);
+                }
+                TagsAction::Unarchive { spec } => {
+                    let t = resolve_tag_spec(&conn, &spec)?;
+                    let updated = set_tag_archived(&conn, t.id, false)?;
+                    println!("Unarchived {}:{}", updated.namespace, updated.slug);
+                }
+            }
+        }
         Commands::Db { action } => match action {
             DbAction::Init => {
                 let conn = open_and_migrate(&db_path)?;
@@ -122,7 +260,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             DbAction::Migrate => {
                 let conn = open_db(&db_path)?;
                 let version = migrate(&conn)?;
-                println!("Database {} migrated to schema v{}", db_path.display(), version);
+                println!(
+                    "Database {} migrated to schema v{}",
+                    db_path.display(),
+                    version
+                );
             }
             DbAction::Status { json } => {
                 let conn = open_and_migrate(&db_path)?;
@@ -131,7 +273,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("{}", serde_json::to_string_pretty(&st)?);
                 } else {
                     println!("DB:        {}", st.db_path);
-                    println!("Journal:   {} (schema v{})", st.journal_mode, st.schema_version);
+                    println!(
+                        "Journal:   {} (schema v{})",
+                        st.journal_mode, st.schema_version
+                    );
                     println!("Size:      {} bytes", st.file_size_bytes);
                     println!(
                         "Latest:    {} (last run: {})",
@@ -189,7 +334,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         seed_tag_stress(&conn, count)?
                     }
                     (None, None) => {
-                        return Err("Specify either --preset demo or --scenario midday-update|tag-stress".into());
+                        return Err(
+                            "Specify either --preset demo or --scenario midday-update|tag-stress"
+                                .into(),
+                        );
                     }
                     (Some(_), Some(_)) => {
                         return Err("Specify either --preset or --scenario, not both".into());

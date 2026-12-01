@@ -1028,7 +1028,7 @@ pub fn seed_tag_stress(conn: &Connection, tag_count: usize) -> Result<SeedReport
     let tx = conn.unchecked_transaction()?;
     let tags = ensure_seed_tags(&tx, tag_count.max(50), &now)?;
 
-    // Attach tags across existing latest-day events so per-day counts are populated
+    // Attach tags across existing latest-day events, emails, slack channels, and intel so per-day counts are rich across tabs
     let latest_date: Option<String> = tx
         .query_row("SELECT MAX(date) FROM briefing_days", [], |r| r.get(0))
         .optional()?
@@ -1039,10 +1039,31 @@ pub fn seed_tag_stress(conn: &Connection, tag_count: usize) -> Result<SeedReport
         let ev_ids: Vec<i64> = stmt
             .query_map(params![d], |r| r.get(0))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        if !ev_ids.is_empty() {
-            for (idx, (_, _, tag_id)) in tags.iter().enumerate() {
-                let ev_id = ev_ids[idx % ev_ids.len()];
-                attach_tag(&tx, "calendar_event", ev_id, *tag_id)?;
+        let mut em_stmt = tx.prepare("SELECT id FROM email_items WHERE date = ?1 ORDER BY id ASC")?;
+        let em_ids: Vec<i64> = em_stmt
+            .query_map(params![d], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut sc_stmt = tx.prepare("SELECT id FROM slack_channels WHERE date = ?1 ORDER BY id ASC")?;
+        let sc_ids: Vec<i64> = sc_stmt
+            .query_map(params![d], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut in_stmt = tx.prepare("SELECT id FROM intel_items WHERE date = ?1 ORDER BY id ASC")?;
+        let in_ids: Vec<i64> = in_stmt
+            .query_map(params![d], |r| r.get(0))?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        for (idx, (_, _, tag_id)) in tags.iter().enumerate() {
+            if !ev_ids.is_empty() {
+                attach_tag(&tx, "calendar_event", ev_ids[idx % ev_ids.len()], *tag_id)?;
+            }
+            if !em_ids.is_empty() && idx % 2 == 0 {
+                attach_tag(&tx, "email_item", em_ids[idx % em_ids.len()], *tag_id)?;
+            }
+            if !sc_ids.is_empty() && idx % 3 == 0 {
+                attach_tag(&tx, "slack_channel", sc_ids[idx % sc_ids.len()], *tag_id)?;
+            }
+            if !in_ids.is_empty() && idx % 4 == 0 {
+                attach_tag(&tx, "intel_item", in_ids[idx % in_ids.len()], *tag_id)?;
             }
         }
     }
@@ -1088,7 +1109,7 @@ mod tests {
         assert!(rep.tags_ensured >= 45);
         assert_eq!(rep.docs_written, 4);
 
-        let before = get_day_overview(&conn, Some("2026-12-01")).unwrap().unwrap();
+        let before = get_day_overview(&conn, Some("2026-12-01"), &[]).unwrap().unwrap();
         assert_eq!(before.day.date, "2026-12-01");
         assert_eq!(before.runs.len(), 1);
         assert_eq!(before.counts.calendar, 5);
@@ -1100,7 +1121,7 @@ mod tests {
         let upd = seed_midday_update(&conn, Some("2026-12-01")).unwrap();
         assert_eq!(upd.updates_inserted, 1);
 
-        let after = get_day_overview(&conn, Some("2026-12-01")).unwrap().unwrap();
+        let after = get_day_overview(&conn, Some("2026-12-01"), &[]).unwrap().unwrap();
         assert_eq!(after.runs.len(), 2);
         assert_eq!(after.runs[0].run_type, "update");
         assert_eq!(after.counts.email, before.counts.email + 1);

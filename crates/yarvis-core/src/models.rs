@@ -51,6 +51,30 @@ pub struct BriefingRun {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagBadge {
+    pub id: i64,
+    pub namespace: String,
+    pub slug: String,
+    pub label: String,
+    pub color: Option<String>,
+    pub pinned: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagRecord {
+    pub id: i64,
+    pub namespace: String,
+    pub slug: String,
+    pub label: String,
+    pub color: Option<String>,
+    pub metadata_json: String,
+    pub pinned: bool,
+    pub archived: bool,
+    pub day_item_count: i64,
+    pub total_item_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagSummary {
     pub id: i64,
     pub namespace: String,
@@ -77,6 +101,7 @@ pub struct CalendarEventPreview {
     pub has_conflict: bool,
     pub latest_update_summary: Option<String>,
     pub latest_update_at: Option<String>,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +113,7 @@ pub struct ActionItemPreview {
     pub status: String,
     pub due_date: Option<String>,
     pub first_seen_date: String,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +124,7 @@ pub struct QuestionPreview {
     pub status: String,
     pub answer: Option<String>,
     pub asked_date: String,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,6 +135,7 @@ pub struct EmailPreview {
     pub sender: String,
     pub summary: String,
     pub urgency: String,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,6 +145,7 @@ pub struct SlackChannelPreview {
     pub activity_level: String,
     pub summary: String,
     pub message_count: i64,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -127,6 +156,7 @@ pub struct IntelPreview {
     pub title: String,
     pub summary: String,
     pub source_name: Option<String>,
+    pub tags: Vec<TagBadge>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -149,6 +179,8 @@ pub struct DayOverview {
     pub day: BriefingDay,
     pub runs: Vec<BriefingRun>,
     pub counts: DayCounts,
+    pub active_tag_ids: Vec<i64>,
+    pub all_tags: Vec<TagRecord>,
     pub top_tags: Vec<TagSummary>,
     pub calendar_events: Vec<CalendarEventPreview>,
     pub open_actions: Vec<ActionItemPreview>,
