@@ -14,16 +14,31 @@
 		ActionItemPreviewV2,
 		CalendarEventPreviewV2
 	} from '$lib/types/dashboardV2';
+	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
 		mode: RightRailMode;
 		openActions: ActionItemPreviewV2[];
 		selectedEvent: CalendarEventPreviewV2 | null;
+		selectedTagIds: number[];
+		hasActiveFilters: boolean;
 		displayZone: string;
 		onShowActions: () => void;
+		onToggleTag: (id: number) => void;
+		onClearTags: () => void;
 	}
 
-	let { mode, openActions, selectedEvent, displayZone, onShowActions }: Props = $props();
+	let {
+		mode,
+		openActions,
+		selectedEvent,
+		selectedTagIds,
+		hasActiveFilters,
+		displayZone,
+		onShowActions,
+		onToggleTag,
+		onClearTags
+	}: Props = $props();
 </script>
 
 <aside
@@ -60,6 +75,16 @@
 				<div class="mt-0.5 text-xs font-mono text-base-content/40">
 					UTC: {selectedEvent.start_at}
 				</div>
+				{#if selectedEvent.tags.length > 0}
+					<div class="mt-2">
+						<V2TagPills
+							tags={selectedEvent.tags}
+							{selectedTagIds}
+							{onToggleTag}
+							max={8}
+						/>
+					</div>
+				{/if}
 			</div>
 
 			{#if selectedEvent.has_conflict}
@@ -135,8 +160,8 @@
 			{/if}
 
 			<p class="text-xs text-base-content/45 leading-relaxed">
-				Slice 0 walking-skeleton preview. Slice 2 expands this inspector with full RSVP attendees,
-				inline prep markdown viewer, company/candidate deep briefs, and cross-linked actions.
+				Slice 2 expands this inspector with full RSVP attendees, inline prep markdown viewer,
+				company/candidate deep briefs, and cross-linked actions.
 			</p>
 		</div>
 	{:else}
@@ -150,15 +175,25 @@
 
 		<div class="p-3 flex flex-col gap-2 overflow-y-auto">
 			{#if openActions.length === 0}
-				<p class="text-xs text-base-content/50 py-4 text-center">No open actions.</p>
+				<div class="text-xs text-base-content/50 py-6 text-center flex flex-col items-center gap-2">
+					<span>
+						{hasActiveFilters ? 'No open actions match active filters.' : 'No open actions.'}
+					</span>
+					{#if hasActiveFilters}
+						<button type="button" class="btn btn-xs btn-ghost text-primary" onclick={onClearTags}>
+							Clear filters
+						</button>
+					{/if}
+				</div>
 			{:else}
 				{#each openActions as action (action.id)}
 					<div
-						class="rounded-lg bg-base-200/60 border border-base-content/10 px-3 py-2 flex flex-col gap-1"
+						class="rounded-lg bg-base-200/60 border border-base-content/10 px-3 py-2 flex flex-col gap-1.5"
 					>
 						<div class="text-xs font-medium text-base-content/90 leading-snug">
 							{action.title}
 						</div>
+						<V2TagPills tags={action.tags} {selectedTagIds} {onToggleTag} max={3} />
 						<div class="flex items-center justify-between gap-2 text-xs font-mono text-base-content/45">
 							<span>{action.source} · {action.urgency}</span>
 							<span>since {action.first_seen_date}</span>
@@ -167,8 +202,8 @@
 				{/each}
 			{/if}
 			<p class="text-xs text-base-content/40 pt-1">
-				Interactive check-off & Things export wire up in Slice 3. Click any Calendar event to test
-				the Detail Inspector rail.
+				Interactive check-off & Things export wire up in Slice 3. Click any Calendar event to open
+				the Detail Inspector.
 			</p>
 		</div>
 	{/if}

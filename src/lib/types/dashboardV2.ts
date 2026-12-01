@@ -1,4 +1,5 @@
 export type TimezoneMode = 'local' | 'pinned';
+export type TagNamespace = 'deal' | 'topic' | 'person' | 'category' | 'custom';
 
 export interface TableCounts {
 	days: number;
@@ -46,9 +47,31 @@ export interface BriefingRunV2 {
 	summary: string;
 }
 
+export interface TagBadgeV2 {
+	id: number;
+	namespace: TagNamespace | string;
+	slug: string;
+	label: string;
+	color: string | null;
+	pinned: boolean;
+}
+
+export interface TagRecordV2 {
+	id: number;
+	namespace: TagNamespace | string;
+	slug: string;
+	label: string;
+	color: string | null;
+	metadata_json: string;
+	pinned: boolean;
+	archived: boolean;
+	day_item_count: number;
+	total_item_count: number;
+}
+
 export interface TagSummaryV2 {
 	id: number;
-	namespace: 'deal' | 'topic' | 'person' | 'category' | 'custom' | string;
+	namespace: TagNamespace | string;
 	slug: string;
 	label: string;
 	color: string | null;
@@ -71,6 +94,7 @@ export interface CalendarEventPreviewV2 {
 	has_conflict: boolean;
 	latest_update_summary: string | null;
 	latest_update_at: string | null; // Canonical UTC RFC3339 (Z)
+	tags: TagBadgeV2[];
 }
 
 export interface ActionItemPreviewV2 {
@@ -81,6 +105,7 @@ export interface ActionItemPreviewV2 {
 	status: string;
 	due_date: string | null;
 	first_seen_date: string;
+	tags: TagBadgeV2[];
 }
 
 export interface QuestionPreviewV2 {
@@ -90,6 +115,7 @@ export interface QuestionPreviewV2 {
 	status: string;
 	answer: string | null;
 	asked_date: string;
+	tags: TagBadgeV2[];
 }
 
 export interface EmailPreviewV2 {
@@ -99,6 +125,7 @@ export interface EmailPreviewV2 {
 	sender: string;
 	summary: string;
 	urgency: string;
+	tags: TagBadgeV2[];
 }
 
 export interface SlackChannelPreviewV2 {
@@ -107,6 +134,7 @@ export interface SlackChannelPreviewV2 {
 	activity_level: string;
 	summary: string;
 	message_count: number;
+	tags: TagBadgeV2[];
 }
 
 export interface IntelPreviewV2 {
@@ -116,6 +144,7 @@ export interface IntelPreviewV2 {
 	title: string;
 	summary: string;
 	source_name: string | null;
+	tags: TagBadgeV2[];
 }
 
 export interface DayCountsV2 {
@@ -136,6 +165,8 @@ export interface DayOverviewV2 {
 	day: BriefingDayV2;
 	runs: BriefingRunV2[];
 	counts: DayCountsV2;
+	active_tag_ids: number[];
+	all_tags: TagRecordV2[];
 	top_tags: TagSummaryV2[];
 	calendar_events: CalendarEventPreviewV2[];
 	open_actions: ActionItemPreviewV2[];

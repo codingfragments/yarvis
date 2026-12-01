@@ -3,7 +3,8 @@ import type {
 	DayOverviewResponseV2,
 	DbStatus,
 	DbUpdatedPayload,
-	SeedReportV2
+	SeedReportV2,
+	TagRecordV2
 } from '$lib/types/dashboardV2';
 
 export async function getDbStatus(dbPath: string): Promise<DbStatus> {
@@ -12,11 +13,37 @@ export async function getDbStatus(dbPath: string): Promise<DbStatus> {
 
 export async function getDayOverview(
 	dbPath: string,
-	date?: string | null
+	date?: string | null,
+	tagIds?: number[]
 ): Promise<DayOverviewResponseV2> {
 	return invoke<DayOverviewResponseV2>('dashboard_v2_overview', {
 		dbPath,
-		date: date ?? null
+		date: date ?? null,
+		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
+	});
+}
+
+export async function listTags(
+	dbPath: string,
+	date?: string | null,
+	includeArchived = false
+): Promise<TagRecordV2[]> {
+	return invoke<TagRecordV2[]>('dashboard_v2_list_tags', {
+		dbPath,
+		date: date ?? null,
+		includeArchived
+	});
+}
+
+export async function setTagPinned(
+	dbPath: string,
+	tagId: number,
+	pinned: boolean
+): Promise<TagRecordV2> {
+	return invoke<TagRecordV2>('dashboard_v2_set_tag_pinned', {
+		dbPath,
+		tagId,
+		pinned
 	});
 }
 
@@ -43,6 +70,13 @@ export async function seedMiddayUpdate(
 	return invoke<SeedReportV2>('dashboard_v2_seed_midday_update', {
 		dbPath,
 		date: date ?? null
+	});
+}
+
+export async function seedTagStress(dbPath: string, tagCount = 80): Promise<SeedReportV2> {
+	return invoke<SeedReportV2>('dashboard_v2_seed_tag_stress', {
+		dbPath,
+		tagCount
 	});
 }
 

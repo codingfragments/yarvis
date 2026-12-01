@@ -20,6 +20,7 @@ export const V2_TAB_KEYS: readonly V2TabKey[] = [
 let status = $state<DbStatus | null>(null);
 let availableDates = $state<string[]>([]);
 let selectedDate = $state<string | null>(null);
+let selectedTagIds = $state<number[]>([]);
 let overview = $state<DayOverviewV2 | null>(null);
 let loading = $state(false);
 let seeding = $state(false);
@@ -51,6 +52,8 @@ const selectedEvent = $derived(
 		: null
 );
 
+const hasActiveFilters = $derived(selectedTagIds.length > 0);
+
 export function getDashboardV2Store() {
 	return {
 		get status() {
@@ -61,6 +64,12 @@ export function getDashboardV2Store() {
 		},
 		get selectedDate() {
 			return selectedDate;
+		},
+		get selectedTagIds() {
+			return selectedTagIds;
+		},
+		get hasActiveFilters() {
+			return hasActiveFilters;
 		},
 		get overview() {
 			return overview;
@@ -135,13 +144,16 @@ export function getDashboardV2Store() {
 			loading = true;
 			error = null;
 			try {
-				const res = await v2Service.getDayOverview(dbPath, date ?? selectedDate);
+				const res = await v2Service.getDayOverview(
+					dbPath,
+					date ?? selectedDate,
+					selectedTagIds
+				);
 				status = res.status;
 				availableDates = res.available_dates;
 				selectedDate = res.selected_date;
 				overview = res.overview;
 				lastSyncAt = new Date().toISOString();
-				// If inspected event is no longer in this day's list, fall back cleanly
 				if (
 					selectedEventId !== null &&
 					(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
@@ -159,12 +171,48 @@ export function getDashboardV2Store() {
 		async silentRefresh() {
 			if (!activeDbPath || !isTauri()) return;
 			try {
-				const res = await v2Service.getDayOverview(activeDbPath, selectedDate);
+				const res = await v2Service.getDayOverview(
+					activeDbPath,
+					selectedDate,
+					selectedTagIds
+				);
 				status = res.status;
 				availableDates = res.available_dates;
 				selectedDate = res.selected_date;
 				overview = res.overview;
 				lastSyncAt = new Date().toISOString();
+				if (
+					selectedEventId !== null &&
+					(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
+				) {
+					selectedEventId = null;
+					if (rightRailMode === 'inspector') rightRailMode = 'actions';
+				}
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async toggleTag(tagId: number) {
+			if (selectedTagIds.includes(tagId)) {
+				selectedTagIds = selectedTagIds.filter((id) => id !== tagId);
+			} else {
+				selectedTagIds = [...selectedTagIds, tagId];
+			}
+			await this.silentRefresh();
+		},
+
+		async clearTags() {
+			if (selectedTagIds.length === 0) return;
+			selectedTagIds = [];
+			await this.silentRefresh();
+		},
+
+		async togglePinTag(tagId: number, currentPinned: boolean) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.setTagPinned(activeDbPath, tagId, !currentPinned);
+				await this.silentRefresh();
 			} catch (e) {
 				error = String(e);
 			}
@@ -218,6 +266,7 @@ export function getDashboardV2Store() {
 			error = null;
 			try {
 				await v2Service.seedDemoData(dbPath, managedDocsDir, reset);
+				selectedTagIds = [];
 				await this.load(dbPath, null);
 			} catch (e) {
 				error = String(e);
@@ -232,7 +281,20 @@ export function getDashboardV2Store() {
 			error = null;
 			try {
 				await v2Service.seedMiddayUpdate(dbPath, selectedDate);
-				// Watcher will also fire, but refresh immediately for crisp UX
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			} finally {
+				seeding = false;
+			}
+		},
+
+		async triggerTagStress(dbPath: string, tagCount = 80) {
+			if (!isTauri()) return;
+			seeding = true;
+			error = null;
+			try {
+				await v2Service.seedTagStress(dbPath, tagCount);
 				await this.silentRefresh();
 			} catch (e) {
 				error = String(e);
