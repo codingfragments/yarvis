@@ -1,10 +1,16 @@
 use crate::watcher::DbWatcherState;
 use std::path::PathBuf;
+use std::process::Command;
 use tauri::{AppHandle, State};
+use yarvis_core::calendar::{get_event_detail, set_action_status, set_conflict_resolved};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, open_and_migrate,
 };
-use yarvis_core::models::{DayOverviewResponse, DbStatus, TagRecord};
+use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
+use yarvis_core::models::{
+    ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
+    DocumentContent, TagRecord,
+};
 use yarvis_core::queries::get_day_overview_response;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
 use yarvis_core::tags::{list_tags, set_tag_pinned};
@@ -44,6 +50,78 @@ pub fn dashboard_v2_overview(
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     let ids = tag_ids.unwrap_or_default();
     get_day_overview_response(&conn, &path, date.as_deref(), &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_event_detail(
+    db_path: String,
+    event_id: i64,
+) -> Result<Option<CalendarEventDetail>, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    get_event_detail(&conn, event_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_set_conflict_resolved(
+    db_path: String,
+    conflict_id: i64,
+    resolved: bool,
+) -> Result<ConflictRecord, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    set_conflict_resolved(&conn, conflict_id, resolved).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_set_action_status(
+    db_path: String,
+    action_id: i64,
+    status: String,
+) -> Result<ActionItemPreview, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    set_action_status(&conn, action_id, &status).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_read_document(
+    db_path: String,
+    doc_id: i64,
+) -> Result<DocumentContent, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    read_document_markdown(&conn, doc_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_open_document(
+    db_path: String,
+    doc_id: i64,
+    reveal: bool,
+) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    let doc = get_document(&conn, doc_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Document id {doc_id} not found"))?;
+    let target = expand_tilde(&doc.path);
+    ensure_markdown_file(&target).map_err(|e| e.to_string())?;
+    if !target.is_file() {
+        return Err(format!("Document file not found on disk: {}", target.display()));
+    }
+    let mut cmd = Command::new("open");
+    if reveal {
+        cmd.arg("-R");
+    }
+    cmd.arg(&target);
+    let status = cmd
+        .status()
+        .map_err(|e| format!("Failed to launch macOS open: {e}"))?;
+    if !status.success() {
+        return Err(format!("open exited with status {status}"));
+    }
+    Ok(())
 }
 
 #[tauri::command]

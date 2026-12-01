@@ -51,6 +51,24 @@ pub struct BriefingRun {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentRecord {
+    pub id: i64,
+    pub kind: String,
+    pub title: String,
+    pub path: String,
+    pub ownership: String,
+    pub summary: String,
+    pub exists: bool,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentContent {
+    pub document: DocumentRecord,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TagBadge {
     pub id: i64,
     pub namespace: String,
@@ -86,6 +104,59 @@ pub struct TagSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttendeeRecord {
+    pub id: i64,
+    pub name: String,
+    pub email: Option<String>,
+    pub rsvp_status: String,
+    pub is_external: bool,
+    pub is_organizer: bool,
+    pub role: Option<String>,
+    pub company: Option<String>,
+    pub notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConflictRecord {
+    pub id: i64,
+    pub date: String,
+    pub event_a_id: Option<i64>,
+    pub event_b_id: Option<i64>,
+    pub event_a_title: Option<String>,
+    pub event_b_title: Option<String>,
+    pub conflict_time: String,
+    pub description: String,
+    pub action_needed: Option<String>,
+    pub resolved: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeepBriefRecord {
+    pub id: i64,
+    pub subject_type: String,
+    pub subject_name: String,
+    pub summary: String,
+    pub doc_id: Option<i64>,
+    pub doc_path: Option<String>,
+    pub doc_ownership: Option<String>,
+    pub doc_exists: bool,
+    pub external_url: Option<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventUpdateRecord {
+    pub id: i64,
+    pub event_id: i64,
+    pub run_id: Option<i64>,
+    pub source: String,
+    pub title: String,
+    pub summary: String,
+    pub link_url: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalendarEventPreview {
     pub id: i64,
     pub title: String,
@@ -93,15 +164,53 @@ pub struct CalendarEventPreview {
     pub end_at: String,
     pub event_type: String,
     pub urgency: String,
+    pub location: Option<String>,
+    pub meeting_url: Option<String>,
     pub attendee_count: i64,
     pub external_attendee_count: i64,
+    pub rsvp_accepted: i64,
+    pub rsvp_tentative: i64,
+    pub rsvp_declined: i64,
+    pub rsvp_pending: i64,
     pub has_prep: bool,
     pub deep_brief_count: i64,
+    pub deep_brief_subjects: Vec<String>,
     pub update_count: i64,
     pub has_conflict: bool,
     pub latest_update_summary: Option<String>,
     pub latest_update_at: Option<String>,
     pub tags: Vec<TagBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CalendarEventDetail {
+    pub id: i64,
+    pub date: String,
+    pub external_id: String,
+    pub series_id: Option<String>,
+    pub title: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub event_type: String,
+    pub urgency: String,
+    pub location: Option<String>,
+    pub meeting_url: Option<String>,
+    pub doc_url: Option<String>,
+    pub calendar_url: Option<String>,
+    pub objective: Option<String>,
+    pub talking_points: Vec<String>,
+    pub prior_recap: Option<String>,
+    pub notes: Option<String>,
+    pub updated_at: String,
+    pub prep_doc: Option<DocumentRecord>,
+    pub attendees: Vec<AttendeeRecord>,
+    pub conflicts: Vec<ConflictRecord>,
+    pub deep_briefs: Vec<DeepBriefRecord>,
+    pub updates: Vec<EventUpdateRecord>,
+    pub tags: Vec<TagBadge>,
+    pub related_actions: Vec<ActionItemPreview>,
+    pub related_emails: Vec<EmailPreview>,
+    pub related_slack: Vec<SlackChannelPreview>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -183,6 +292,7 @@ pub struct DayOverview {
     pub all_tags: Vec<TagRecord>,
     pub top_tags: Vec<TagSummary>,
     pub calendar_events: Vec<CalendarEventPreview>,
+    pub conflicts: Vec<ConflictRecord>,
     pub open_actions: Vec<ActionItemPreview>,
     pub questions: Vec<QuestionPreview>,
     pub emails: Vec<EmailPreview>,

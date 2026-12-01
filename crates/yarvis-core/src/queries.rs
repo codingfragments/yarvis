@@ -1,3 +1,4 @@
+use crate::calendar::list_conflicts_for_date;
 use crate::db::db_status;
 use crate::models::{
     ActionItemPreview, BriefingDay, BriefingRun, CalendarEventPreview, DayCounts, DayOverview,
@@ -190,8 +191,14 @@ pub fn get_day_overview(
             e.end_at,
             e.event_type,
             e.urgency,
+            e.location,
+            e.meeting_url,
             (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id) AS attendee_count,
             (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id AND a.is_external = 1) AS ext_count,
+            (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id AND a.rsvp_status = 'accepted') AS rsvp_acc,
+            (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id AND a.rsvp_status = 'tentative') AS rsvp_tent,
+            (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id AND a.rsvp_status = 'declined') AS rsvp_dec,
+            (SELECT COUNT(*) FROM event_attendees a WHERE a.event_id = e.id AND a.rsvp_status = 'needs_action') AS rsvp_pend,
             CASE WHEN e.prep_doc_id IS NOT NULL THEN 1 ELSE 0 END AS has_prep,
             (SELECT COUNT(*) FROM event_deep_briefs edb WHERE edb.event_id = e.id) AS db_count,
             (SELECT COUNT(*) FROM event_updates eu WHERE eu.event_id = e.id) AS upd_count,
@@ -219,23 +226,42 @@ pub fn get_day_overview(
                 end_at: r.get(3)?,
                 event_type: r.get(4)?,
                 urgency: r.get(5)?,
-                attendee_count: r.get(6)?,
-                external_attendee_count: r.get(7)?,
-                has_prep: r.get::<_, i64>(8)? > 0,
-                deep_brief_count: r.get(9)?,
-                update_count: r.get(10)?,
-                has_conflict: r.get::<_, i64>(11)? > 0,
-                latest_update_summary: r.get(12)?,
-                latest_update_at: r.get(13)?,
+                location: r.get(6)?,
+                meeting_url: r.get(7)?,
+                attendee_count: r.get(8)?,
+                external_attendee_count: r.get(9)?,
+                rsvp_accepted: r.get(10)?,
+                rsvp_tentative: r.get(11)?,
+                rsvp_declined: r.get(12)?,
+                rsvp_pending: r.get(13)?,
+                has_prep: r.get::<_, i64>(14)? > 0,
+                deep_brief_count: r.get(15)?,
+                deep_brief_subjects: Vec::new(),
+                update_count: r.get(16)?,
+                has_conflict: r.get::<_, i64>(17)? > 0,
+                latest_update_summary: r.get(18)?,
+                latest_update_at: r.get(19)?,
                 tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let ev_ids: Vec<i64> = calendar_events.iter().map(|e| e.id).collect();
     let mut ev_tags = fetch_tags_for_entities(conn, "calendar_event", &ev_ids)?;
+    let mut db_stmt = conn.prepare(
+        "SELECT db.subject_name
+         FROM event_deep_briefs edb
+         JOIN deep_briefs db ON db.id = edb.deep_brief_id
+         WHERE edb.event_id = ?1
+         ORDER BY db.subject_name ASC",
+    )?;
     for ev in &mut calendar_events {
         if let Some(t) = ev_tags.remove(&ev.id) {
             ev.tags = t;
+        }
+        if ev.deep_brief_count > 0 {
+            ev.deep_brief_subjects = db_stmt
+                .query_map(params![ev.id], |r| r.get::<_, String>(0))?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
         }
     }
 
@@ -437,31 +463,14 @@ pub fn get_day_overview(
     }
     let slack_dms: i64 = conn.query_row(&dm_sql, dm_params.as_slice(), |r| r.get(0))?;
 
-    // Unresolved conflicts matching visible events (or all unresolved if unfiltered)
-    let conflicts: i64 = if tag_groups.is_empty() {
-        conn.query_row(
-            "SELECT COUNT(*) FROM event_conflicts WHERE date = ?1 AND resolved = 0",
-            params![day.date],
-            |r| r.get(0),
-        )?
+    // Conflicts matching visible events (or all conflicts for the day when unfiltered)
+    let visible_ev_set: HashSet<i64> = calendar_events.iter().map(|e| e.id).collect();
+    let conflict_records = if tag_groups.is_empty() {
+        list_conflicts_for_date(conn, &day.date, None)?
     } else {
-        let visible_ev_set: HashSet<i64> = calendar_events.iter().map(|e| e.id).collect();
-        let mut stmt = conn.prepare(
-            "SELECT event_a_id, event_b_id FROM event_conflicts WHERE date = ?1 AND resolved = 0",
-        )?;
-        let pairs = stmt
-            .query_map(params![day.date], |r| {
-                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
-            })?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        pairs
-            .into_iter()
-            .filter(|(a, b)| {
-                a.map(|id| visible_ev_set.contains(&id)).unwrap_or(false)
-                    || b.map(|id| visible_ev_set.contains(&id)).unwrap_or(false)
-            })
-            .count() as i64
+        list_conflicts_for_date(conn, &day.date, Some(&visible_ev_set))?
     };
+    let conflicts = conflict_records.iter().filter(|c| !c.resolved).count() as i64;
 
     // All non-archived tags with per-day item counts for the compact searchable picker
     let all_tags = list_tags(conn, Some(&day.date), None, false)?;
@@ -517,6 +526,7 @@ pub fn get_day_overview(
         all_tags,
         top_tags,
         calendar_events,
+        conflicts: conflict_records,
         open_actions,
         questions,
         emails,

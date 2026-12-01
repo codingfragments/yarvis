@@ -1,10 +1,12 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
     open_db,
 };
+use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
 use yarvis_core::tags::{
     list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
@@ -36,6 +38,16 @@ enum Commands {
     Tags {
         #[command(subcommand)]
         action: TagsAction,
+    },
+    /// Calendar event helpers (e.g. attach live Slack updates)
+    Calendar {
+        #[command(subcommand)]
+        action: CalendarAction,
+    },
+    /// Manage hybrid Markdown document links (managed & external)
+    Docs {
+        #[command(subcommand)]
+        action: DocsAction,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp,
@@ -130,6 +142,71 @@ enum TagsAction {
     Unarchive { spec: String },
 }
 
+#[derive(Subcommand, Debug)]
+enum CalendarAction {
+    /// Attach a live context update (e.g. Slack summary) to a calendar event
+    AddUpdate {
+        /// Numeric event id (alternative to --external-id)
+        #[arg(long)]
+        event_id: Option<i64>,
+        /// Event external_id (e.g. ev-acme)
+        #[arg(long)]
+        external_id: Option<String>,
+        /// Logical briefing date (YYYY-MM-DD, defaults to latest day)
+        #[arg(long)]
+        date: Option<String>,
+        /// Source: slack, email, calendar, note
+        #[arg(long, default_value = "slack")]
+        source: String,
+        /// Short title (e.g. #deal-acme-corp)
+        #[arg(long)]
+        title: String,
+        /// Concise update summary
+        #[arg(long)]
+        summary: String,
+        /// Optional deep link URL
+        #[arg(long)]
+        link: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DocsAction {
+    /// List registered managed & external Markdown documents
+    List {
+        /// Optional kind filter: prep, deep_brief, memory, note
+        #[arg(long)]
+        kind: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Register a managed or external Markdown document
+    Register {
+        /// Kind: prep, deep_brief, memory, note
+        #[arg(long)]
+        kind: String,
+        /// Document title
+        #[arg(long)]
+        title: String,
+        /// File path on disk
+        #[arg(long)]
+        path: String,
+        /// Ownership: managed or external
+        #[arg(long, default_value = "external")]
+        ownership: String,
+        /// Optional short summary
+        #[arg(long)]
+        summary: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -162,6 +239,92 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Mcp => {
             yarvis_mcp::run_stdio_server(&db_path)?;
+        }
+        Commands::Calendar { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                CalendarAction::AddUpdate {
+                    event_id,
+                    external_id,
+                    date,
+                    source,
+                    title,
+                    summary,
+                    link,
+                    json,
+                } => {
+                    let upd = add_event_update(
+                        &conn,
+                        &AddEventUpdateInput {
+                            event_id,
+                            date,
+                            event_external_id: external_id,
+                            run_id: None,
+                            source,
+                            title,
+                            summary,
+                            link_url: link,
+                            created_at: None,
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&upd)?);
+                    } else {
+                        println!(
+                            "Added update #{} to event #{} [{}] at {}",
+                            upd.id, upd.event_id, upd.source, upd.created_at
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Docs { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                DocsAction::List { kind, json } => {
+                    let docs = list_documents(&conn, kind.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&docs)?);
+                    } else if docs.is_empty() {
+                        println!("No registered documents.");
+                    } else {
+                        for d in &docs {
+                            let ok = if d.exists { "ok" } else { "MISSING" };
+                            println!(
+                                "{:>3}  [{:<10}] ({:<8}) {:<7}  {}  -> {}",
+                                d.id, d.kind, d.ownership, ok, d.title, d.path
+                            );
+                        }
+                    }
+                }
+                DocsAction::Register {
+                    kind,
+                    title,
+                    path,
+                    ownership,
+                    summary,
+                    json,
+                } => {
+                    let doc = register_document(
+                        &conn,
+                        &RegisterDocumentInput {
+                            kind,
+                            title,
+                            path,
+                            ownership,
+                            summary,
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&doc)?);
+                    } else {
+                        println!(
+                            "Registered doc #{} [{} / {}] {} (exists={})",
+                            doc.id, doc.kind, doc.ownership, doc.path, doc.exists
+                        );
+                    }
+                }
+            }
         }
         Commands::Tags { action } => {
             let conn = open_and_migrate(&db_path)?;
