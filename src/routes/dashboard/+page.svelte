@@ -21,7 +21,8 @@
 	} from '$lib/dashboard/timezone';
 	import V2Header from '$lib/components/dashboard/v2/V2Header.svelte';
 	import V2TabStrip from '$lib/components/dashboard/v2/V2TabStrip.svelte';
-	import V2FilterBarStub from '$lib/components/dashboard/v2/V2FilterBarStub.svelte';
+	import V2TagFilterBar from '$lib/components/dashboard/v2/V2TagFilterBar.svelte';
+	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
 	import V2RightRail from '$lib/components/dashboard/v2/V2RightRail.svelte';
 
 	const store = getDashboardV2Store();
@@ -113,8 +114,8 @@
 			</div>
 			<p class="mt-1.5 text-xs text-base-content/65 leading-relaxed">
 				Dashboard v2 reads directly from SQLite WAL via Tauri commands. Run
-				<code class="px-1 py-0.5 rounded bg-base-300 font-mono">bun run tauri:dev</code> to test
-				live SQLite queries, date navigation, timezone switching, and WAL push updates.
+				<code class="px-1 py-0.5 rounded bg-base-300 font-mono">mise run dev</code> to test live
+				SQLite queries, high-scale tag filtering, timezone switching, and WAL push updates.
 			</p>
 		</div>
 	{:else if store.error}
@@ -132,7 +133,7 @@
 				Your WAL database at
 				<code class="font-mono text-base-content/85">{store.status?.db_path ?? settings.current.db_path}</code>
 				is ready (schema v{store.status?.schema_version ?? 1}). Seed 5 days of realistic v2-native
-				demo fixtures to test Slice 0 end-to-end:
+				demo fixtures:
 			</p>
 			<div class="flex items-center gap-2">
 				<button
@@ -147,7 +148,7 @@
 			</div>
 			<div class="pt-1 border-t border-base-content/10 text-xs text-base-content/50">
 				Or run from your terminal:
-				<pre class="mt-1 p-2 rounded bg-base-300/70 font-mono text-xs text-base-content/80 overflow-x-auto">cargo run -p yarvis-cli -- db seed --preset demo --write-sample-docs</pre>
+				<pre class="mt-1 p-2 rounded bg-base-300/70 font-mono text-xs text-base-content/80 overflow-x-auto">mise run db:seed</pre>
 			</div>
 		</div>
 	{:else if store.overview}
@@ -159,10 +160,14 @@
 			onSelect={(k) => (store.activeTab = k)}
 		/>
 
-		<V2FilterBarStub
-			topTags={ov.top_tags}
-			totalTags={ov.counts.total_tags}
+		<V2TagFilterBar
+			allTags={ov.all_tags}
+			selectedTagIds={store.selectedTagIds}
 			activeDayTags={ov.counts.active_day_tags}
+			totalTags={ov.counts.total_tags}
+			onToggleTag={(id) => void store.toggleTag(id)}
+			onClearTags={() => void store.clearTags()}
+			onTogglePin={(id, cur) => void store.togglePinTag(id, cur)}
 		/>
 
 		<div class="flex flex-1 min-h-0 overflow-hidden -mx-4">
@@ -206,28 +211,52 @@
 									{ov.counts.pending_questions} pending / {ov.questions.length} total
 								</span>
 							</div>
-							<div class="flex flex-col gap-2">
-								{#each ov.questions as q (q.id)}
-									<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1">
-										<div class="flex items-center justify-between gap-2">
-											<span class="text-sm font-medium text-base-content/90">{q.title}</span>
-											<span
-												class="badge badge-xs font-mono {q.status === 'pending'
-													? 'badge-warning badge-soft'
-													: 'badge-success badge-soft'}"
-											>
-												{q.status}
-											</span>
+							{#if ov.questions.length === 0}
+								<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-5 text-xs text-base-content/50 flex items-center justify-between">
+									<span>
+										{store.hasActiveFilters
+											? 'No questions match the active tag filters.'
+											: 'No questions for this day.'}
+									</span>
+									{#if store.hasActiveFilters}
+										<button
+											type="button"
+											class="btn btn-xs btn-ghost text-primary"
+											onclick={() => void store.clearTags()}
+										>
+											Clear filters
+										</button>
+									{/if}
+								</div>
+							{:else}
+								<div class="flex flex-col gap-2">
+									{#each ov.questions as q (q.id)}
+										<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
+											<div class="flex items-center justify-between gap-2">
+												<span class="text-sm font-medium text-base-content/90">{q.title}</span>
+												<span
+													class="badge badge-xs font-mono {q.status === 'pending'
+														? 'badge-warning badge-soft'
+														: 'badge-success badge-soft'}"
+												>
+													{q.status}
+												</span>
+											</div>
+											{#if q.context}
+												<p class="text-xs text-base-content/60">{q.context}</p>
+											{/if}
+											{#if q.answer}
+												<p class="text-xs text-success/90">→ {q.answer}</p>
+											{/if}
+											<V2TagPills
+												tags={q.tags}
+												selectedTagIds={store.selectedTagIds}
+												onToggleTag={(id) => void store.toggleTag(id)}
+											/>
 										</div>
-										{#if q.context}
-											<p class="text-xs text-base-content/60">{q.context}</p>
-										{/if}
-										{#if q.answer}
-											<p class="text-xs text-success/90 mt-1">→ {q.answer}</p>
-										{/if}
-									</div>
-								{/each}
-							</div>
+									{/each}
+								</div>
+							{/if}
 						</section>
 
 						<!-- Run History (UTC -> active display TZ) -->
@@ -267,119 +296,225 @@
 					</div>
 				{:else if store.activeTab === 'calendar'}
 					<div class="flex flex-col gap-3 max-w-4xl">
-						{#if ov.day.calendar_summary}
+						{#if ov.day.calendar_summary && !store.hasActiveFilters}
 							<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2 text-xs text-base-content/70 flex items-center justify-between gap-2">
 								<span>{ov.day.calendar_summary}</span>
 								<span class="font-mono text-base-content/50 shrink-0">{displayTz.shortName}</span>
 							</div>
 						{/if}
 
-						<div class="flex flex-col gap-1.5">
-							{#each ov.calendar_events as ev (ev.id)}
-								{@const isSelected = store.selectedEventId === ev.id && store.rightRailMode === 'inspector'}
-								<button
-									type="button"
-									class="text-left rounded-lg border px-3.5 py-2.5 transition-colors flex items-start justify-between gap-3 cursor-pointer {isSelected
-										? 'bg-primary/10 border-primary/40'
-										: 'bg-base-200/40 border-base-content/10 hover:bg-base-200/70'}"
-									onclick={() => store.inspectEvent(ev.id)}
-								>
-									<div class="flex items-start gap-3 min-w-0">
-										<div class="font-mono text-xs text-base-content/65 w-24 shrink-0 pt-0.5">
-											{formatUtcTime(ev.start_at, displayTz.zone)}–{formatUtcTime(ev.end_at, displayTz.zone)}
-										</div>
-										<div class="flex flex-col gap-1 min-w-0">
-											<div class="flex items-center gap-2 flex-wrap">
-												<span class="text-sm font-medium text-base-content/95">{ev.title}</span>
-												{#if ev.has_conflict}
-													<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warning/15 text-warning text-xs font-medium">
-														<AlertTriangle class="w-3 h-3" />
-														Conflict
-													</span>
-												{/if}
+						{#if ov.calendar_events.length === 0}
+							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
+								<span>
+									{store.hasActiveFilters
+										? 'No calendar events match the active tag filters.'
+										: 'No events scheduled for this day.'}
+								</span>
+								{#if store.hasActiveFilters}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-primary"
+										onclick={() => void store.clearTags()}
+									>
+										Clear filters
+									</button>
+								{/if}
+							</div>
+						{:else}
+							<div class="flex flex-col gap-1.5">
+								{#each ov.calendar_events as ev (ev.id)}
+									{@const isSelected = store.selectedEventId === ev.id && store.rightRailMode === 'inspector'}
+									<!-- svelte-ignore a11y_no_static_element_interactions -->
+									<div
+										role="button"
+										tabindex="0"
+										class="text-left rounded-lg border px-3.5 py-2.5 transition-colors flex items-start justify-between gap-3 cursor-pointer {isSelected
+											? 'bg-primary/10 border-primary/40'
+											: 'bg-base-200/40 border-base-content/10 hover:bg-base-200/70'}"
+										onclick={() => store.inspectEvent(ev.id)}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												store.inspectEvent(ev.id);
+											}
+										}}
+									>
+										<div class="flex items-start gap-3 min-w-0">
+											<div class="font-mono text-xs text-base-content/65 w-24 shrink-0 pt-0.5">
+												{formatUtcTime(ev.start_at, displayTz.zone)}–{formatUtcTime(ev.end_at, displayTz.zone)}
 											</div>
-											<div class="flex items-center gap-3 text-xs text-base-content/55 flex-wrap">
-												{#if ev.attendee_count > 0}
-													<span class="inline-flex items-center gap-1">
-														<Users class="w-3 h-3" />
-														{ev.attendee_count}{#if ev.external_attendee_count > 0} · {ev.external_attendee_count} ext{/if}
-													</span>
-												{/if}
-												{#if ev.has_prep}
-													<span class="inline-flex items-center gap-1 text-primary/85">
-														<FileText class="w-3 h-3" />
-														Prep
-													</span>
-												{/if}
-												{#if ev.deep_brief_count > 0}
-													<span class="inline-flex items-center gap-1 text-secondary">
-														<BookOpen class="w-3 h-3" />
-														Deep Brief ({ev.deep_brief_count})
-													</span>
-												{/if}
-												{#if ev.update_count > 0}
-													<span class="inline-flex items-center gap-1 text-info">
-														<MessageSquare class="w-3 h-3" />
-														{ev.update_count} update{ev.update_count === 1 ? '' : 's'}
-													</span>
-												{/if}
+											<div class="flex flex-col gap-1.5 min-w-0">
+												<div class="flex items-center gap-2 flex-wrap">
+													<span class="text-sm font-medium text-base-content/95">{ev.title}</span>
+													{#if ev.has_conflict}
+														<span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-warning/15 text-warning text-xs font-medium">
+															<AlertTriangle class="w-3 h-3" />
+															Conflict
+														</span>
+													{/if}
+												</div>
+												<div class="flex items-center gap-3 text-xs text-base-content/55 flex-wrap">
+													{#if ev.attendee_count > 0}
+														<span class="inline-flex items-center gap-1">
+															<Users class="w-3 h-3" />
+															{ev.attendee_count}{#if ev.external_attendee_count > 0} · {ev.external_attendee_count} ext{/if}
+														</span>
+													{/if}
+													{#if ev.has_prep}
+														<span class="inline-flex items-center gap-1 text-primary/85">
+															<FileText class="w-3 h-3" />
+															Prep
+														</span>
+													{/if}
+													{#if ev.deep_brief_count > 0}
+														<span class="inline-flex items-center gap-1 text-secondary">
+															<BookOpen class="w-3 h-3" />
+															Deep Brief ({ev.deep_brief_count})
+														</span>
+													{/if}
+													{#if ev.update_count > 0}
+														<span class="inline-flex items-center gap-1 text-info">
+															<MessageSquare class="w-3 h-3" />
+															{ev.update_count} update{ev.update_count === 1 ? '' : 's'}
+														</span>
+													{/if}
+												</div>
+												<V2TagPills
+													tags={ev.tags}
+													selectedTagIds={store.selectedTagIds}
+													onToggleTag={(id) => void store.toggleTag(id)}
+												/>
 											</div>
 										</div>
+										<span class="text-xs text-base-content/40 shrink-0 pt-0.5">Inspect →</span>
 									</div>
-									<span class="text-xs text-base-content/40 shrink-0 pt-0.5">Inspect →</span>
-								</button>
-							{/each}
-						</div>
+								{/each}
+							</div>
+						{/if}
 					</div>
 				{:else if store.activeTab === 'email'}
 					<div class="flex flex-col gap-2 max-w-4xl">
-						{#each ov.emails as em (em.id)}
-							<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1">
-								<div class="flex items-center justify-between gap-2">
-									<span class="text-sm font-medium text-base-content/95">{em.subject}</span>
-									<span
-										class="badge badge-xs font-mono {em.bucket === 'act_today'
-											? 'badge-warning badge-soft'
-											: 'badge-ghost'}"
+						{#if ov.emails.length === 0}
+							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
+								<span>
+									{store.hasActiveFilters
+										? 'No emails match the active tag filters.'
+										: 'No emails for this day.'}
+								</span>
+								{#if store.hasActiveFilters}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-primary"
+										onclick={() => void store.clearTags()}
 									>
-										{em.bucket}
-									</span>
-								</div>
-								<div class="text-xs text-base-content/50">{em.sender}</div>
-								<p class="text-xs text-base-content/75 leading-relaxed">{em.summary}</p>
+										Clear filters
+									</button>
+								{/if}
 							</div>
-						{/each}
+						{:else}
+							{#each ov.emails as em (em.id)}
+								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="text-sm font-medium text-base-content/95">{em.subject}</span>
+										<span
+											class="badge badge-xs font-mono {em.bucket === 'act_today'
+												? 'badge-warning badge-soft'
+												: 'badge-ghost'}"
+										>
+											{em.bucket}
+										</span>
+									</div>
+									<div class="text-xs text-base-content/50">{em.sender}</div>
+									<p class="text-xs text-base-content/75 leading-relaxed">{em.summary}</p>
+									<V2TagPills
+										tags={em.tags}
+										selectedTagIds={store.selectedTagIds}
+										onToggleTag={(id) => void store.toggleTag(id)}
+									/>
+								</div>
+							{/each}
+						{/if}
 					</div>
 				{:else if store.activeTab === 'slack'}
 					<div class="flex flex-col gap-2 max-w-4xl">
-						{#each ov.slack_channels as ch (ch.id)}
-							<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1">
-								<div class="flex items-center justify-between gap-2">
-									<span class="text-sm font-medium font-mono text-base-content/95">
-										{ch.channel_name}
-									</span>
-									<span class="text-xs font-mono text-base-content/55">
-										{ch.activity_level} · {ch.message_count} msgs
-									</span>
-								</div>
-								<p class="text-xs text-base-content/75 leading-relaxed">{ch.summary}</p>
+						{#if ov.slack_channels.length === 0}
+							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
+								<span>
+									{store.hasActiveFilters
+										? 'No Slack channels match the active tag filters.'
+										: 'No Slack updates for this day.'}
+								</span>
+								{#if store.hasActiveFilters}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-primary"
+										onclick={() => void store.clearTags()}
+									>
+										Clear filters
+									</button>
+								{/if}
 							</div>
-						{/each}
+						{:else}
+							{#each ov.slack_channels as ch (ch.id)}
+								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="text-sm font-medium font-mono text-base-content/95">
+											{ch.channel_name}
+										</span>
+										<span class="text-xs font-mono text-base-content/55">
+											{ch.activity_level} · {ch.message_count} msgs
+										</span>
+									</div>
+									<p class="text-xs text-base-content/75 leading-relaxed">{ch.summary}</p>
+									<V2TagPills
+										tags={ch.tags}
+										selectedTagIds={store.selectedTagIds}
+										onToggleTag={(id) => void store.toggleTag(id)}
+									/>
+								</div>
+							{/each}
+						{/if}
 					</div>
 				{:else if store.activeTab === 'research'}
 					<div class="flex flex-col gap-2 max-w-4xl">
-						{#each ov.intel_items as item (item.id)}
-							<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1">
-								<div class="flex items-center justify-between gap-2">
-									<span class="text-sm font-medium text-base-content/95">{item.title}</span>
-									<span class="badge badge-xs badge-ghost font-mono">{item.category_label}</span>
-								</div>
-								<p class="text-xs text-base-content/75 leading-relaxed">{item.summary}</p>
-								{#if item.source_name}
-									<div class="text-xs text-base-content/45">{item.source_name}</div>
+						{#if ov.intel_items.length === 0}
+							<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between">
+								<span>
+									{store.hasActiveFilters
+										? 'No research items match the active tag filters.'
+										: 'No research items for this day.'}
+								</span>
+								{#if store.hasActiveFilters}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-primary"
+										onclick={() => void store.clearTags()}
+									>
+										Clear filters
+									</button>
 								{/if}
 							</div>
-						{/each}
+						{:else}
+							{#each ov.intel_items as item (item.id)}
+								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
+									<div class="flex items-center justify-between gap-2">
+										<span class="text-sm font-medium text-base-content/95">{item.title}</span>
+										<span class="badge badge-xs badge-ghost font-mono">{item.category_label}</span>
+									</div>
+									<p class="text-xs text-base-content/75 leading-relaxed">{item.summary}</p>
+									<div class="flex items-center justify-between gap-2 flex-wrap">
+										<V2TagPills
+											tags={item.tags}
+											selectedTagIds={store.selectedTagIds}
+											onToggleTag={(id) => void store.toggleTag(id)}
+										/>
+										{#if item.source_name}
+											<span class="text-xs text-base-content/45">{item.source_name}</span>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						{/if}
 					</div>
 				{/if}
 			</main>
@@ -390,8 +525,12 @@
 					mode={store.rightRailMode}
 					openActions={ov.open_actions}
 					selectedEvent={store.selectedEvent}
+					selectedTagIds={store.selectedTagIds}
+					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}
 					onShowActions={() => store.showActionsRail()}
+					onToggleTag={(id) => void store.toggleTag(id)}
+					onClearTags={() => void store.clearTags()}
 				/>
 			{/if}
 		</div>

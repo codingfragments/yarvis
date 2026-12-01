@@ -4,8 +4,10 @@ use crate::models::{
     DayOverviewResponse, EmailPreview, IntelPreview, QuestionPreview, SlackChannelPreview,
     TagSummary,
 };
+use crate::tags::{fetch_tags_for_entities, group_tag_ids_by_namespace, list_tags};
 use crate::Result;
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, ToSql};
+use std::collections::HashSet;
 use std::path::Path;
 
 /// List all briefing dates in descending chronological order (`YYYY-MM-DD`).
@@ -17,8 +19,107 @@ pub fn list_dates(conn: &Connection) -> Result<Vec<String>> {
     Ok(rows)
 }
 
-/// Fetch the full Slice 0 DayOverview for a given date (or the latest available date).
-pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<DayOverview>> {
+/// Build SQL `AND EXISTS (...)` clauses enforcing:
+/// - **OR** within the same tag namespace (`tag_id IN (...)`)
+/// - **AND** across distinct namespaces (one `EXISTS` per selected namespace group).
+fn build_tag_filter_sql(
+    entity_type: &str,
+    id_column: &str,
+    groups: &[(String, Vec<i64>)],
+    start_param_idx: usize,
+) -> (String, Vec<i64>) {
+    if groups.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut clauses = Vec::with_capacity(groups.len());
+    let mut bind_vals = Vec::new();
+    let mut idx = start_param_idx;
+
+    for (_ns, ids) in groups {
+        let ph: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                bind_vals.push(*id);
+                let s = format!("?{idx}");
+                idx += 1;
+                s
+            })
+            .collect();
+        clauses.push(format!(
+            "AND EXISTS (
+                SELECT 1 FROM entity_tags et
+                WHERE et.entity_type = '{entity_type}'
+                  AND et.entity_id = {id_column}
+                  AND et.tag_id IN ({})
+            )",
+            ph.join(",")
+        ));
+    }
+
+    (clauses.join(" "), bind_vals)
+}
+
+/// Build Slack channel filter SQL that matches either channel-level tags OR any child message tags.
+fn build_slack_channel_tag_filter_sql(
+    groups: &[(String, Vec<i64>)],
+    start_param_idx: usize,
+) -> (String, Vec<i64>) {
+    if groups.is_empty() {
+        return (String::new(), Vec::new());
+    }
+    let mut clauses = Vec::with_capacity(groups.len());
+    let mut bind_vals = Vec::new();
+    let mut idx = start_param_idx;
+
+    for (_ns, ids) in groups {
+        let ph1: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                bind_vals.push(*id);
+                let s = format!("?{idx}");
+                idx += 1;
+                s
+            })
+            .collect();
+        let ph2: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                bind_vals.push(*id);
+                let s = format!("?{idx}");
+                idx += 1;
+                s
+            })
+            .collect();
+        clauses.push(format!(
+            "AND (
+                EXISTS (
+                    SELECT 1 FROM entity_tags et
+                    WHERE et.entity_type = 'slack_channel'
+                      AND et.entity_id = sc.id
+                      AND et.tag_id IN ({})
+                )
+                OR EXISTS (
+                    SELECT 1 FROM slack_messages sm
+                    JOIN entity_tags et ON et.entity_type = 'slack_message' AND et.entity_id = sm.id
+                    WHERE sm.channel_id = sc.id
+                      AND et.tag_id IN ({})
+                )
+            )",
+            ph1.join(","),
+            ph2.join(",")
+        ));
+    }
+
+    (clauses.join(" "), bind_vals)
+}
+
+/// Fetch the full DayOverview for a given date (or latest available date), filtered by `tag_ids`.
+/// Filter semantics: OR within a tag namespace, AND across distinct tag namespaces.
+pub fn get_day_overview(
+    conn: &Connection,
+    date: Option<&str>,
+    tag_ids: &[i64],
+) -> Result<Option<DayOverview>> {
     let target_date: Option<String> = match date {
         Some(d) if !d.trim().is_empty() => Some(d.trim().to_string()),
         _ => conn
@@ -54,6 +155,12 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
         return Ok(None);
     };
 
+    let tag_groups = group_tag_ids_by_namespace(conn, tag_ids)?;
+    let active_tag_ids: Vec<i64> = tag_groups
+        .iter()
+        .flat_map(|(_, ids)| ids.iter().copied())
+        .collect();
+
     // Runs for this day (newest first)
     let mut stmt = conn.prepare(
         "SELECT id, date, run_type, started_at, completed_at, status, summary
@@ -73,8 +180,9 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
-    // Calendar event previews with attendee/prep/deep_brief/update/conflict stats
-    let mut stmt = conn.prepare(
+    // Calendar events (filtered by tag groups)
+    let (ev_filter, ev_binds) = build_tag_filter_sql("calendar_event", "e.id", &tag_groups, 2);
+    let ev_sql = format!(
         "SELECT
             e.id,
             e.title,
@@ -93,11 +201,17 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
             (SELECT eu.summary FROM event_updates eu WHERE eu.event_id = e.id ORDER BY eu.created_at DESC, eu.id DESC LIMIT 1) AS latest_upd,
             (SELECT eu.created_at FROM event_updates eu WHERE eu.event_id = e.id ORDER BY eu.created_at DESC, eu.id DESC LIMIT 1) AS latest_upd_at
          FROM calendar_events e
-         WHERE e.date = ?1
-         ORDER BY e.start_at ASC, e.id ASC",
-    )?;
-    let calendar_events = stmt
-        .query_map(params![day.date], |r| {
+         WHERE e.date = ?1 {ev_filter}
+         ORDER BY e.start_at ASC, e.id ASC"
+    );
+    let mut ev_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + ev_binds.len());
+    ev_params.push(&day.date);
+    for b in &ev_binds {
+        ev_params.push(b);
+    }
+    let mut stmt = conn.prepare(&ev_sql)?;
+    let mut calendar_events = stmt
+        .query_map(ev_params.as_slice(), |r| {
             Ok(CalendarEventPreview {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -113,22 +227,37 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
                 has_conflict: r.get::<_, i64>(11)? > 0,
                 latest_update_summary: r.get(12)?,
                 latest_update_at: r.get(13)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let ev_ids: Vec<i64> = calendar_events.iter().map(|e| e.id).collect();
+    let mut ev_tags = fetch_tags_for_entities(conn, "calendar_event", &ev_ids)?;
+    for ev in &mut calendar_events {
+        if let Some(t) = ev_tags.remove(&ev.id) {
+            ev.tags = t;
+        }
+    }
 
-    // Open action items (durable across days, first_seen_date <= selected date)
-    let mut stmt = conn.prepare(
-        "SELECT id, title, source, urgency, status, due_date, first_seen_date
-         FROM action_items
-         WHERE status = 'open' AND first_seen_date <= ?1
+    // Open action items (durable across days, filtered by tag groups)
+    let (act_filter, act_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 2);
+    let act_sql = format!(
+        "SELECT ai.id, ai.title, ai.source, ai.urgency, ai.status, ai.due_date, ai.first_seen_date
+         FROM action_items ai
+         WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY
-            CASE urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-            COALESCE(due_date, '9999-12-31') ASC,
-            id ASC",
-    )?;
-    let open_actions = stmt
-        .query_map(params![day.date], |r| {
+            CASE ai.urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+            COALESCE(ai.due_date, '9999-12-31') ASC,
+            ai.id ASC"
+    );
+    let mut act_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + act_binds.len());
+    act_params.push(&day.date);
+    for b in &act_binds {
+        act_params.push(b);
+    }
+    let mut stmt = conn.prepare(&act_sql)?;
+    let mut open_actions = stmt
+        .query_map(act_params.as_slice(), |r| {
             Ok(ActionItemPreview {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -137,22 +266,37 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
                 status: r.get(4)?,
                 due_date: r.get(5)?,
                 first_seen_date: r.get(6)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let act_ids: Vec<i64> = open_actions.iter().map(|a| a.id).collect();
+    let mut act_tags = fetch_tags_for_entities(conn, "action_item", &act_ids)?;
+    for act in &mut open_actions {
+        if let Some(t) = act_tags.remove(&act.id) {
+            act.tags = t;
+        }
+    }
 
-    // Questions (pending or answered, asked on or before selected date)
-    let mut stmt = conn.prepare(
-        "SELECT id, title, context, status, answer, asked_date
-         FROM questions
-         WHERE asked_date <= ?1
+    // Questions (filtered by tag groups)
+    let (q_filter, q_binds) = build_tag_filter_sql("question", "q.id", &tag_groups, 2);
+    let q_sql = format!(
+        "SELECT q.id, q.title, q.context, q.status, q.answer, q.asked_date
+         FROM questions q
+         WHERE q.asked_date <= ?1 {q_filter}
          ORDER BY
-            CASE status WHEN 'pending' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END,
-            asked_date DESC,
-            id DESC",
-    )?;
-    let questions = stmt
-        .query_map(params![day.date], |r| {
+            CASE q.status WHEN 'pending' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END,
+            q.asked_date DESC,
+            q.id DESC"
+    );
+    let mut q_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + q_binds.len());
+    q_params.push(&day.date);
+    for b in &q_binds {
+        q_params.push(b);
+    }
+    let mut stmt = conn.prepare(&q_sql)?;
+    let mut questions = stmt
+        .query_map(q_params.as_slice(), |r| {
             Ok(QuestionPreview {
                 id: r.get(0)?,
                 title: r.get(1)?,
@@ -160,22 +304,37 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
                 status: r.get(3)?,
                 answer: r.get(4)?,
                 asked_date: r.get(5)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let q_ids: Vec<i64> = questions.iter().map(|q| q.id).collect();
+    let mut q_tags = fetch_tags_for_entities(conn, "question", &q_ids)?;
+    for q in &mut questions {
+        if let Some(t) = q_tags.remove(&q.id) {
+            q.tags = t;
+        }
+    }
 
-    // Emails for this day
-    let mut stmt = conn.prepare(
-        "SELECT id, bucket, subject, sender, summary, urgency
-         FROM email_items
-         WHERE date = ?1
+    // Emails (filtered by tag groups)
+    let (em_filter, em_binds) = build_tag_filter_sql("email_item", "em.id", &tag_groups, 2);
+    let em_sql = format!(
+        "SELECT em.id, em.bucket, em.subject, em.sender, em.summary, em.urgency
+         FROM email_items em
+         WHERE em.date = ?1 {em_filter}
          ORDER BY
-            CASE bucket WHEN 'act_today' THEN 0 ELSE 1 END,
-            CASE urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-            id ASC",
-    )?;
-    let emails = stmt
-        .query_map(params![day.date], |r| {
+            CASE em.bucket WHEN 'act_today' THEN 0 ELSE 1 END,
+            CASE em.urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+            em.id ASC"
+    );
+    let mut em_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + em_binds.len());
+    em_params.push(&day.date);
+    for b in &em_binds {
+        em_params.push(b);
+    }
+    let mut stmt = conn.prepare(&em_sql)?;
+    let mut emails = stmt
+        .query_map(em_params.as_slice(), |r| {
             Ok(EmailPreview {
                 id: r.get(0)?,
                 bucket: r.get(1)?,
@@ -183,42 +342,72 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
                 sender: r.get(3)?,
                 summary: r.get(4)?,
                 urgency: r.get(5)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let em_ids: Vec<i64> = emails.iter().map(|e| e.id).collect();
+    let mut em_tags = fetch_tags_for_entities(conn, "email_item", &em_ids)?;
+    for em in &mut emails {
+        if let Some(t) = em_tags.remove(&em.id) {
+            em.tags = t;
+        }
+    }
 
-    // Slack channels for this day
-    let mut stmt = conn.prepare(
-        "SELECT id, channel_name, activity_level, summary, message_count
-         FROM slack_channels
-         WHERE date = ?1
+    // Slack channels (channel-level OR child message-level tags)
+    let (sc_filter, sc_binds) = build_slack_channel_tag_filter_sql(&tag_groups, 2);
+    let sc_sql = format!(
+        "SELECT sc.id, sc.channel_name, sc.activity_level, sc.summary, sc.message_count
+         FROM slack_channels sc
+         WHERE sc.date = ?1 {sc_filter}
          ORDER BY
-            CASE activity_level WHEN 'urgent' THEN 0 WHEN 'busy' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
-            message_count DESC,
-            channel_name ASC",
-    )?;
-    let slack_channels = stmt
-        .query_map(params![day.date], |r| {
+            CASE sc.activity_level WHEN 'urgent' THEN 0 WHEN 'busy' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+            sc.message_count DESC,
+            sc.channel_name ASC"
+    );
+    let mut sc_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + sc_binds.len());
+    sc_params.push(&day.date);
+    for b in &sc_binds {
+        sc_params.push(b);
+    }
+    let mut stmt = conn.prepare(&sc_sql)?;
+    let mut slack_channels = stmt
+        .query_map(sc_params.as_slice(), |r| {
             Ok(SlackChannelPreview {
                 id: r.get(0)?,
                 channel_name: r.get(1)?,
                 activity_level: r.get(2)?,
                 summary: r.get(3)?,
                 message_count: r.get(4)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let sc_ids: Vec<i64> = slack_channels.iter().map(|c| c.id).collect();
+    let mut sc_tags = fetch_tags_for_entities(conn, "slack_channel", &sc_ids)?;
+    for sc in &mut slack_channels {
+        if let Some(t) = sc_tags.remove(&sc.id) {
+            sc.tags = t;
+        }
+    }
 
-    // Research / intel items for this day
-    let mut stmt = conn.prepare(
+    // Research / intel items (filtered by tag groups)
+    let (int_filter, int_binds) = build_tag_filter_sql("intel_item", "i.id", &tag_groups, 2);
+    let int_sql = format!(
         "SELECT i.id, i.category_slug, c.label, i.title, i.summary, i.source_name
          FROM intel_items i
          JOIN intel_categories c ON c.slug = i.category_slug
-         WHERE i.date = ?1
-         ORDER BY c.sort_order ASC, i.id ASC",
-    )?;
-    let intel_items = stmt
-        .query_map(params![day.date], |r| {
+         WHERE i.date = ?1 {int_filter}
+         ORDER BY c.sort_order ASC, i.id ASC"
+    );
+    let mut int_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + int_binds.len());
+    int_params.push(&day.date);
+    for b in &int_binds {
+        int_params.push(b);
+    }
+    let mut stmt = conn.prepare(&int_sql)?;
+    let mut intel_items = stmt
+        .query_map(int_params.as_slice(), |r| {
             Ok(IntelPreview {
                 id: r.get(0)?,
                 category_slug: r.get(1)?,
@@ -226,84 +415,82 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
                 title: r.get(3)?,
                 summary: r.get(4)?,
                 source_name: r.get(5)?,
+                tags: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    let int_ids: Vec<i64> = intel_items.iter().map(|i| i.id).collect();
+    let mut int_tags = fetch_tags_for_entities(conn, "intel_item", &int_ids)?;
+    for item in &mut intel_items {
+        if let Some(t) = int_tags.remove(&item.id) {
+            item.tags = t;
+        }
+    }
 
-    // Top tags active on this day (preview for Slice 0 filter bar)
-    let mut stmt = conn.prepare(
-        "WITH day_entities(entity_type, entity_id) AS (
-            SELECT 'calendar_event', id FROM calendar_events WHERE date = ?1
-            UNION ALL
-            SELECT 'email_item', id FROM email_items WHERE date = ?1
-            UNION ALL
-            SELECT 'slack_channel', id FROM slack_channels WHERE date = ?1
-            UNION ALL
-            SELECT 'slack_dm', id FROM slack_dms WHERE date = ?1
-            UNION ALL
-            SELECT 'intel_item', id FROM intel_items WHERE date = ?1
-            UNION ALL
-            SELECT 'action_item', id FROM action_items WHERE status = 'open' AND first_seen_date <= ?1
-            UNION ALL
-            SELECT 'question', id FROM questions WHERE status = 'pending' AND asked_date <= ?1
-        )
-        SELECT t.id, t.namespace, t.slug, t.label, t.color, t.pinned, COUNT(*) AS cnt
-        FROM tags t
-        JOIN entity_tags et ON et.tag_id = t.id
-        JOIN day_entities de ON de.entity_type = et.entity_type AND de.entity_id = et.entity_id
-        WHERE t.archived = 0
-        GROUP BY t.id
-        ORDER BY t.pinned DESC, cnt DESC, t.label ASC
-        LIMIT 8",
-    )?;
-    let top_tags = stmt
-        .query_map(params![day.date], |r| {
-            Ok(TagSummary {
-                id: r.get(0)?,
-                namespace: r.get(1)?,
-                slug: r.get(2)?,
-                label: r.get(3)?,
-                color: r.get(4)?,
-                pinned: r.get::<_, i64>(5)? != 0,
-                item_count: r.get(6)?,
+    // Slack DMs count (filtered by tag groups)
+    let (dm_filter, dm_binds) = build_tag_filter_sql("slack_dm", "sd.id", &tag_groups, 2);
+    let dm_sql = format!("SELECT COUNT(*) FROM slack_dms sd WHERE sd.date = ?1 {dm_filter}");
+    let mut dm_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + dm_binds.len());
+    dm_params.push(&day.date);
+    for b in &dm_binds {
+        dm_params.push(b);
+    }
+    let slack_dms: i64 = conn.query_row(&dm_sql, dm_params.as_slice(), |r| r.get(0))?;
+
+    // Unresolved conflicts matching visible events (or all unresolved if unfiltered)
+    let conflicts: i64 = if tag_groups.is_empty() {
+        conn.query_row(
+            "SELECT COUNT(*) FROM event_conflicts WHERE date = ?1 AND resolved = 0",
+            params![day.date],
+            |r| r.get(0),
+        )?
+    } else {
+        let visible_ev_set: HashSet<i64> = calendar_events.iter().map(|e| e.id).collect();
+        let mut stmt = conn.prepare(
+            "SELECT event_a_id, event_b_id FROM event_conflicts WHERE date = ?1 AND resolved = 0",
+        )?;
+        let pairs = stmt
+            .query_map(params![day.date], |r| {
+                Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        pairs
+            .into_iter()
+            .filter(|(a, b)| {
+                a.map(|id| visible_ev_set.contains(&id)).unwrap_or(false)
+                    || b.map(|id| visible_ev_set.contains(&id)).unwrap_or(false)
             })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
+            .count() as i64
+    };
 
-    let conflicts: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM event_conflicts WHERE date = ?1 AND resolved = 0",
-        params![day.date],
-        |r| r.get(0),
-    )?;
-    let slack_dms: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM slack_dms WHERE date = ?1",
-        params![day.date],
-        |r| r.get(0),
-    )?;
-    let total_tags: i64 =
-        conn.query_row("SELECT COUNT(*) FROM tags WHERE archived = 0", [], |r| {
-            r.get(0)
-        })?;
-    let active_day_tags: i64 = conn.query_row(
-        "WITH day_entities(entity_type, entity_id) AS (
-            SELECT 'calendar_event', id FROM calendar_events WHERE date = ?1
-            UNION ALL
-            SELECT 'email_item', id FROM email_items WHERE date = ?1
-            UNION ALL
-            SELECT 'slack_channel', id FROM slack_channels WHERE date = ?1
-            UNION ALL
-            SELECT 'slack_dm', id FROM slack_dms WHERE date = ?1
-            UNION ALL
-            SELECT 'intel_item', id FROM intel_items WHERE date = ?1
-            UNION ALL
-            SELECT 'action_item', id FROM action_items WHERE status = 'open' AND first_seen_date <= ?1
-        )
-        SELECT COUNT(DISTINCT et.tag_id)
-        FROM entity_tags et
-        JOIN day_entities de ON de.entity_type = et.entity_type AND de.entity_id = et.entity_id",
-        params![day.date],
-        |r| r.get(0),
-    )?;
+    // All non-archived tags with per-day item counts for the compact searchable picker
+    let all_tags = list_tags(conn, Some(&day.date), None, false)?;
+    let active_day_tags = all_tags.iter().filter(|t| t.day_item_count > 0).count() as i64;
+    let total_tags = all_tags.len() as i64;
+
+    let mut top_candidates: Vec<&crate::models::TagRecord> = all_tags
+        .iter()
+        .filter(|t| t.pinned || t.day_item_count > 0)
+        .collect();
+    top_candidates.sort_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.day_item_count.cmp(&a.day_item_count))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    let top_tags: Vec<TagSummary> = top_candidates
+        .into_iter()
+        .take(8)
+        .map(|t| TagSummary {
+            id: t.id,
+            namespace: t.namespace.clone(),
+            slug: t.slug.clone(),
+            label: t.label.clone(),
+            color: t.color.clone(),
+            pinned: t.pinned,
+            item_count: t.day_item_count,
+        })
+        .collect();
 
     let email_act_today = emails.iter().filter(|e| e.bucket == "act_today").count() as i64;
     let pending_questions = questions.iter().filter(|q| q.status == "pending").count() as i64;
@@ -326,6 +513,8 @@ pub fn get_day_overview(conn: &Connection, date: Option<&str>) -> Result<Option<
         day,
         runs,
         counts,
+        active_tag_ids,
+        all_tags,
         top_tags,
         calendar_events,
         open_actions,
@@ -340,10 +529,11 @@ pub fn get_day_overview_response<P: AsRef<Path>>(
     conn: &Connection,
     db_path: P,
     date: Option<&str>,
+    tag_ids: &[i64],
 ) -> Result<DayOverviewResponse> {
     let status = db_status(conn, db_path)?;
     let available_dates = list_dates(conn)?;
-    let overview = get_day_overview(conn, date)?;
+    let overview = get_day_overview(conn, date, tag_ids)?;
     let selected_date = overview.as_ref().map(|o| o.day.date.clone());
     Ok(DayOverviewResponse {
         status,
@@ -351,4 +541,90 @@ pub fn get_day_overview_response<P: AsRef<Path>>(
         selected_date,
         overview,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{migrate, open_memory_db};
+    use crate::seed::{seed_demo, seed_tag_stress, SeedDemoOpts};
+    use crate::tags::resolve_tag_spec;
+    use tempfile::tempdir;
+
+    #[test]
+    fn multi_namespace_tag_filter_or_within_and_across() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        let docs = tempdir().unwrap();
+
+        seed_demo(
+            &conn,
+            docs.path(),
+            &SeedDemoOpts {
+                days: 2,
+                tags: 40,
+                write_sample_docs: false,
+                reset: true,
+                anchor_date: Some("2026-12-01".into()),
+            },
+        )
+        .unwrap();
+
+        let acme = resolve_tag_spec(&conn, "deal:acme-corp").unwrap();
+        let globex = resolve_tag_spec(&conn, "deal:globex").unwrap();
+        let security = resolve_tag_spec(&conn, "topic:security-review").unwrap();
+
+        // Single tag: deal:acme-corp -> 1 calendar event (Acme Corp Architecture & Security Review)
+        let only_acme = get_day_overview(&conn, Some("2026-12-01"), &[acme.id])
+            .unwrap()
+            .unwrap();
+        assert_eq!(only_acme.calendar_events.len(), 1);
+        assert!(only_acme.calendar_events[0].title.contains("Acme"));
+        assert!(!only_acme.calendar_events[0].tags.is_empty());
+
+        // Same namespace (OR): deal:acme-corp OR deal:globex -> 2 calendar events (Acme + Globex sync)
+        let acme_or_globex = get_day_overview(&conn, Some("2026-12-01"), &[acme.id, globex.id])
+            .unwrap()
+            .unwrap();
+        assert_eq!(acme_or_globex.calendar_events.len(), 2);
+
+        // Cross namespace (AND): (deal:acme-corp OR deal:globex) AND topic:security-review -> only Acme
+        let cross = get_day_overview(
+            &conn,
+            Some("2026-12-01"),
+            &[acme.id, globex.id, security.id],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(cross.calendar_events.len(), 1);
+        assert!(cross.calendar_events[0].title.contains("Acme"));
+    }
+
+    #[test]
+    fn tag_stress_80_tags_lists_and_filters_cleanly() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        let docs = tempdir().unwrap();
+
+        seed_demo(
+            &conn,
+            docs.path(),
+            &SeedDemoOpts {
+                days: 2,
+                tags: 40,
+                write_sample_docs: false,
+                reset: true,
+                anchor_date: Some("2026-12-01".into()),
+            },
+        )
+        .unwrap();
+        let stress = seed_tag_stress(&conn, 80).unwrap();
+        assert!(stress.tags_ensured >= 80);
+
+        let ov = get_day_overview(&conn, Some("2026-12-01"), &[])
+            .unwrap()
+            .unwrap();
+        assert!(ov.all_tags.len() >= 80);
+        assert!(ov.counts.active_day_tags >= 40);
+    }
 }

@@ -2,6 +2,7 @@ pub mod db;
 pub mod models;
 pub mod queries;
 pub mod seed;
+pub mod tags;
 pub mod time;
 
 use thiserror::Error;
