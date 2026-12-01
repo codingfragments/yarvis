@@ -1,0 +1,52 @@
+# Yarvis project tasks — run `mise tasks` to list all commands
+
+[tasks.dev]
+description = "Run full Yarvis desktop app (Tauri + SvelteKit)"
+run = "bun run tauri:dev"
+
+[tasks."dev:web"]
+description = "Run SvelteKit frontend dev server only (browser, port 1420)"
+run = "bun run dev"
+
+[tasks.build]
+description = "Build production macOS .app/.dmg bundle"
+run = "bun run tauri:build"
+
+[tasks.check]
+description = "Run TypeScript/Svelte checks and Rust workspace tests"
+run = [
+  "bun run check",
+  "cargo test --workspace",
+]
+
+[tasks.test]
+description = "Run Rust workspace unit tests"
+run = "cargo test --workspace"
+
+[tasks.cli]
+description = "Run the headless yarvis CLI (pass args after --)"
+run = "cargo run -q -p yarvis-cli --"
+
+[tasks."db:init"]
+description = "Initialize and migrate the SQLite WAL database (~/.yarvis/yarvis.db)"
+run = "cargo run -q -p yarvis-cli -- db init"
+
+[tasks."db:status"]
+description = "Show SQLite WAL health, schema version, and table counts"
+run = "cargo run -q -p yarvis-cli -- db status"
+
+[tasks."db:seed"]
+description = "Reset and seed 5 days + 40 tags of v2 demo fixtures (with sample .md docs)"
+run = "cargo run -q -p yarvis-cli -- db seed --preset demo --days 5 --tags 40 --write-sample-docs --reset"
+
+[tasks."db:update"]
+description = "Simulate a midday update run (attaches live Slack summary + email + action)"
+run = "cargo run -q -p yarvis-cli -- db seed --scenario midday-update"
+
+[tasks."db:stress"]
+description = "Seed 80+ tags across all 5 namespaces for high-scale filter testing"
+run = "cargo run -q -p yarvis-cli -- db seed --scenario tag-stress --tags 80"
+
+[tasks.mcp]
+description = "Start the yarvis stdio MCP server"
+run = "cargo run -q -p yarvis-cli -- mcp"
