@@ -1,10 +1,12 @@
 import * as v2Service from '$lib/services/dashboardV2';
 import { isTauri } from '$lib/services/tauri';
 import type {
+	ActionItemPreviewV2,
 	CalendarEventDetailV2,
 	DayOverviewV2,
 	DbStatus,
-	DbUpdatedPayload
+	DbUpdatedPayload,
+	QuestionPreviewV2
 } from '$lib/types/dashboardV2';
 
 export type V2TabKey = 'summary' | 'calendar' | 'email' | 'slack' | 'research';
@@ -25,6 +27,13 @@ export interface DocViewerState {
 	subtitle: string | null;
 	content: string | null;
 	loading: boolean;
+	error: string | null;
+}
+
+export interface QuestionEditorState {
+	open: boolean;
+	question: QuestionPreviewV2 | null;
+	saving: boolean;
 	error: string | null;
 }
 
@@ -55,6 +64,13 @@ let docViewer = $state<DocViewerState>({
 	subtitle: null,
 	content: null,
 	loading: false,
+	error: null
+});
+
+let questionEditor = $state<QuestionEditorState>({
+	open: false,
+	question: null,
+	saving: false,
 	error: null
 });
 
@@ -166,6 +182,9 @@ export function getDashboardV2Store() {
 		get docViewer() {
 			return docViewer;
 		},
+		get questionEditor() {
+			return questionEditor;
+		},
 		get canGoPrev() {
 			return canGoPrev;
 		},
@@ -214,6 +233,57 @@ export function getDashboardV2Store() {
 				await this.silentRefresh();
 			} catch (e) {
 				error = String(e);
+			}
+		},
+
+		async dismissAction(actionId: number) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.setActionStatus(activeDbPath, actionId, 'dismissed');
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async sendActionToThings(action: ActionItemPreviewV2) {
+			if (!activeDbPath || !isTauri()) return null;
+			try {
+				const res = await v2Service.sendV2ActionToThings(activeDbPath, action);
+				await this.silentRefresh();
+				return res;
+			} catch (e) {
+				error = String(e);
+				return null;
+			}
+		},
+
+		openQuestionEditor(q: QuestionPreviewV2) {
+			questionEditor = {
+				open: true,
+				question: q,
+				saving: false,
+				error: null
+			};
+		},
+
+		closeQuestionEditor() {
+			questionEditor = {
+				...questionEditor,
+				open: false
+			};
+		},
+
+		async saveQuestionAnswer(answer: string) {
+			const target = questionEditor.question;
+			if (!activeDbPath || !isTauri() || !target) return;
+			questionEditor = { ...questionEditor, saving: true, error: null };
+			try {
+				await v2Service.answerQuestion(activeDbPath, target.id, answer);
+				questionEditor = { open: false, question: null, saving: false, error: null };
+				await this.silentRefresh();
+			} catch (e) {
+				questionEditor = { ...questionEditor, saving: false, error: String(e) };
 			}
 		},
 

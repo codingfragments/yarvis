@@ -1,4 +1,5 @@
 import { invoke, isTauri } from './tauri';
+import type { ThingsAddResult } from './things';
 import type {
 	ActionItemPreviewV2,
 	CalendarEventDetailV2,
@@ -7,6 +8,7 @@ import type {
 	DbStatus,
 	DbUpdatedPayload,
 	DocumentContentV2,
+	QuestionPreviewV2,
 	SeedReportV2,
 	TagRecordV2
 } from '$lib/types/dashboardV2';
@@ -58,6 +60,51 @@ export async function setActionStatus(
 		dbPath,
 		actionId,
 		status
+	});
+}
+
+export async function setActionThingsKey(
+	dbPath: string,
+	actionId: number,
+	dedupKey: string
+): Promise<ActionItemPreviewV2> {
+	return invoke<ActionItemPreviewV2>('dashboard_v2_set_action_things_key', {
+		dbPath,
+		actionId,
+		dedupKey
+	});
+}
+
+export async function sendV2ActionToThings(
+	dbPath: string,
+	action: ActionItemPreviewV2
+): Promise<ThingsAddResult> {
+	const dedupKey = action.things_dedup_key ?? `yarvis-v2-action-${action.id}`;
+	const noteParts: string[] = [];
+	if (action.details) noteParts.push(action.details);
+	noteParts.push(`Source: ${action.source} (since ${action.first_seen_date})`);
+	const tags = action.tags.map((t) => `${t.namespace}:${t.slug}`);
+
+	const res = await invoke<ThingsAddResult>('add_to_things', {
+		title: action.title,
+		notes: noteParts.join('\n'),
+		deadline: action.due_date,
+		tags,
+		dedupKey
+	});
+	await setActionThingsKey(dbPath, action.id, dedupKey);
+	return res;
+}
+
+export async function answerQuestion(
+	dbPath: string,
+	questionId: number,
+	answer: string
+): Promise<QuestionPreviewV2> {
+	return invoke<QuestionPreviewV2>('dashboard_v2_answer_question', {
+		dbPath,
+		questionId,
+		answer
 	});
 }
 
