@@ -1,0 +1,10 @@
+[package]
+name = "yarvis-mcp"
+version.workspace = true
+edition.workspace = true
+description = "MCP server library for Yarvis Dashboard v2"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+yarvis-core.workspace = true

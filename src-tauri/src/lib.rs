@@ -1,7 +1,9 @@
 mod commands;
+mod watcher;
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(watcher::DbWatcherState::default())
         .plugin(tauri_plugin_shell::init())
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_settings,
@@ -25,6 +27,11 @@ pub fn run() {
             commands::dashboard::read_questions,
             commands::dashboard::answer_question,
             commands::dashboard::set_action_done,
+            commands::dashboard_v2::dashboard_v2_status,
+            commands::dashboard_v2::dashboard_v2_overview,
+            commands::dashboard_v2::dashboard_v2_watch,
+            commands::dashboard_v2::dashboard_v2_seed_demo,
+            commands::dashboard_v2::dashboard_v2_seed_midday_update,
             commands::learning::scan_learning_courses,
             commands::learning::get_learning_course,
             commands::learning::get_learning_progress,

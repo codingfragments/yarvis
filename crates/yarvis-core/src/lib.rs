@@ -1,0 +1,30 @@
+pub mod db;
+pub mod models;
+pub mod queries;
+pub mod seed;
+pub mod time;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+
+    #[error("Invalid UTC/RFC3339 timestamp '{input}': {reason}")]
+    InvalidTimestamp { input: String, reason: String },
+
+    #[error("Invalid date '{0}': expected YYYY-MM-DD")]
+    InvalidDate(String),
+
+    #[error("{0}")]
+    Message(String),
+}
+
+pub type Result<T> = std::result::Result<T, CoreError>;

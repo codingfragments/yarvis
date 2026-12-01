@@ -5,7 +5,8 @@ node_modules/
 .svelte-kit/
 build/
 
-# Tauri
+# Rust / Tauri
+target/
 src-tauri/target/
 src-tauri/gen/
 

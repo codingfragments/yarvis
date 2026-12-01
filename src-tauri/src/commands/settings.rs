@@ -41,6 +41,14 @@ pub struct Settings {
     pub auto_refresh_interval_minutes: u32,
     #[serde(default = "default_action_done_grace_seconds")]
     pub action_done_grace_seconds: u32,
+    #[serde(default = "default_db_path")]
+    pub db_path: String,
+    #[serde(default = "default_managed_docs_dir")]
+    pub managed_docs_dir: String,
+    #[serde(default = "default_timezone_mode")]
+    pub timezone_mode: String,
+    #[serde(default = "default_pinned_timezone")]
+    pub pinned_timezone: String,
 }
 
 fn default_daily_dir() -> String {
@@ -67,6 +75,26 @@ fn default_action_done_grace_seconds() -> u32 {
     3
 }
 
+fn default_db_path() -> String {
+    yarvis_core::db::default_db_path()
+        .to_string_lossy()
+        .to_string()
+}
+
+fn default_managed_docs_dir() -> String {
+    yarvis_core::db::default_managed_docs_dir()
+        .to_string_lossy()
+        .to_string()
+}
+
+fn default_timezone_mode() -> String {
+    "local".to_string()
+}
+
+fn default_pinned_timezone() -> String {
+    "UTC".to_string()
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let python_path = which_python().unwrap_or_else(|| "python3".to_string());
@@ -90,6 +118,10 @@ impl Default for Settings {
             auto_refresh_enabled: default_auto_refresh_enabled(),
             auto_refresh_interval_minutes: default_auto_refresh_interval_minutes(),
             action_done_grace_seconds: default_action_done_grace_seconds(),
+            db_path: default_db_path(),
+            managed_docs_dir: default_managed_docs_dir(),
+            timezone_mode: default_timezone_mode(),
+            pinned_timezone: default_pinned_timezone(),
         }
     }
 }
