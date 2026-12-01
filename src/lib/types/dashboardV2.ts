@@ -202,10 +202,14 @@ export interface CalendarEventDetailV2 {
 export interface ActionItemPreviewV2 {
 	id: number;
 	title: string;
+	details: string | null;
 	source: string;
 	urgency: string;
-	status: string;
+	status: 'open' | 'done' | 'dismissed' | string;
 	due_date: string | null;
+	completed_at: string | null;
+	event_id: number | null;
+	things_dedup_key: string | null;
 	first_seen_date: string;
 	tags: TagBadgeV2[];
 }
@@ -214,9 +218,11 @@ export interface QuestionPreviewV2 {
 	id: number;
 	title: string;
 	context: string;
-	status: string;
+	status: 'pending' | 'answered' | 'processed' | string;
 	answer: string | null;
 	asked_date: string;
+	answered_at: string | null;
+	processed_at: string | null;
 	tags: TagBadgeV2[];
 }
 
@@ -273,6 +279,7 @@ export interface DayOverviewV2 {
 	calendar_events: CalendarEventPreviewV2[];
 	conflicts: ConflictRecordV2[];
 	open_actions: ActionItemPreviewV2[];
+	completed_actions: ActionItemPreviewV2[];
 	questions: QuestionPreviewV2[];
 	emails: EmailPreviewV2[];
 	slack_channels: SlackChannelPreviewV2[];

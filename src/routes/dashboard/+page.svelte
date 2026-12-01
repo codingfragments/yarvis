@@ -1,17 +1,19 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Database, HelpCircle, Sparkles, Zap } from 'lucide-svelte';
+	import { Database, Sparkles } from 'lucide-svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { isTauri } from '$lib/services/tauri';
-	import { formatUtcClockWithZone, resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import { resolveDisplayTimeZone } from '$lib/dashboard/timezone';
 	import MarkdownViewer from '$lib/components/dashboard/MarkdownViewer.svelte';
 	import V2Header from '$lib/components/dashboard/v2/V2Header.svelte';
 	import V2TabStrip from '$lib/components/dashboard/v2/V2TabStrip.svelte';
 	import V2TagFilterBar from '$lib/components/dashboard/v2/V2TagFilterBar.svelte';
 	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
+	import V2SummaryTab from '$lib/components/dashboard/v2/V2SummaryTab.svelte';
 	import V2CalendarTab from '$lib/components/dashboard/v2/V2CalendarTab.svelte';
 	import V2RightRail from '$lib/components/dashboard/v2/V2RightRail.svelte';
+	import V2QuestionEditor from '$lib/components/dashboard/v2/V2QuestionEditor.svelte';
 
 	const store = getDashboardV2Store();
 	const settings = getSettingsStore();
@@ -73,26 +75,29 @@
 	}
 </script>
 
-<div class="flex flex-col h-full min-h-0 px-4">
-	<V2Header
-		selectedDate={store.selectedDate}
-		canGoPrev={store.canGoPrev}
-		canGoNext={store.canGoNext}
-		isLatestDate={store.isLatestDate}
-		{latestRun}
-		status={store.status}
-		{displayTz}
-		watcherActive={store.watcherActive}
-		liveEventCount={store.liveEventCount}
-		loading={store.loading}
-		rightRailOpen={store.rightRailOpen}
-		onPrevDate={() => void store.prevDate()}
-		onNextDate={() => void store.nextDate()}
-		onGoToLatest={() => void store.goToLatest()}
-		onToggleTimezoneMode={() => void toggleTimezoneMode()}
-		onRefresh={() => void handleRefresh()}
-		onToggleRightRail={() => store.toggleRightRail()}
-	/>
+<!-- Locked to exact viewport minus layout fixed top bar (3.5rem) + bottom status bar (2.5rem) -->
+<div class="h-[calc(100vh-6rem)] flex flex-col px-4">
+	<div class="shrink-0">
+		<V2Header
+			selectedDate={store.selectedDate}
+			canGoPrev={store.canGoPrev}
+			canGoNext={store.canGoNext}
+			isLatestDate={store.isLatestDate}
+			{latestRun}
+			status={store.status}
+			{displayTz}
+			watcherActive={store.watcherActive}
+			liveEventCount={store.liveEventCount}
+			loading={store.loading}
+			rightRailOpen={store.rightRailOpen}
+			onPrevDate={() => void store.prevDate()}
+			onNextDate={() => void store.nextDate()}
+			onGoToLatest={() => void store.goToLatest()}
+			onToggleTimezoneMode={() => void toggleTimezoneMode()}
+			onRefresh={() => void handleRefresh()}
+			onToggleRightRail={() => store.toggleRightRail()}
+		/>
+	</div>
 
 	{#if !inTauri}
 		<div class="my-6 rounded-xl bg-base-200/60 border border-base-content/10 p-5 max-w-xl">
@@ -103,11 +108,11 @@
 			<p class="mt-1.5 text-xs text-base-content/65 leading-relaxed">
 				Dashboard v2 reads directly from SQLite WAL via Tauri commands. Run
 				<code class="px-1 py-0.5 rounded bg-base-300 font-mono">mise run dev</code> to test live
-				SQLite queries, high-scale tag filtering, Calendar Inspector, and WAL push updates.
+				SQLite queries, high-scale tag filtering, Calendar Inspector, Actions, and WAL push updates.
 			</p>
 		</div>
 	{:else if store.error}
-		<div class="my-4 rounded-xl bg-error/10 border border-error/30 p-4 text-xs text-error">
+		<div class="my-4 rounded-xl bg-error/10 border border-error/30 p-4 text-xs text-error shrink-0">
 			<div class="font-semibold">Failed to read SQLite dashboard database</div>
 			<div class="mt-1 font-mono opacity-85">{store.error}</div>
 		</div>
@@ -142,146 +147,43 @@
 	{:else if store.overview}
 		{@const ov = store.overview}
 
-		<V2TabStrip
-			activeTab={store.activeTab}
-			counts={ov.counts}
-			onSelect={(k) => (store.activeTab = k)}
-		/>
+		<div class="shrink-0">
+			<V2TabStrip
+				activeTab={store.activeTab}
+				counts={ov.counts}
+				onSelect={(k) => (store.activeTab = k)}
+			/>
 
-		<V2TagFilterBar
-			allTags={ov.all_tags}
-			selectedTagIds={store.selectedTagIds}
-			activeDayTags={ov.counts.active_day_tags}
-			totalTags={ov.counts.total_tags}
-			onToggleTag={(id) => void store.toggleTag(id)}
-			onClearTags={() => void store.clearTags()}
-			onTogglePin={(id, cur) => void store.togglePinTag(id, cur)}
-		/>
+			<V2TagFilterBar
+				allTags={ov.all_tags}
+				selectedTagIds={store.selectedTagIds}
+				activeDayTags={ov.counts.active_day_tags}
+				totalTags={ov.counts.total_tags}
+				onToggleTag={(id) => void store.toggleTag(id)}
+				onClearTags={() => void store.clearTags()}
+				onTogglePin={(id, cur) => void store.togglePinTag(id, cur)}
+			/>
+		</div>
 
+		<!-- Independent scroll panes: Main Tab Canvas + Right Rail -->
 		<div class="flex flex-1 min-h-0 overflow-hidden -mx-4">
-			<!-- Main Full-Width Tab Canvas -->
-			<main class="flex-1 min-w-0 overflow-y-auto px-4 py-4">
+			<main class="flex-1 min-w-0 overflow-y-auto overscroll-contain px-4 py-4">
 				{#if store.activeTab === 'summary'}
-					<div class="flex flex-col gap-4 max-w-4xl">
-						<!-- Greeting & Focus -->
-						<section class="rounded-xl bg-base-200/50 border border-base-content/10 p-4 flex flex-col gap-2">
-							<div class="flex items-center justify-between gap-2 flex-wrap">
-								<span class="text-xs uppercase tracking-wider font-semibold text-primary">
-									Today’s Focus
-								</span>
-								<button
-									type="button"
-									class="btn btn-xs btn-ghost border border-base-content/15 gap-1 text-base-content/70"
-									disabled={store.seeding}
-									onclick={() => void handleMiddayUpdate()}
-									title="Simulate a midday MCP update run to verify live SQLite WAL push"
-								>
-									<Zap class="w-3 h-3 text-info" />
-									<span>Simulate midday update</span>
-								</button>
-							</div>
-							<p class="text-sm font-medium text-base-content leading-relaxed">
-								{ov.day.focus_text}
-							</p>
-							{#if ov.day.greeting}
-								<p class="text-xs text-base-content/65">{ov.day.greeting}</p>
-							{/if}
-						</section>
-
-						<!-- Questions Preview -->
-						<section class="flex flex-col gap-2">
-							<div class="flex items-center justify-between">
-								<h2 class="text-sm font-semibold text-base-content flex items-center gap-1.5">
-									<HelpCircle class="w-4 h-4 text-primary" />
-									<span>Questions</span>
-								</h2>
-								<span class="text-xs font-mono text-base-content/50">
-									{ov.counts.pending_questions} pending / {ov.questions.length} total
-								</span>
-							</div>
-							{#if ov.questions.length === 0}
-								<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-5 text-xs text-base-content/50 flex items-center justify-between">
-									<span>
-										{store.hasActiveFilters
-											? 'No questions match the active tag filters.'
-											: 'No questions for this day.'}
-									</span>
-									{#if store.hasActiveFilters}
-										<button
-											type="button"
-											class="btn btn-xs btn-ghost text-primary"
-											onclick={() => void store.clearTags()}
-										>
-											Clear filters
-										</button>
-									{/if}
-								</div>
-							{:else}
-								<div class="flex flex-col gap-2">
-									{#each ov.questions as q (q.id)}
-										<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1.5">
-											<div class="flex items-center justify-between gap-2">
-												<span class="text-sm font-medium text-base-content/90">{q.title}</span>
-												<span
-													class="badge badge-xs font-mono {q.status === 'pending'
-														? 'badge-warning badge-soft'
-														: 'badge-success badge-soft'}"
-												>
-													{q.status}
-												</span>
-											</div>
-											{#if q.context}
-												<p class="text-xs text-base-content/60">{q.context}</p>
-											{/if}
-											{#if q.answer}
-												<p class="text-xs text-success/90">→ {q.answer}</p>
-											{/if}
-											<V2TagPills
-												tags={q.tags}
-												selectedTagIds={store.selectedTagIds}
-												onToggleTag={(id) => void store.toggleTag(id)}
-											/>
-										</div>
-									{/each}
-								</div>
-							{/if}
-						</section>
-
-						<!-- Run History (UTC -> active display TZ) -->
-						<section class="flex flex-col gap-2">
-							<div class="flex items-center justify-between">
-								<h2 class="text-sm font-semibold text-base-content">Briefing Runs</h2>
-								<span class="text-xs font-mono text-base-content/50">
-									Display TZ: {displayTz.zone}
-								</span>
-							</div>
-							<div class="flex flex-col gap-1.5">
-								{#each ov.runs as run (run.id)}
-									<div class="rounded-lg bg-base-200/40 border border-base-content/10 px-3 py-2 flex items-center justify-between gap-3 text-xs">
-										<div class="flex items-center gap-2 min-w-0">
-											<span class="badge badge-xs badge-ghost font-mono uppercase">{run.run_type}</span>
-											<span class="text-base-content/80 truncate">{run.summary}</span>
-										</div>
-										<span class="font-mono text-base-content/55 shrink-0">
-											{formatUtcClockWithZone(run.completed_at ?? run.started_at, displayTz.zone)}
-										</span>
-									</div>
-								{/each}
-							</div>
-						</section>
-
-						<!-- Compact Fun Card -->
-						{#if ov.day.fun_fact || ov.day.fun_joke}
-							<section class="rounded-xl bg-base-200/35 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1 text-xs text-base-content/65">
-								{#if ov.day.fun_fact}
-									<div><span class="font-semibold text-base-content/80">Fun fact:</span> {ov.day.fun_fact}</div>
-								{/if}
-								{#if ov.day.fun_joke}
-									<div><span class="font-semibold text-base-content/80">Note:</span> {ov.day.fun_joke}</div>
-								{/if}
-							</section>
-						{/if}
-					</div>
+					<V2SummaryTab
+						day={ov.day}
+						runs={ov.runs}
+						counts={ov.counts}
+						questions={ov.questions}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						displayZone={displayTz.zone}
+						seeding={store.seeding}
+						onSelectTab={(t) => (store.activeTab = t)}
+						onOpenQuestion={(q) => store.openQuestionEditor(q)}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+						onSimulateMiddayUpdate={() => void handleMiddayUpdate()}
+					/>
 				{:else if store.activeTab === 'calendar'}
 					<V2CalendarTab
 						calendarSummary={ov.day.calendar_summary}
@@ -426,11 +328,12 @@
 				{/if}
 			</main>
 
-			<!-- Collapsible Right Rail (Actions <-> Event Inspector) -->
+			<!-- Resizable Collapsible Right Rail (Actions <-> Event Inspector) -->
 			{#if store.rightRailOpen}
 				<V2RightRail
 					mode={store.rightRailMode}
 					openActions={ov.open_actions}
+					completedActions={ov.completed_actions}
 					eventDetail={store.eventDetail}
 					detailLoading={store.detailLoading}
 					detailError={store.detailError}
@@ -438,10 +341,13 @@
 					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}
 					onShowActions={() => store.showActionsRail()}
+					onInspectEvent={(id) => void store.inspectEvent(id)}
 					onToggleTag={(id) => void store.toggleTag(id)}
 					onClearTags={() => void store.clearTags()}
 					onToggleConflictResolved={(id, cur) => void store.toggleConflictResolved(id, cur)}
 					onToggleActionDone={(id, cur) => void store.toggleActionDone(id, cur)}
+					onDismissAction={(id) => void store.dismissAction(id)}
+					onSendActionToThings={(action) => store.sendActionToThings(action)}
 					onOpenDocument={(docId, title) => void store.openDocument(docId, title)}
 					onOpenDocumentExternal={(docId, reveal) => void store.openDocumentExternal(docId, reveal)}
 				/>
@@ -465,4 +371,14 @@
 	onRevealSource={store.docViewer.docId !== null
 		? () => void store.openDocumentExternal(store.docViewer.docId!, true)
 		: undefined}
+/>
+
+<!-- Interactive Question Answer Modal -->
+<V2QuestionEditor
+	open={store.questionEditor.open}
+	question={store.questionEditor.question}
+	saving={store.questionEditor.saving}
+	error={store.questionEditor.error}
+	onSave={(ans) => void store.saveQuestionAnswer(ans)}
+	onClose={() => store.closeQuestionEditor()}
 />

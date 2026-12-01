@@ -73,7 +73,7 @@
 		Failed to load event detail: <span class="font-mono">{error}</span>
 	</div>
 {:else if detail}
-	<div class="p-3.5 flex flex-col gap-4 overflow-y-auto flex-1 min-h-0">
+	<div class="p-3.5 flex flex-col gap-4 overflow-y-auto overscroll-contain flex-1 min-h-0">
 		<!-- 1. Header & Quick Actions -->
 		<section class="flex flex-col gap-2">
 			<h3 class="text-sm font-semibold text-base-content leading-snug">

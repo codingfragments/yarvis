@@ -268,7 +268,7 @@ pub fn get_day_overview(
     // Open action items (durable across days, filtered by tag groups)
     let (act_filter, act_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 2);
     let act_sql = format!(
-        "SELECT ai.id, ai.title, ai.source, ai.urgency, ai.status, ai.due_date, ai.first_seen_date
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
          FROM action_items ai
          WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY
@@ -287,11 +287,15 @@ pub fn get_day_overview(
             Ok(ActionItemPreview {
                 id: r.get(0)?,
                 title: r.get(1)?,
-                source: r.get(2)?,
-                urgency: r.get(3)?,
-                status: r.get(4)?,
-                due_date: r.get(5)?,
-                first_seen_date: r.get(6)?,
+                details: r.get(2)?,
+                source: r.get(3)?,
+                urgency: r.get(4)?,
+                status: r.get(5)?,
+                due_date: r.get(6)?,
+                completed_at: r.get(7)?,
+                event_id: r.get(8)?,
+                things_dedup_key: r.get(9)?,
+                first_seen_date: r.get(10)?,
                 tags: Vec::new(),
             })
         })?
@@ -304,10 +308,45 @@ pub fn get_day_overview(
         }
     }
 
+    // Recently completed action items (for optional "Show done" toggle in the Actions rail)
+    let done_sql = format!(
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+         FROM action_items ai
+         WHERE ai.status = 'done' AND ai.first_seen_date <= ?1 {act_filter}
+         ORDER BY COALESCE(ai.completed_at, ai.updated_at) DESC, ai.id DESC
+         LIMIT 25"
+    );
+    let mut stmt = conn.prepare(&done_sql)?;
+    let mut completed_actions = stmt
+        .query_map(act_params.as_slice(), |r| {
+            Ok(ActionItemPreview {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                details: r.get(2)?,
+                source: r.get(3)?,
+                urgency: r.get(4)?,
+                status: r.get(5)?,
+                due_date: r.get(6)?,
+                completed_at: r.get(7)?,
+                event_id: r.get(8)?,
+                things_dedup_key: r.get(9)?,
+                first_seen_date: r.get(10)?,
+                tags: Vec::new(),
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let done_ids: Vec<i64> = completed_actions.iter().map(|a| a.id).collect();
+    let mut done_tags = fetch_tags_for_entities(conn, "action_item", &done_ids)?;
+    for act in &mut completed_actions {
+        if let Some(t) = done_tags.remove(&act.id) {
+            act.tags = t;
+        }
+    }
+
     // Questions (filtered by tag groups)
     let (q_filter, q_binds) = build_tag_filter_sql("question", "q.id", &tag_groups, 2);
     let q_sql = format!(
-        "SELECT q.id, q.title, q.context, q.status, q.answer, q.asked_date
+        "SELECT q.id, q.title, q.context, q.status, q.answer, q.asked_date, q.answered_at, q.processed_at
          FROM questions q
          WHERE q.asked_date <= ?1 {q_filter}
          ORDER BY
@@ -330,6 +369,8 @@ pub fn get_day_overview(
                 status: r.get(3)?,
                 answer: r.get(4)?,
                 asked_date: r.get(5)?,
+                answered_at: r.get(6)?,
+                processed_at: r.get(7)?,
                 tags: Vec::new(),
             })
         })?
@@ -528,6 +569,7 @@ pub fn get_day_overview(
         calendar_events,
         conflicts: conflict_records,
         open_actions,
+        completed_actions,
         questions,
         emails,
         slack_channels,
