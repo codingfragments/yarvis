@@ -66,7 +66,7 @@ Both open identically in Yarvis’s `MarkdownViewer` (with Reveal in Finder / Op
 
 | Table | Purpose & Key Columns |
 |---|---|
-| `briefing_days` | One row per calendar day: `date (PK)`, `greeting`, `focus_text`, `calendar_summary`, `fun_fact`, `fun_joke`, `timezone`, `updated_at`. |
+| `briefing_days` | One row per calendar day: `date (PK)`, `greeting`, `focus_text`, `calendar_summary`, `fun_fact`, `fun_joke`, `updated_at`. |
 | `briefing_runs` | Audit log of harness runs: `id (PK)`, `date (FK)`, `run_type` (`morning` / `update` / `manual`), `started_at`, `completed_at`, `status`, `summary`. |
 | `tags` | Unified namespaced tags: `id (PK)`, `namespace` (`deal` / `topic` / `person` / `category` / `custom`), `slug`, `label`, `color`, `metadata_json` (e.g. deal stage), `pinned`, `archived`. Unique `(namespace, slug)`. |
 | `entity_tags` | Polymorphic M:N join: `(entity_type, entity_id, tag_id FK)` with composite indexes for fast day + tag filtering and per-day tag counts. |
@@ -83,7 +83,12 @@ Both open identically in Yarvis’s `MarkdownViewer` (with Reveal in Finder / Op
 | `intel_categories` / `intel_items` | Research tab categories (sort order, label, description) and daily intelligence items. |
 | `search_fts` | SQLite FTS5 virtual table indexing titles, summaries, attendees, deep briefs, actions, questions, and doc excerpts for instant `⌘K` search. |
 
-### 3.3 User-State Protection Invariant
+### 3.3 Timestamp & Timezone Invariant (UTC Everywhere in DB)
+- **All timestamps stored in SQLite MUST be UTC** in canonical RFC 3339 format ending in `Z` (e.g. `2026-12-01T14:30:00Z`) — covering `calendar_events.start_at/end_at`, `briefing_runs`, `event_updates.created_at`, `action_items.completed_at/updated_at`, `questions`, `intel_items.published_at`, and `documents.updated_at`.
+- `yarvis-core` and `yarvis-mcp` validate and normalize any incoming offset-bearing ISO-8601 timestamp to UTC on write, and reject naive (offset-less) datetimes so timezone drift never enters the database.
+- Calendar day grouping (`date`) represents the logical briefing date, while event ordering, live `"now"` comparisons, and display conversion always operate on the canonical UTC instants.
+
+### 3.4 User-State Protection Invariant
 Routine briefing upserts from MCP **never overwrite user-owned state**:
 - `action_items.status` / `completed_at` once marked `done` or `dismissed`
 - `questions.answer` / `answered_at` once answered by the user
@@ -136,7 +141,7 @@ Designed so the external briefing harness stays thin, type-safe, and self-guided
 ### 5.2 Workspace Layout
 ```
 ┌─────────────────────────────────────────────────────────────────────────┐
-│ Header: [◀ Tue, Dec 1 ▶ Today]  [Run status]  [⌘K]  [Memory]  [Rail ◨]  │
+│ Header: [◀ Tue, Dec 1 ▶ Today] [TZ: Local ▾] [Run] [⌘K] [Memory] [Rail] │
 │ Tabs:   [Summary]  [Calendar (6)]  [Email (4)]  [Slack (3)]  [Research] │
 │ Filter: [+ Filter (F)] [● deal:Acme ×] [# topic:Q2 ×] | Hot: [● Globex] │
 ├────────────────────────────────────────────────┬────────────────────────┤
@@ -155,6 +160,10 @@ Designed so the external briefing harness stays thin, type-safe, and self-guided
 - **Meeting Preps** live directly on their Calendar events (with an unlinked-preps fallback only if a prep has no matching event).
 - **Fun card** moves to a compact, low-noise block on the **Summary** tab.
 - **Date picker** in the header unlocks multi-day browsing while keeping a one-click **Today** jump.
+- **Display Timezone Control (Local ↔ Pinned):**
+  - **Settings (`DashboardSettings.svelte`):** Configure `timezone_mode` (`local` vs `pinned`) and `pinned_timezone` (any IANA zone, e.g. `Europe/Berlin`, `America/New_York`, `UTC`).
+  - **Header quick-switch:** Displays the active timezone label/offset (e.g. `CET` or `EST · pinned`) and lets you flip instantly between **Local** (OS timezone) and your **Pinned** timezone without opening Settings.
+  - All UI clocks — Calendar event times, live `"now"` marker, focus gaps, run timestamps, and `event_updates` — convert cleanly from stored UTC instants into the active display timezone.
 
 ### 5.3 High-Scale Tag Selection Bar
 Replaces `DealLensBar` + `TopicLensBar` with a single compact row that stays clean at 50–100+ tags:
@@ -185,9 +194,9 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 ### Slice 0 — Walking Skeleton, Schema v1 & Fixture Seeder
 - **Build:**
   - Initialize Cargo workspace (`crates/yarvis-core`, `crates/yarvis-cli`, `crates/yarvis-mcp`) and link `src-tauri` to `yarvis-core`.
-  - Implement SQLite WAL setup, initial migrations covering the full v2 schema, and `yarvis db init|migrate|status`.
-  - Build the v2-native **fixture generator** (`yarvis db seed --preset demo --days 5 --tags 40 --write-sample-docs` and `--scenario midday-update`).
-  - Wire a minimal v2 Dashboard route shell (`lucide-svelte`, new header with date picker, 5 tab stubs, collapsible right rail, `notify` WAL file watcher pushing `dashboard:updated`).
+  - Implement SQLite WAL setup, initial migrations covering the full v2 schema (with strict UTC timestamp normalization), and `yarvis db init|migrate|status`.
+  - Build the v2-native **fixture generator** (`yarvis db seed --preset demo --days 5 --tags 40 --write-sample-docs` and `--scenario midday-update`) emitting canonical UTC (`Z`) timestamps.
+  - Wire a minimal v2 Dashboard route shell (`lucide-svelte`, new header with date picker + Local/Pinned timezone switcher, 5 tab stubs, collapsible right rail, `notify` WAL file watcher pushing `dashboard:updated`).
 - **Testable checkpoint:** Seed 5 days of rich mock data → launch Yarvis → switch dates → run `yarvis db seed --scenario midday-update` in another terminal → watch the open dashboard update automatically without reloading.
 
 ### Slice 1 — Unified Tag Engine + High-Scale Compact Filter Bar
@@ -203,7 +212,7 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
   - Build the modernized Calendar Agenda list (live `"now"` line, focus gaps, inline conflicts, quick row badges & Join).
   - Build the Right-Hand **Detail Inspector** (Prep & Objectives + `MarkdownViewer` for managed/external docs, `deep_briefs` summary + open, `event_updates` Slack summary cards, rich RSVP attendees, inline checkable related actions).
   - Implement Calendar MCP tools (`upsert_calendar_event`, `upsert_conflict`, `upsert_deep_brief`, `add_event_update`, `register_document`).
-- **Testable checkpoint:** Open a seeded customer/candidate meeting in the Inspector → inspect attendees, prep, and deep brief → invoke `add_event_update` via CLI/MCP to attach a midday Slack summary → watch it appear live in the open Inspector.
+- **Testable checkpoint:** Open a seeded customer/candidate meeting in the Inspector → inspect attendees, prep, and deep brief → toggle the header timezone switch between **Local** and **Pinned** and verify event times, `"now"` line, and update timestamps convert cleanly from UTC → invoke `add_event_update` via CLI/MCP to attach a midday Slack summary → watch it appear live in the open Inspector.
 
 ### Slice 3 — Right-Hand Actions Rail, Summary Tab & Questions Loop
 - **Build:**
@@ -223,7 +232,7 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 - **Build:**
   - Complete `yarvis-mcp` embedded documentation resources (`data-model`, `workflows/morning-run`, `workflows/update-run`, `tagging-conventions`) and add automated end-to-end tests simulating a full morning run + midday update run purely through MCP.
   - Implement `yarvis db purge` / `vacuum` / `docs prune-broken`.
-  - Migrate Home page (`src/routes/+page.svelte`) and Settings (`DashboardSettings.svelte`: `db_path`, `managed_docs_dir`, `action_done_grace_seconds`) to `yarvis-core`, removing legacy JSON dashboard readers.
+  - Migrate Home page (`src/routes/+page.svelte`) and Settings (`DashboardSettings.svelte`: `db_path`, `managed_docs_dir`, `timezone_mode`, `pinned_timezone`, `action_done_grace_seconds`) to `yarvis-core`, removing legacy JSON dashboard readers.
   - Update `CLAUDE.md` to document the new Rust workspace, Lucide icon convention, and modernized dashboard primitives.
 - **Testable checkpoint:** Full clean-room run: `yarvis db init` → populate via `yarvis-mcp` test driver → browse Dashboard + Home page → run `yarvis db purge --older-than 14d --dry-run` → `bun run check` + `cargo test` green.
 
