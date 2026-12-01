@@ -1,4 +1,6 @@
+pub mod calendar;
 pub mod db;
+pub mod docs;
 pub mod models;
 pub mod queries;
 pub mod seed;

@@ -47,6 +47,22 @@ export interface BriefingRunV2 {
 	summary: string;
 }
 
+export interface DocumentRecordV2 {
+	id: number;
+	kind: 'prep' | 'deep_brief' | 'memory' | 'note' | string;
+	title: string;
+	path: string;
+	ownership: 'managed' | 'external' | string;
+	summary: string;
+	exists: boolean;
+	updated_at: string;
+}
+
+export interface DocumentContentV2 {
+	document: DocumentRecordV2;
+	content: string;
+}
+
 export interface TagBadgeV2 {
 	id: number;
 	namespace: TagNamespace | string;
@@ -79,6 +95,55 @@ export interface TagSummaryV2 {
 	item_count: number;
 }
 
+export interface AttendeeRecordV2 {
+	id: number;
+	name: string;
+	email: string | null;
+	rsvp_status: 'accepted' | 'tentative' | 'declined' | 'needs_action' | string;
+	is_external: boolean;
+	is_organizer: boolean;
+	role: string | null;
+	company: string | null;
+	notes: string | null;
+}
+
+export interface ConflictRecordV2 {
+	id: number;
+	date: string;
+	event_a_id: number | null;
+	event_b_id: number | null;
+	event_a_title: string | null;
+	event_b_title: string | null;
+	conflict_time: string;
+	description: string;
+	action_needed: string | null;
+	resolved: boolean;
+}
+
+export interface DeepBriefRecordV2 {
+	id: number;
+	subject_type: 'company' | 'candidate' | 'person' | string;
+	subject_name: string;
+	summary: string;
+	doc_id: number | null;
+	doc_path: string | null;
+	doc_ownership: 'managed' | 'external' | string | null;
+	doc_exists: boolean;
+	external_url: string | null;
+	updated_at: string;
+}
+
+export interface EventUpdateRecordV2 {
+	id: number;
+	event_id: number;
+	run_id: number | null;
+	source: 'slack' | 'email' | 'calendar' | 'note' | string;
+	title: string;
+	summary: string;
+	link_url: string | null;
+	created_at: string;
+}
+
 export interface CalendarEventPreviewV2 {
 	id: number;
 	title: string;
@@ -86,15 +151,52 @@ export interface CalendarEventPreviewV2 {
 	end_at: string; // Canonical UTC RFC3339 (Z)
 	event_type: string;
 	urgency: string;
+	location: string | null;
+	meeting_url: string | null;
 	attendee_count: number;
 	external_attendee_count: number;
+	rsvp_accepted: number;
+	rsvp_tentative: number;
+	rsvp_declined: number;
+	rsvp_pending: number;
 	has_prep: boolean;
 	deep_brief_count: number;
+	deep_brief_subjects: string[];
 	update_count: number;
 	has_conflict: boolean;
 	latest_update_summary: string | null;
 	latest_update_at: string | null; // Canonical UTC RFC3339 (Z)
 	tags: TagBadgeV2[];
+}
+
+export interface CalendarEventDetailV2 {
+	id: number;
+	date: string;
+	external_id: string;
+	series_id: string | null;
+	title: string;
+	start_at: string;
+	end_at: string;
+	event_type: string;
+	urgency: string;
+	location: string | null;
+	meeting_url: string | null;
+	doc_url: string | null;
+	calendar_url: string | null;
+	objective: string | null;
+	talking_points: string[];
+	prior_recap: string | null;
+	notes: string | null;
+	updated_at: string;
+	prep_doc: DocumentRecordV2 | null;
+	attendees: AttendeeRecordV2[];
+	conflicts: ConflictRecordV2[];
+	deep_briefs: DeepBriefRecordV2[];
+	updates: EventUpdateRecordV2[];
+	tags: TagBadgeV2[];
+	related_actions: ActionItemPreviewV2[];
+	related_emails: EmailPreviewV2[];
+	related_slack: SlackChannelPreviewV2[];
 }
 
 export interface ActionItemPreviewV2 {
@@ -169,6 +271,7 @@ export interface DayOverviewV2 {
 	all_tags: TagRecordV2[];
 	top_tags: TagSummaryV2[];
 	calendar_events: CalendarEventPreviewV2[];
+	conflicts: ConflictRecordV2[];
 	open_actions: ActionItemPreviewV2[];
 	questions: QuestionPreviewV2[];
 	emails: EmailPreviewV2[];
