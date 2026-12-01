@@ -87,8 +87,8 @@ Both open identically in Yarvis’s `MarkdownViewer` (with Reveal in Finder / Op
 | `email_items` | Daily email digest: `id (PK)`, `date (FK)`, `external_id`, `bucket` (`act_today` / `fyi`), `subject`, `sender`, `summary`, `action_needed`, `urgency`, `link_url`, `thread_id`. |
 | `slack_channels` / `slack_messages` / `slack_dms` | Daily Slack digest with message-level tagging (`entity_tags` on both channels and messages) and activity levels. |
 | `intel_categories` / `intel_items` | Research tab categories (sort order, label, description) and daily intelligence items. |
-| `tracked_topics` | User-configured topic watchlist (added in Slice 5 migration): `id (PK)`, `tag_id (FK → tags)`, `slug (UNIQUE)`, `title`, `description`, `tracking_prompt`, `sources_json`, `cadence`, `active`, `doc_ownership`, `doc_path_override`, `sort_order`, `created_at`, `updated_at`. |
-| `topic_updates` | Scheduled LLM topic summaries (added in Slice 5 migration): `id (PK)`, `topic_id (FK)`, `run_id (FK)`, `date`, `headline`, `summary`, `bullets_json`, `delta_note`, `urgency`, `sources_json`, `doc_id (FK → documents)` (long-form `.md`), `created_at` (UTC `Z`). |
+| `tracked_topics` | User-configured topic watchlist (migration `0002_tracked_topics.sql` in Slice 5): `id (PK)`, `slug (UNIQUE)`, `title`, `description`, `tag_id (nullable FK → tags)`, `tracking_prompt`, `sources_json`, `cadence` (`every_run` / `daily` / `weekly` / `on_demand`), `active`, `sort_order`, `doc_ownership` (`managed` / `external`), `doc_path_override`, `doc_id (nullable FK → documents)` (1 canonical living `.md` brief per topic), `created_at`, `updated_at` (UTC `Z`). |
+| `topic_updates` | Immutable chronological log of short-structured LLM updates (migration `0002_tracked_topics.sql`): `id (PK)`, `topic_id (FK)`, `run_id (nullable FK)`, `date`, `headline`, `delta_note` ("what changed since last run"), `bullets_json` (2–5 concise items), `signal_level` (`quiet` / `notable` / `action_needed`), `sources_json` (`[{label, url}]`), `created_at` (UTC `Z`). |
 | `search_fts` | SQLite FTS5 virtual table indexing titles, summaries, attendees, deep briefs, tracked topic summaries, actions, questions, and doc excerpts for instant `⌘K` search. |
 
 ### 3.3 Timestamp & Timezone Invariant (UTC Everywhere in DB)
@@ -132,7 +132,7 @@ Designed so the external briefing harness stays thin, type-safe, and self-guided
   - **Runs & Day:** `start_briefing_run`, `finish_briefing_run`, `upsert_briefing_day`
   - **Calendar:** `upsert_calendar_event` (accepts nested attendees, tags, prep/deep-brief refs), `upsert_conflict`, `upsert_deep_brief`, `add_event_update`
   - **Tabs:** `upsert_email_item`, `upsert_slack_channel`, `upsert_slack_dm`, `upsert_intel_item`
-  - **Tracked Topics:** `list_tracked_topics` (returns active topics, tracking prompts, cadence, and last update timestamp), `upsert_topic_update` (short-structured summary + linked long-form `.md` doc)
+  - **Tracked Topics:** `list_tracked_topics(active_only?, cadence?)` (returns active topics, tracking prompts, sources, cadence, `doc_ownership`, resolved `doc_path`, and latest `topic_update` so the LLM knows what changed and whether an update is due); `upsert_topic_update(topic_slug, date, headline, delta_note, bullets, signal_level, sources, long_markdown?, run_id?)` (records the structured `topic_updates` row; for `managed` topics atomically writes `long_markdown` to `~/.yarvis/docs/topics/<slug>.md` + updates `documents` & FTS5; for `external` topics validates/links/indexes the configured `.md` path without unexpectedly overwriting external vault files).
   - **Durable User-Interactive Entities:** `upsert_action_item`, `upsert_question`, `mark_question_processed`
   - **Shared:** `upsert_tag`, `register_document`
   - **Readback for Harness Context:** `get_day_state`, `list_open_actions`, `list_answered_questions`, `list_tags`
@@ -195,11 +195,18 @@ Replaces `DealLensBar` + `TopicLensBar` with a single compact row that stays cle
   5. **Rich Attendees:** Full list with RSVP status icon (`accepted` / `tentative` / `declined` / `needs_action`), external vs internal pill, organizer indicator, and role/company.
   6. **Cross-Linked Context:** Open action items tied to the event or shared tags (checkable inline), recent related Email/Slack mentions, and prior meeting recap.
 
-### 5.5 Tracked Topics — Display UI & Setup Page (Scoped in Planning Sprint)
-Adds a user-managed watchlist of ongoing topics where scheduled LLM runs continuously publish both **short-structured summaries** (headline, delta since last update, key bullets, links, UTC timestamp) and **long-form Markdown briefs** (`managed` or `external` `.md`):
-- **Display UI:** Surfaces tracked topic cards with latest structured summary, "what changed" delta badge, update history, and one-click preview of the long-form `.md` brief in the Detail Inspector / `MarkdownViewer`.
-- **Setup / Configuration Page:** Dedicated UI (persisted in SQLite so `yarvis mcp` reads the live list automatically) to add, edit, reorder, pause/archive topics, configure each topic’s tracking prompt, watched sources, schedule cadence, tag linkage, and `.md` document storage mode.
-- **Pre-implementation Planning Sprint:** Before continuing past Slice 0, run a focused design grill to lock down display placement (dedicated tab vs inside Research), setup page location, long-form `.md` evolution mode (rolling doc vs dated snapshots), and exact structured summary fields.
+### 5.5 Tracked Topics — Display UI & Setup Page *(Spec Finalized)*
+Adds a user-managed watchlist of ongoing topics where scheduled LLM runs continuously publish both **short-structured Executive Delta cards** in SQLite and **1 canonical living Markdown brief** per topic (`managed` or `external` `.md`):
+- **Display UI (inside the `Research` tab — preserves the 5 core tabs):**
+  - **Top — Tracked Topics Watchlist:** Executive Delta cards showing topic title, linked tag pill, `signal_level` badge (`quiet` / `notable` / `action_needed`), UTC→display-TZ `updated_at`, highlighted `Δ delta_note` ("what changed since last run"), 2–5 concise bullets, and quick buttons (**Open living brief `.md`**, **History (`N`)**, source links, plus a **Configure topics** link to `/dashboard/topics`).
+  - Clicking a topic opens the **Right-Hand Detail Inspector** with its chronological `topic_updates` timeline plus inline preview / one-click full `MarkdownViewer` (Reveal in Finder / Open in default app).
+  - **Bottom — Daily Intel Stream:** Ad-hoc categorized daily intelligence items (`intel_items`), filtered by the same high-scale Tag Bar.
+- **Setup Page (`/dashboard/topics` — reachable from Research tab & Settings):**
+  - Full CRUD backed directly by SQLite so `yarvis mcp` reads edits immediately with zero YAML editing:
+    - **Identity & linking:** Title, slug (auto-generated, editable), description, linked tag (`topic:` / `deal:`), active/paused toggle, display `sort_order`.
+    - **LLM guidance:** Multi-line `tracking_prompt` (what to watch, angles that matter, what to ignore).
+    - **Watched sources & cadence:** Structured source hints (Slack channels, Email, Calendar/Notes, Web/News + custom hints) and `cadence` (`every_run` / `daily` / `weekly` / `on_demand`).
+    - **Document target:** Toggle between **Managed** (`~/.yarvis/docs/topics/<slug>.md`, written atomically by `yarvis mcp`) and **External** (custom `.md` path e.g. Obsidian vault note, linked & indexed by `yarvis mcp` with live exists/missing badge).
 
 ---
 
@@ -215,12 +222,11 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
   - Wire a minimal v2 Dashboard route shell (`lucide-svelte`, new header with date picker + Local/Pinned timezone switcher, 5 tab stubs, collapsible right rail, `notify` WAL file watcher pushing `dashboard:updated`), plus `mise.toml` dev/seeding tasks.
 - **Testable checkpoint:** Seed 5 days of rich mock data (`mise run db:seed`) → launch Yarvis (`mise run dev`) → switch dates & Local/Pinned TZ → run `mise run db:update` in another terminal → watch the open dashboard update automatically without reloading.
 
-### Planning Sprint — Tracked Topics Detailed Spec *(Next, before Slice 1)*
-- Conduct a focused design grill to finalize the **Tracked Topics** contract before further implementation:
-  - Display placement & card/inspector ergonomics (dedicated view vs Research sub-view, delta/history presentation).
-  - Setup page location & fields (topic list, tracking prompt, watched sources, cadence, managed vs external `.md` path).
-  - Long-form `.md` lifecycle across scheduled runs (rolling evolving brief vs dated snapshots).
-  - Exact SQLite migration (`0002_tracked_topics.sql`) and `yarvis mcp` tool/resource schema.
+### Planning Sprint — Tracked Topics Detailed Spec *(Completed)*
+- Locked down the full Tracked Topics contract (see Sections 3.2, 4.2, and 5.5):
+  - Display lives inside the **Research** tab (Tracked Topics Watchlist on top, Daily Intel Stream below — preserving the 5 core tabs).
+  - Setup lives on a dedicated `/dashboard/topics` view linked from both the Research tab and Settings, exposing identity/tag/order, `tracking_prompt`, watched sources + `cadence`, and managed vs external `.md` target.
+  - Long-form Markdown uses **1 canonical living `.md` brief per topic** (atomically written by `yarvis mcp` for managed topics; linked & indexed for external topics), paired with an immutable chronological **Executive Delta** log in SQLite `topic_updates`.
 
 ### Slice 1 — Unified Tag Engine + High-Scale Compact Filter Bar
 - **Build:**
@@ -255,9 +261,9 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 - **Why here:** Reuses the completed Tag Engine (Slice 1), Detail Inspector & `MarkdownViewer` (Slice 2), Research tab & FTS5 search (Slice 4), and lands *before* packaging and the Live LLM Harness Cutover so the live Claude harness supports Tracked Topics from day one.
 - **Build:**
   - Add migration `0002_tracked_topics.sql` (`tracked_topics`, `topic_updates`, FTS5 indexing) and typed queries/mutations in `yarvis-core` + fixture seeding in `yarvis db seed`.
-  - Build the **Topics Setup / Configuration UI** in Yarvis (create/edit/pause/reorder topics, tracking prompts, watched sources, cadence, managed vs external `.md` path — written straight to SQLite).
-  - Build the **Tracked Topics Display UI** showing each topic’s short-structured summary (headline, delta, bullets, links, UTC→display-TZ timestamp), update history, and one-click long-form `.md` brief viewer.
-  - Implement `yarvis topics` CLI commands + `yarvis mcp` tools (`list_tracked_topics`, `upsert_topic_update`) and embedded `yarvis://docs/workflows/topic-updates` documentation.
+  - Build the **Topics Setup / Configuration UI (`/dashboard/topics`)** linked from both Research and Settings (create/edit/pause/reorder topics, linked tag, `tracking_prompt`, watched sources, `cadence`, managed vs external `.md` path — persisted straight to SQLite).
+  - Build the **Tracked Topics Watchlist inside `ResearchTab`** (Executive Delta cards with `signal_level`, `Δ delta_note`, 2–5 bullets, source links, and Right-Hand Inspector timeline + living `.md` brief in `MarkdownViewer`).
+  - Implement `yarvis topics` CLI commands + `yarvis mcp` tools (`list_tracked_topics`, `upsert_topic_update` writing managed `~/.yarvis/docs/topics/<slug>.md` atomically and linking/indexing external `.md` paths) + embedded `yarvis://docs/workflows/topic-updates` documentation.
 - **Testable checkpoint:** Add a new tracked topic in the Yarvis Setup page → confirm `list_tracked_topics` via `yarvis mcp` returns it immediately → publish a short-structured summary + long-form `.md` update via CLI/MCP → verify the live WAL push renders both the structured card and full Markdown brief in Yarvis.
 
 ### Slice 6 — CLI Maintenance (`purge`/`clean`), Home Page, Settings & Packaging
@@ -283,4 +289,4 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 2. **Default paths:** `~/.yarvis/yarvis.db` and `~/.yarvis/docs/` (both configurable in Settings; external briefings/notes stay where they live and are referenced by full path).
 3. **Timestamps & timezones:** Strict UTC (RFC 3339 `Z`) in SQLite; display toggles between OS Local timezone and a Settings-pinned IANA timezone from the Dashboard header.
 4. **Mockup → Live LLM transition:** Static v2-native mock fixtures drive early vertical prototypes (Slices 0–6), embedded MCP docs ship incrementally (Slices 1–5) enabling early live Claude trials as soon as Slice 2/4, and **Slice 7** performs the full live LLM harness cutover.
-5. **Tracked Topics:** Scheduled LLM updates produce both short-structured SQLite summaries and long-form Markdown briefs driven by a Yarvis Setup page; scoped in a Planning Sprint right after Slice 0 and built as **Slice 5** before packaging and live LLM cutover.
+5. **Tracked Topics:** Watchlist lives at the top of the **Research** tab as Executive Delta cards (preserving the 5 core tabs); setup lives at `/dashboard/topics` (linked from Research & Settings); each topic maintains **1 canonical living `.md` brief** (MCP writes managed `.md` atomically; links/indexes external `.md`) alongside chronological SQLite `topic_updates`, built as **Slice 5** before packaging and live LLM cutover.
