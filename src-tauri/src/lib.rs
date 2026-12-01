@@ -32,6 +32,8 @@ pub fn run() {
             commands::dashboard_v2::dashboard_v2_event_detail,
             commands::dashboard_v2::dashboard_v2_set_conflict_resolved,
             commands::dashboard_v2::dashboard_v2_set_action_status,
+            commands::dashboard_v2::dashboard_v2_set_action_things_key,
+            commands::dashboard_v2::dashboard_v2_answer_question,
             commands::dashboard_v2::dashboard_v2_read_document,
             commands::dashboard_v2::dashboard_v2_open_document,
             commands::dashboard_v2::dashboard_v2_list_tags,

@@ -217,10 +217,14 @@ pub struct CalendarEventDetail {
 pub struct ActionItemPreview {
     pub id: i64,
     pub title: String,
+    pub details: Option<String>,
     pub source: String,
     pub urgency: String,
     pub status: String,
     pub due_date: Option<String>,
+    pub completed_at: Option<String>,
+    pub event_id: Option<i64>,
+    pub things_dedup_key: Option<String>,
     pub first_seen_date: String,
     pub tags: Vec<TagBadge>,
 }
@@ -233,6 +237,8 @@ pub struct QuestionPreview {
     pub status: String,
     pub answer: Option<String>,
     pub asked_date: String,
+    pub answered_at: Option<String>,
+    pub processed_at: Option<String>,
     pub tags: Vec<TagBadge>,
 }
 
@@ -294,6 +300,7 @@ pub struct DayOverview {
     pub calendar_events: Vec<CalendarEventPreview>,
     pub conflicts: Vec<ConflictRecord>,
     pub open_actions: Vec<ActionItemPreview>,
+    pub completed_actions: Vec<ActionItemPreview>,
     pub questions: Vec<QuestionPreview>,
     pub emails: Vec<EmailPreview>,
     pub slack_channels: Vec<SlackChannelPreview>,

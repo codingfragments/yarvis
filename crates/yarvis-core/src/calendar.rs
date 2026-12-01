@@ -15,7 +15,8 @@ const VALID_RSVP: &[&str] = &["accepted", "tentative", "declined", "needs_action
 const VALID_URGENCY: &[&str] = &["low", "normal", "high", "critical"];
 const VALID_SUBJECT_TYPES: &[&str] = &["company", "candidate", "person"];
 const VALID_UPDATE_SOURCES: &[&str] = &["slack", "email", "calendar", "note"];
-const VALID_ACTION_STATUS: &[&str] = &["open", "done", "dismissed"];
+
+pub use crate::actions::set_action_status;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertAttendeeInput {
@@ -407,7 +408,7 @@ fn fetch_related_actions(
     tag_ids: &[i64],
 ) -> Result<Vec<ActionItemPreview>> {
     let mut sql = String::from(
-        "SELECT DISTINCT ai.id, ai.title, ai.source, ai.urgency, ai.status, ai.due_date, ai.first_seen_date
+        "SELECT DISTINCT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
          FROM action_items ai
          WHERE ai.status != 'dismissed'
            AND ai.first_seen_date <= ?1
@@ -447,11 +448,15 @@ fn fetch_related_actions(
             Ok(ActionItemPreview {
                 id: r.get(0)?,
                 title: r.get(1)?,
-                source: r.get(2)?,
-                urgency: r.get(3)?,
-                status: r.get(4)?,
-                due_date: r.get(5)?,
-                first_seen_date: r.get(6)?,
+                details: r.get(2)?,
+                source: r.get(3)?,
+                urgency: r.get(4)?,
+                status: r.get(5)?,
+                due_date: r.get(6)?,
+                completed_at: r.get(7)?,
+                event_id: r.get(8)?,
+                things_dedup_key: r.get(9)?,
+                first_seen_date: r.get(10)?,
                 tags: Vec::new(),
             })
         })?
@@ -998,60 +1003,6 @@ pub fn add_event_update(conn: &Connection, input: &AddEventUpdateInput) -> Resul
         link_url: input.link_url.clone(),
         created_at,
     })
-}
-
-/// Toggle an action item's status (`open` | `done` | `dismissed`) — used inline in Inspector & Actions rail.
-pub fn set_action_status(
-    conn: &Connection,
-    action_id: i64,
-    status: &str,
-) -> Result<ActionItemPreview> {
-    let status_norm = status.trim().to_lowercase();
-    if !VALID_ACTION_STATUS.contains(&status_norm.as_str()) {
-        return Err(CoreError::Message(format!(
-            "Invalid action status '{status}': expected one of {}",
-            VALID_ACTION_STATUS.join(", ")
-        )));
-    }
-    let now = now_utc();
-    let completed_at: Option<&str> = if status_norm == "done" {
-        Some(&now)
-    } else {
-        None
-    };
-
-    let updated = conn.execute(
-        "UPDATE action_items SET status = ?1, completed_at = ?2, updated_at = ?3 WHERE id = ?4",
-        params![status_norm, completed_at, now, action_id],
-    )?;
-    if updated == 0 {
-        return Err(CoreError::Message(format!(
-            "Action item id {action_id} not found"
-        )));
-    }
-
-    let mut item: ActionItemPreview = conn.query_row(
-        "SELECT id, title, source, urgency, status, due_date, first_seen_date
-         FROM action_items WHERE id = ?1",
-        params![action_id],
-        |r| {
-            Ok(ActionItemPreview {
-                id: r.get(0)?,
-                title: r.get(1)?,
-                source: r.get(2)?,
-                urgency: r.get(3)?,
-                status: r.get(4)?,
-                due_date: r.get(5)?,
-                first_seen_date: r.get(6)?,
-                tags: Vec::new(),
-            })
-        },
-    )?;
-    if let Some(t) = fetch_tags_for_entities(conn, "action_item", &[action_id])?.remove(&action_id)
-    {
-        item.tags = t;
-    }
-    Ok(item)
 }
 
 #[cfg(test)]

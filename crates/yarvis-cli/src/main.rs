@@ -1,6 +1,10 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process::ExitCode;
+use yarvis_core::actions::{
+    answer_question, list_answered_questions, list_open_actions, mark_question_processed,
+    set_action_status,
+};
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
@@ -48,6 +52,16 @@ enum Commands {
     Docs {
         #[command(subcommand)]
         action: DocsAction,
+    },
+    /// Inspect and update durable cross-day action items
+    Actions {
+        #[command(subcommand)]
+        action: ActionsAction,
+    },
+    /// Inspect, answer, or mark briefing questions processed
+    Questions {
+        #[command(subcommand)]
+        action: QuestionsAction,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp,
@@ -207,6 +221,34 @@ enum DocsAction {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum ActionsAction {
+    /// List open durable action items
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Mark an action item done by id
+    Done { id: i64 },
+    /// Reopen a done/dismissed action item by id
+    Reopen { id: i64 },
+}
+
+#[derive(Subcommand, Debug)]
+enum QuestionsAction {
+    /// List answered questions awaiting harness processing
+    Answered {
+        #[arg(long)]
+        include_processed: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Answer a question by id
+    Answer { id: i64, text: String },
+    /// Mark an answered question processed by id
+    Process { id: i64 },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -239,6 +281,68 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match cli.command {
         Commands::Mcp => {
             yarvis_mcp::run_stdio_server(&db_path)?;
+        }
+        Commands::Actions { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                ActionsAction::List { json } => {
+                    let items = list_open_actions(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    } else if items.is_empty() {
+                        println!("No open action items.");
+                    } else {
+                        for a in &items {
+                            println!(
+                                "{:>3}  [{:<8}] {:<10} {} (since {})",
+                                a.id, a.urgency, a.source, a.title, a.first_seen_date
+                            );
+                        }
+                    }
+                }
+                ActionsAction::Done { id } => {
+                    let a = set_action_status(&conn, id, "done")?;
+                    println!("Marked action #{} done: {}", a.id, a.title);
+                }
+                ActionsAction::Reopen { id } => {
+                    let a = set_action_status(&conn, id, "open")?;
+                    println!("Reopened action #{}: {}", a.id, a.title);
+                }
+            }
+        }
+        Commands::Questions { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                QuestionsAction::Answered {
+                    include_processed,
+                    json,
+                } => {
+                    let items = list_answered_questions(&conn, include_processed)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    } else if items.is_empty() {
+                        println!("No answered questions.");
+                    } else {
+                        for q in &items {
+                            println!(
+                                "{:>3}  [{:<9}] {} -> {}",
+                                q.id,
+                                q.status,
+                                q.title,
+                                q.answer.as_deref().unwrap_or("")
+                            );
+                        }
+                    }
+                }
+                QuestionsAction::Answer { id, text } => {
+                    let q = answer_question(&conn, id, &text)?;
+                    println!("Updated question #{} [{}]: {}", q.id, q.status, q.title);
+                }
+                QuestionsAction::Process { id } => {
+                    let q = mark_question_processed(&conn, id)?;
+                    println!("Marked question #{} processed: {}", q.id, q.title);
+                }
+            }
         }
         Commands::Calendar { action } => {
             let conn = open_and_migrate(&db_path)?;

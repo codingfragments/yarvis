@@ -1,6 +1,10 @@
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
+use yarvis_core::actions::{
+    list_answered_questions, list_open_actions, mark_question_processed, upsert_action_item,
+    upsert_question, UpsertActionItemInput, UpsertQuestionInput,
+};
 use yarvis_core::calendar::{
     add_event_update, upsert_calendar_event, upsert_conflict, upsert_deep_brief,
     AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput, UpsertDeepBriefInput,
@@ -67,6 +71,10 @@ Register Markdown files via `register_document` before linking their `id` to eve
 - **`event_conflicts`**: Linked to `(event_a_id, event_b_id)` with `conflict_time`, `description`, and `action_needed`. User `resolved` state is preserved across upserts.
 - **`deep_briefs`**: Keyed by `(subject_type, subject_name)` where `subject_type` is `company | candidate | person`. Holds a concise inline `summary`, optional `doc_id` (registered `.md`), and optional `external_url`. Linked to events via `event_deep_briefs`.
 - **`event_updates`**: Chronological append-only context updates attached to an event (`source`: `slack | email | calendar | note`). Ideal for midday Slack summaries relevant to an upcoming call.
+
+## 4. Durable User-Interactive Entities (`action_items` & `questions`)
+- **`action_items`**: Durable cross-day tasks keyed by optional `external_key`. Routine `upsert_action_item` updates title/details/urgency/due_date but **never overwrites** user-owned `status` (`done` / `dismissed`), `completed_at`, or `things_dedup_key`. Call `list_open_actions` to inspect what is still open before generating new tasks.
+- **`questions`**: Durable briefing Q&A (`pending` → `answered` → `processed`) keyed by optional `external_key`. Routine `upsert_question` **never overwrites** user `answer` or `status`. At the start of each run, call `list_answered_questions` (with `include_processed: false`), incorporate the user's answers into memory/planning, and call `mark_question_processed(question_id)` once consumed.
 "#;
 
 const UPDATE_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Incremental Update Run Workflow
@@ -291,6 +299,74 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "upsert_action_item",
+            "description": "Create or update a durable cross-day action item keyed by external_key. Never overwrites user done/dismissed status or Things dedup key.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "external_key": { "type": "string", "description": "Stable idempotency key across runs." },
+                    "title": { "type": "string" },
+                    "details": { "type": "string" },
+                    "source": { "type": "string", "description": "e.g. email, slack, calendar, briefing" },
+                    "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                    "due_date": { "type": "string", "description": "Optional YYYY-MM-DD" },
+                    "event_id": { "type": "integer", "description": "Optional linked calendar_events.id" },
+                    "first_seen_date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today UTC)" },
+                    "tags": { "type": "array", "items": { "type": "string", "description": "namespace:slug" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_open_actions",
+            "description": "List all currently open durable action items across days (excluding done/dismissed).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_question",
+            "description": "Create or update a briefing question keyed by external_key. Preserves user answer and answered/processed status.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["title"],
+                "properties": {
+                    "external_key": { "type": "string" },
+                    "title": { "type": "string" },
+                    "context": { "type": "string" },
+                    "asked_date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today UTC)" },
+                    "tags": { "type": "array", "items": { "type": "string", "description": "namespace:slug" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_answered_questions",
+            "description": "Read back user-answered questions for the briefing harness to consume.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_processed": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "mark_question_processed",
+            "description": "Mark an answered question as processed once the harness has incorporated the user's answer.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["question_id"],
+                "properties": {
+                    "question_id": { "type": "integer" }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -407,6 +483,46 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                         .map_err(|e| (-32602, e.to_string()))
                         .and_then(|upd| text_result(&upd))
                 }),
+                "upsert_action_item" => {
+                    parse_args::<UpsertActionItemInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_action_item(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|act| text_result(&act))
+                    })
+                }
+                "list_open_actions" => open_and_migrate(db_path)
+                    .and_then(|c| list_open_actions(&c))
+                    .map_err(|e| (-32000, e.to_string()))
+                    .and_then(|items| text_result(&items)),
+                "upsert_question" => parse_args::<UpsertQuestionInput>(args).and_then(|input| {
+                    open_and_migrate(db_path)
+                        .and_then(|c| upsert_question(&c, &input))
+                        .map_err(|e| (-32602, e.to_string()))
+                        .and_then(|q| text_result(&q))
+                }),
+                "list_answered_questions" => {
+                    let include_processed = args
+                        .get("include_processed")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    open_and_migrate(db_path)
+                        .and_then(|c| list_answered_questions(&c, include_processed))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|items| text_result(&items))
+                }
+                "mark_question_processed" => {
+                    let qid = args
+                        .get("question_id")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| (-32602, "Missing integer question_id".to_string()));
+                    qid.and_then(|id| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| mark_question_processed(&c, id))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|q| text_result(&q))
+                    })
+                }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
         }
@@ -580,6 +696,96 @@ mod tests {
         )
         .unwrap();
         assert!(upd_resp.get("result").is_some());
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+    }
+
+    #[test]
+    fn mcp_actions_and_questions_roundtrip() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yarvis-mcp-actq-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let act = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 30,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_action_item",
+                    "arguments": {
+                        "external_key": "act-mcp-1",
+                        "title": "Follow up with Acme Legal",
+                        "urgency": "high",
+                        "tags": ["deal:acme-corp"]
+                    }
+                }
+            }),
+            &tmp,
+        )
+        .unwrap();
+        assert!(act.get("result").is_some());
+
+        let open = handle_request(
+            &json!({"jsonrpc":"2.0","id":31,"method":"tools/call","params":{"name":"list_open_actions","arguments":{}}}),
+            &tmp,
+        )
+        .unwrap();
+        assert!(open["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Follow up with Acme Legal"));
+
+        let q = handle_request(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 32,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_question",
+                    "arguments": {
+                        "external_key": "q-mcp-1",
+                        "title": "Approve 10% ramp discount?",
+                        "context": "Globex procurement asked."
+                    }
+                }
+            }),
+            &tmp,
+        )
+        .unwrap();
+        let q_json: Value =
+            serde_json::from_str(q["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let qid = q_json["id"].as_i64().unwrap();
+
+        // User answers in UI
+        let conn = open_and_migrate(&tmp).unwrap();
+        yarvis_core::actions::answer_question(&conn, qid, "Approved for 3-year commit.").unwrap();
+        drop(conn);
+
+        // Harness reads answered questions and marks processed
+        let answered = handle_request(
+            &json!({"jsonrpc":"2.0","id":33,"method":"tools/call","params":{"name":"list_answered_questions","arguments":{}}}),
+            &tmp,
+        )
+        .unwrap();
+        assert!(answered["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Approved for 3-year commit."));
+
+        let proc = handle_request(
+            &json!({"jsonrpc":"2.0","id":34,"method":"tools/call","params":{"name":"mark_question_processed","arguments":{"question_id":qid}}}),
+            &tmp,
+        )
+        .unwrap();
+        assert!(proc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"processed\""));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));

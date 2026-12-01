@@ -2,14 +2,15 @@ use crate::watcher::DbWatcherState;
 use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, State};
-use yarvis_core::calendar::{get_event_detail, set_action_status, set_conflict_resolved};
+use yarvis_core::actions::{answer_question, set_action_status, set_action_things_key};
+use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, open_and_migrate,
 };
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
-    DocumentContent, TagRecord,
+    DocumentContent, QuestionPreview, TagRecord,
 };
 use yarvis_core::queries::get_day_overview_response;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
@@ -82,6 +83,28 @@ pub fn dashboard_v2_set_action_status(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     set_action_status(&conn, action_id, &status).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_set_action_things_key(
+    db_path: String,
+    action_id: i64,
+    dedup_key: String,
+) -> Result<ActionItemPreview, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    set_action_things_key(&conn, action_id, &dedup_key).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_answer_question(
+    db_path: String,
+    question_id: i64,
+    answer: String,
+) -> Result<QuestionPreview, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    answer_question(&conn, question_id, &answer).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

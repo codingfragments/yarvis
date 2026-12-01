@@ -1,0 +1,602 @@
+use crate::models::{ActionItemPreview, QuestionPreview};
+use crate::tags::{fetch_tags_for_entities, upsert_tag, UpsertTagInput};
+use crate::time::{now_utc, today_utc_date, validate_date};
+use crate::{CoreError, Result};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+const VALID_URGENCY: &[&str] = &["low", "normal", "high", "critical"];
+const VALID_ACTION_STATUS: &[&str] = &["open", "done", "dismissed"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertActionItemInput {
+    pub external_key: Option<String>,
+    pub title: String,
+    pub details: Option<String>,
+    pub source: Option<String>,
+    pub urgency: Option<String>,
+    pub due_date: Option<String>,
+    pub event_id: Option<i64>,
+    pub first_seen_date: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpsertQuestionInput {
+    pub external_key: Option<String>,
+    pub title: String,
+    pub context: Option<String>,
+    pub asked_date: Option<String>,
+    pub tags: Option<Vec<String>>,
+}
+
+fn attach_tag_specs(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: i64,
+    specs: &[String],
+) -> Result<()> {
+    for spec in specs {
+        let Some((raw_ns, raw_slug)) = spec.split_once(':') else {
+            return Err(CoreError::Message(format!(
+                "Invalid tag spec '{spec}': expected 'namespace:slug'"
+            )));
+        };
+        let label = raw_slug
+            .split(['-', '_'])
+            .filter(|p| !p.is_empty())
+            .map(|w| {
+                let mut c = w.chars();
+                match c.next() {
+                    None => String::new(),
+                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        let tag = upsert_tag(
+            conn,
+            &UpsertTagInput {
+                namespace: raw_ns.to_string(),
+                slug: raw_slug.to_string(),
+                label: if label.is_empty() {
+                    raw_slug.to_string()
+                } else {
+                    label
+                },
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )?;
+        conn.execute(
+            "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES (?1, ?2, ?3)",
+            params![entity_type, entity_id, tag.id],
+        )?;
+    }
+    Ok(())
+}
+
+fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItemPreview> {
+    Ok(ActionItemPreview {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        details: r.get(2)?,
+        source: r.get(3)?,
+        urgency: r.get(4)?,
+        status: r.get(5)?,
+        due_date: r.get(6)?,
+        completed_at: r.get(7)?,
+        event_id: r.get(8)?,
+        things_dedup_key: r.get(9)?,
+        first_seen_date: r.get(10)?,
+        tags: Vec::new(),
+    })
+}
+
+fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuestionPreview> {
+    Ok(QuestionPreview {
+        id: r.get(0)?,
+        title: r.get(1)?,
+        context: r.get(2)?,
+        status: r.get(3)?,
+        answer: r.get(4)?,
+        asked_date: r.get(5)?,
+        answered_at: r.get(6)?,
+        processed_at: r.get(7)?,
+        tags: Vec::new(),
+    })
+}
+
+pub fn get_action_by_id(conn: &Connection, action_id: i64) -> Result<Option<ActionItemPreview>> {
+    let item = conn
+        .query_row(
+            "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date
+             FROM action_items WHERE id = ?1",
+            params![action_id],
+            row_to_action,
+        )
+        .optional()?;
+    let Some(mut item) = item else {
+        return Ok(None);
+    };
+    if let Some(t) = fetch_tags_for_entities(conn, "action_item", &[action_id])?.remove(&action_id)
+    {
+        item.tags = t;
+    }
+    Ok(Some(item))
+}
+
+pub fn get_question_by_id(conn: &Connection, question_id: i64) -> Result<Option<QuestionPreview>> {
+    let item = conn
+        .query_row(
+            "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+             FROM questions WHERE id = ?1",
+            params![question_id],
+            row_to_question,
+        )
+        .optional()?;
+    let Some(mut item) = item else {
+        return Ok(None);
+    };
+    if let Some(t) = fetch_tags_for_entities(conn, "question", &[question_id])?.remove(&question_id)
+    {
+        item.tags = t;
+    }
+    Ok(Some(item))
+}
+
+/// Upsert a durable action item. Preserves user-owned `status`, `completed_at`, and `things_dedup_key`.
+pub fn upsert_action_item(
+    conn: &Connection,
+    input: &UpsertActionItemInput,
+) -> Result<ActionItemPreview> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(CoreError::Message("Action item title cannot be empty".into()));
+    }
+    let urgency = input
+        .urgency
+        .as_deref()
+        .unwrap_or("normal")
+        .trim()
+        .to_lowercase();
+    if !VALID_URGENCY.contains(&urgency.as_str()) {
+        return Err(CoreError::Message(format!(
+            "Invalid urgency '{urgency}': expected one of {}",
+            VALID_URGENCY.join(", ")
+        )));
+    }
+    let due_date = match &input.due_date {
+        Some(d) if !d.trim().is_empty() => Some(validate_date(d)?),
+        _ => None,
+    };
+    let first_seen = match &input.first_seen_date {
+        Some(d) if !d.trim().is_empty() => validate_date(d)?,
+        _ => today_utc_date(),
+    };
+    let source = input
+        .source
+        .as_deref()
+        .unwrap_or("briefing")
+        .trim()
+        .to_string();
+    let ext_key = input
+        .external_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let now = now_utc();
+
+    let tx = conn.unchecked_transaction()?;
+    let id: i64 = if let Some(key) = ext_key {
+        tx.execute(
+            "INSERT INTO action_items (
+                external_key, title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9)
+             ON CONFLICT(external_key) DO UPDATE SET
+                title = excluded.title,
+                details = COALESCE(excluded.details, action_items.details),
+                source = excluded.source,
+                urgency = excluded.urgency,
+                due_date = COALESCE(excluded.due_date, action_items.due_date),
+                event_id = COALESCE(excluded.event_id, action_items.event_id),
+                updated_at = excluded.updated_at",
+            params![
+                key,
+                title,
+                input.details,
+                source,
+                urgency,
+                due_date,
+                input.event_id,
+                first_seen,
+                now
+            ],
+        )?;
+        tx.query_row(
+            "SELECT id FROM action_items WHERE external_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )?
+    } else {
+        tx.execute(
+            "INSERT INTO action_items (
+                title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8)",
+            params![
+                title,
+                input.details,
+                source,
+                urgency,
+                due_date,
+                input.event_id,
+                first_seen,
+                now
+            ],
+        )?;
+        tx.last_insert_rowid()
+    };
+
+    if let Some(ref specs) = input.tags {
+        attach_tag_specs(&tx, "action_item", id, specs)?;
+    }
+
+    tx.execute(
+        "DELETE FROM search_fts WHERE entity_type = 'action_item' AND entity_id = ?1",
+        params![id],
+    )?;
+    tx.execute(
+        "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+         VALUES ('action_item', ?1, ?2, ?3, ?4, '')",
+        params![id, first_seen, title, input.details.as_deref().unwrap_or("")],
+    )?;
+
+    tx.commit()?;
+
+    get_action_by_id(conn, id)?.ok_or_else(|| CoreError::Message("Upserted action missing".into()))
+}
+
+pub fn list_open_actions(conn: &Connection) -> Result<Vec<ActionItemPreview>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date
+         FROM action_items
+         WHERE status = 'open'
+         ORDER BY
+            CASE urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+            COALESCE(due_date, '9999-12-31') ASC,
+            id ASC",
+    )?;
+    let mut items = stmt
+        .query_map([], row_to_action)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let ids: Vec<i64> = items.iter().map(|a| a.id).collect();
+    let mut tmap = fetch_tags_for_entities(conn, "action_item", &ids)?;
+    for item in &mut items {
+        if let Some(t) = tmap.remove(&item.id) {
+            item.tags = t;
+        }
+    }
+    Ok(items)
+}
+
+/// Toggle an action item's status (`open` | `done` | `dismissed`).
+pub fn set_action_status(
+    conn: &Connection,
+    action_id: i64,
+    status: &str,
+) -> Result<ActionItemPreview> {
+    let status_norm = status.trim().to_lowercase();
+    if !VALID_ACTION_STATUS.contains(&status_norm.as_str()) {
+        return Err(CoreError::Message(format!(
+            "Invalid action status '{status}': expected one of {}",
+            VALID_ACTION_STATUS.join(", ")
+        )));
+    }
+    let now = now_utc();
+    let completed_at: Option<&str> = if status_norm == "done" {
+        Some(&now)
+    } else {
+        None
+    };
+
+    let updated = conn.execute(
+        "UPDATE action_items SET status = ?1, completed_at = ?2, updated_at = ?3 WHERE id = ?4",
+        params![status_norm, completed_at, now, action_id],
+    )?;
+    if updated == 0 {
+        return Err(CoreError::Message(format!(
+            "Action item id {action_id} not found"
+        )));
+    }
+
+    get_action_by_id(conn, action_id)?
+        .ok_or_else(|| CoreError::Message(format!("Action item id {action_id} not found")))
+}
+
+/// Persist the Things dedup key on an action item after sending it to Things.
+pub fn set_action_things_key(
+    conn: &Connection,
+    action_id: i64,
+    dedup_key: &str,
+) -> Result<ActionItemPreview> {
+    let key = dedup_key.trim();
+    if key.is_empty() {
+        return Err(CoreError::Message("things_dedup_key cannot be empty".into()));
+    }
+    let updated = conn.execute(
+        "UPDATE action_items SET things_dedup_key = ?1, updated_at = ?2 WHERE id = ?3",
+        params![key, now_utc(), action_id],
+    )?;
+    if updated == 0 {
+        return Err(CoreError::Message(format!(
+            "Action item id {action_id} not found"
+        )));
+    }
+    get_action_by_id(conn, action_id)?
+        .ok_or_else(|| CoreError::Message(format!("Action item id {action_id} not found")))
+}
+
+/// Upsert a durable question. Preserves user-owned `status`, `answer`, `answered_at`, and `processed_at`.
+pub fn upsert_question(
+    conn: &Connection,
+    input: &UpsertQuestionInput,
+) -> Result<QuestionPreview> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(CoreError::Message("Question title cannot be empty".into()));
+    }
+    let context = input.context.as_deref().unwrap_or("").trim();
+    let asked_date = match &input.asked_date {
+        Some(d) if !d.trim().is_empty() => validate_date(d)?,
+        _ => today_utc_date(),
+    };
+    let ext_key = input
+        .external_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let now = now_utc();
+
+    let tx = conn.unchecked_transaction()?;
+    let id: i64 = if let Some(key) = ext_key {
+        tx.execute(
+            "INSERT INTO questions (external_key, title, context, status, asked_date, updated_at)
+             VALUES (?1, ?2, ?3, 'pending', ?4, ?5)
+             ON CONFLICT(external_key) DO UPDATE SET
+                title = excluded.title,
+                context = CASE WHEN excluded.context = '' THEN questions.context ELSE excluded.context END,
+                updated_at = excluded.updated_at",
+            params![key, title, context, asked_date, now],
+        )?;
+        tx.query_row(
+            "SELECT id FROM questions WHERE external_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )?
+    } else {
+        tx.execute(
+            "INSERT INTO questions (title, context, status, asked_date, updated_at)
+             VALUES (?1, ?2, 'pending', ?3, ?4)",
+            params![title, context, asked_date, now],
+        )?;
+        tx.last_insert_rowid()
+    };
+
+    if let Some(ref specs) = input.tags {
+        attach_tag_specs(&tx, "question", id, specs)?;
+    }
+
+    tx.execute(
+        "DELETE FROM search_fts WHERE entity_type = 'question' AND entity_id = ?1",
+        params![id],
+    )?;
+    tx.execute(
+        "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+         VALUES ('question', ?1, ?2, ?3, ?4, '')",
+        params![id, asked_date, title, context],
+    )?;
+
+    tx.commit()?;
+
+    get_question_by_id(conn, id)?.ok_or_else(|| CoreError::Message("Upserted question missing".into()))
+}
+
+/// Save or clear a user's answer to a question. Refuses edits on already-processed questions.
+pub fn answer_question(
+    conn: &Connection,
+    question_id: i64,
+    answer: &str,
+) -> Result<QuestionPreview> {
+    let current = get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))?;
+
+    if current.status == "processed" {
+        return Err(CoreError::Message(
+            "Cannot modify a question that has already been processed by the briefing harness"
+                .into(),
+        ));
+    }
+
+    let trimmed = answer.trim();
+    let now = now_utc();
+    if trimmed.is_empty() {
+        conn.execute(
+            "UPDATE questions SET status = 'pending', answer = NULL, answered_at = NULL, updated_at = ?1 WHERE id = ?2",
+            params![now, question_id],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE questions SET status = 'answered', answer = ?1, answered_at = ?2, updated_at = ?2 WHERE id = ?3",
+            params![trimmed, now, question_id],
+        )?;
+    }
+
+    get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))
+}
+
+/// Mark an answered question as processed by the agent harness.
+pub fn mark_question_processed(conn: &Connection, question_id: i64) -> Result<QuestionPreview> {
+    let current = get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))?;
+    if current.status == "pending" {
+        return Err(CoreError::Message(
+            "Cannot mark a pending (unanswered) question as processed".into(),
+        ));
+    }
+    let now = now_utc();
+    conn.execute(
+        "UPDATE questions SET status = 'processed', processed_at = COALESCE(processed_at, ?1), updated_at = ?1 WHERE id = ?2",
+        params![now, question_id],
+    )?;
+    get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))
+}
+
+pub fn list_answered_questions(
+    conn: &Connection,
+    include_processed: bool,
+) -> Result<Vec<QuestionPreview>> {
+    let sql = if include_processed {
+        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+         FROM questions
+         WHERE status IN ('answered', 'processed')
+         ORDER BY COALESCE(answered_at, updated_at) DESC, id DESC"
+    } else {
+        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+         FROM questions
+         WHERE status = 'answered'
+         ORDER BY COALESCE(answered_at, updated_at) DESC, id DESC"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let mut items = stmt
+        .query_map([], row_to_question)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let ids: Vec<i64> = items.iter().map(|q| q.id).collect();
+    let mut tmap = fetch_tags_for_entities(conn, "question", &ids)?;
+    for item in &mut items {
+        if let Some(t) = tmap.remove(&item.id) {
+            item.tags = t;
+        }
+    }
+    Ok(items)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{migrate, open_memory_db};
+
+    #[test]
+    fn action_upsert_preserves_user_done_state_and_things_key() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        let created = upsert_action_item(
+            &conn,
+            &UpsertActionItemInput {
+                external_key: Some("act-001".into()),
+                title: "Send KMS doc to Acme".into(),
+                details: Some("Include rotation SLA".into()),
+                source: Some("email".into()),
+                urgency: Some("high".into()),
+                due_date: Some("2026-12-01".into()),
+                event_id: None,
+                first_seen_date: Some("2026-12-01".into()),
+                tags: Some(vec!["deal:acme-corp".into()]),
+            },
+        )
+        .unwrap();
+        assert_eq!(created.status, "open");
+        assert_eq!(created.tags.len(), 1);
+
+        let sent = set_action_things_key(&conn, created.id, "yarvis-v2-act-001").unwrap();
+        assert_eq!(sent.things_dedup_key.as_deref(), Some("yarvis-v2-act-001"));
+
+        let done = set_action_status(&conn, created.id, "done").unwrap();
+        assert_eq!(done.status, "done");
+        assert!(done.completed_at.is_some());
+
+        // Simulated MCP rerun must NOT flip status back to open or clear things_dedup_key
+        let rerun = upsert_action_item(
+            &conn,
+            &UpsertActionItemInput {
+                external_key: Some("act-001".into()),
+                title: "Send KMS doc to Acme (updated)".into(),
+                details: None,
+                source: Some("email".into()),
+                urgency: Some("critical".into()),
+                due_date: None,
+                event_id: None,
+                first_seen_date: Some("2026-12-02".into()),
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rerun.id, created.id);
+        assert_eq!(rerun.status, "done");
+        assert!(rerun.completed_at.is_some());
+        assert_eq!(rerun.things_dedup_key.as_deref(), Some("yarvis-v2-act-001"));
+        assert!(list_open_actions(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn question_lifecycle_answer_revert_process_and_rerun_protection() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        let q = upsert_question(
+            &conn,
+            &UpsertQuestionInput {
+                external_key: Some("q-001".into()),
+                title: "Delegate Globex call?".into(),
+                context: Some("Overlaps Acme review".into()),
+                asked_date: Some("2026-12-01".into()),
+                tags: Some(vec!["deal:globex".into()]),
+            },
+        )
+        .unwrap();
+        assert_eq!(q.status, "pending");
+
+        // Answer
+        let ans = answer_question(&conn, q.id, "Yes, ask Marcus to cover.").unwrap();
+        assert_eq!(ans.status, "answered");
+        assert_eq!(ans.answer.as_deref(), Some("Yes, ask Marcus to cover."));
+        assert!(ans.answered_at.is_some());
+
+        // Rerun upsert must preserve user's answer
+        let rerun = upsert_question(
+            &conn,
+            &UpsertQuestionInput {
+                external_key: Some("q-001".into()),
+                title: "Delegate Globex call?".into(),
+                context: Some("Updated context".into()),
+                asked_date: Some("2026-12-01".into()),
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rerun.status, "answered");
+        assert_eq!(rerun.answer.as_deref(), Some("Yes, ask Marcus to cover."));
+
+        // Harness reads answered questions
+        assert_eq!(list_answered_questions(&conn, false).unwrap().len(), 1);
+
+        // Empty answer reverts to pending before processing
+        let reverted = answer_question(&conn, q.id, "   ").unwrap();
+        assert_eq!(reverted.status, "pending");
+        assert!(reverted.answer.is_none());
+
+        // Re-answer and mark processed
+        answer_question(&conn, q.id, "Confirmed — Marcus owns it.").unwrap();
+        let proc = mark_question_processed(&conn, q.id).unwrap();
+        assert_eq!(proc.status, "processed");
+        assert!(proc.processed_at.is_some());
+        assert!(list_answered_questions(&conn, false).unwrap().is_empty());
+        assert_eq!(list_answered_questions(&conn, true).unwrap().len(), 1);
+
+        // Refuses editing a processed question
+        assert!(answer_question(&conn, q.id, "Too late").is_err());
+    }
+}
