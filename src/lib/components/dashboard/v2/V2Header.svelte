@@ -7,7 +7,8 @@
 		PanelRight,
 		Pin,
 		Radio,
-		RefreshCw
+		RefreshCw,
+		Search
 	} from 'lucide-svelte';
 	import {
 		formatLogicalDate,
@@ -32,6 +33,7 @@
 		onNextDate: () => void;
 		onGoToLatest: () => void;
 		onToggleTimezoneMode: () => void;
+		onOpenSearch: () => void;
 		onRefresh: () => void;
 		onToggleRightRail: () => void;
 	}
@@ -52,6 +54,7 @@
 		onNextDate,
 		onGoToLatest,
 		onToggleTimezoneMode,
+		onOpenSearch,
 		onRefresh,
 		onToggleRightRail
 	}: Props = $props();
@@ -166,6 +169,18 @@
 				<span>{status.journal_mode.toUpperCase()} v{status.schema_version}</span>
 			</div>
 		{/if}
+
+		<!-- FTS5 Command Palette trigger -->
+		<button
+			type="button"
+			class="btn btn-ghost btn-xs border border-base-content/10 gap-1.5 text-base-content/70"
+			onclick={onOpenSearch}
+			title="Search briefings, attendees, deep briefs & docs (⌘K)"
+		>
+			<Search class="w-3.5 h-3.5" />
+			<span class="hidden md:inline">Search</span>
+			<kbd class="kbd kbd-xs opacity-60">⌘K</kbd>
+		</button>
 
 		<!-- Manual refresh -->
 		<button

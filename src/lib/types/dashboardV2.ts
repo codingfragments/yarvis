@@ -232,7 +232,21 @@ export interface EmailPreviewV2 {
 	subject: string;
 	sender: string;
 	summary: string;
+	action_needed: string | null;
 	urgency: string;
+	link_url: string | null;
+	received_at: string | null;
+	tags: TagBadgeV2[];
+}
+
+export interface SlackMessagePreviewV2 {
+	id: number;
+	external_ts: string;
+	author: string;
+	summary: string;
+	urgency: string;
+	link_url: string | null;
+	posted_at: string;
 	tags: TagBadgeV2[];
 }
 
@@ -242,6 +256,19 @@ export interface SlackChannelPreviewV2 {
 	activity_level: string;
 	summary: string;
 	message_count: number;
+	link_url: string | null;
+	tags: TagBadgeV2[];
+	messages: SlackMessagePreviewV2[];
+}
+
+export interface SlackDmPreviewV2 {
+	id: number;
+	sender: string;
+	summary: string;
+	action_needed: string | null;
+	urgency: string;
+	link_url: string | null;
+	posted_at: string;
 	tags: TagBadgeV2[];
 }
 
@@ -252,7 +279,21 @@ export interface IntelPreviewV2 {
 	title: string;
 	summary: string;
 	source_name: string | null;
+	link_url: string | null;
+	published_at: string | null;
 	tags: TagBadgeV2[];
+}
+
+export interface SearchHitV2 {
+	entity_type: string;
+	entity_id: number;
+	date: string | null;
+	title: string;
+	snippet: string;
+	subtitle: string;
+	link_url: string | null;
+	doc_id: number | null;
+	tab: 'summary' | 'calendar' | 'email' | 'slack' | 'research' | string;
 }
 
 export interface DayCountsV2 {
@@ -283,6 +324,7 @@ export interface DayOverviewV2 {
 	questions: QuestionPreviewV2[];
 	emails: EmailPreviewV2[];
 	slack_channels: SlackChannelPreviewV2[];
+	slack_dms: SlackDmPreviewV2[];
 	intel_items: IntelPreviewV2[];
 }
 

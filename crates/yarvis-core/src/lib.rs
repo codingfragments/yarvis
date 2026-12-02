@@ -4,7 +4,9 @@ pub mod db;
 pub mod docs;
 pub mod models;
 pub mod queries;
+pub mod search;
 pub mod seed;
+pub mod streams;
 pub mod tags;
 pub mod time;
 

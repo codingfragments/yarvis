@@ -482,7 +482,7 @@ fn fetch_related_emails(
     }
     let ph: Vec<String> = (2..=1 + tag_ids.len()).map(|i| format!("?{i}")).collect();
     let sql = format!(
-        "SELECT DISTINCT em.id, em.bucket, em.subject, em.sender, em.summary, em.urgency
+        "SELECT DISTINCT em.id, em.bucket, em.subject, em.sender, em.summary, em.action_needed, em.urgency, em.link_url, em.received_at
          FROM email_items em
          JOIN entity_tags et ON et.entity_type = 'email_item' AND et.entity_id = em.id
          WHERE em.date = ?1 AND et.tag_id IN ({})
@@ -504,7 +504,10 @@ fn fetch_related_emails(
                 subject: r.get(2)?,
                 sender: r.get(3)?,
                 summary: r.get(4)?,
-                urgency: r.get(5)?,
+                action_needed: r.get(5)?,
+                urgency: r.get(6)?,
+                link_url: r.get(7)?,
+                received_at: r.get(8)?,
                 tags: Vec::new(),
             })
         })?
@@ -529,7 +532,7 @@ fn fetch_related_slack(
     }
     let ph: Vec<String> = (2..=1 + tag_ids.len()).map(|i| format!("?{i}")).collect();
     let sql = format!(
-        "SELECT DISTINCT sc.id, sc.channel_name, sc.activity_level, sc.summary, sc.message_count
+        "SELECT DISTINCT sc.id, sc.channel_name, sc.activity_level, sc.summary, sc.message_count, sc.link_url
          FROM slack_channels sc
          JOIN entity_tags et ON et.entity_type = 'slack_channel' AND et.entity_id = sc.id
          WHERE sc.date = ?1 AND et.tag_id IN ({})
@@ -551,7 +554,9 @@ fn fetch_related_slack(
                 activity_level: r.get(2)?,
                 summary: r.get(3)?,
                 message_count: r.get(4)?,
+                link_url: r.get(5)?,
                 tags: Vec::new(),
+                messages: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;

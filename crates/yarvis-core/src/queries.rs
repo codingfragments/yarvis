@@ -3,7 +3,7 @@ use crate::db::db_status;
 use crate::models::{
     ActionItemPreview, BriefingDay, BriefingRun, CalendarEventPreview, DayCounts, DayOverview,
     DayOverviewResponse, EmailPreview, IntelPreview, QuestionPreview, SlackChannelPreview,
-    TagSummary,
+    SlackDmPreview, SlackMessagePreview, TagSummary,
 };
 use crate::tags::{fetch_tags_for_entities, group_tag_ids_by_namespace, list_tags};
 use crate::Result;
@@ -386,7 +386,7 @@ pub fn get_day_overview(
     // Emails (filtered by tag groups)
     let (em_filter, em_binds) = build_tag_filter_sql("email_item", "em.id", &tag_groups, 2);
     let em_sql = format!(
-        "SELECT em.id, em.bucket, em.subject, em.sender, em.summary, em.urgency
+        "SELECT em.id, em.bucket, em.subject, em.sender, em.summary, em.action_needed, em.urgency, em.link_url, em.received_at
          FROM email_items em
          WHERE em.date = ?1 {em_filter}
          ORDER BY
@@ -408,7 +408,10 @@ pub fn get_day_overview(
                 subject: r.get(2)?,
                 sender: r.get(3)?,
                 summary: r.get(4)?,
-                urgency: r.get(5)?,
+                action_needed: r.get(5)?,
+                urgency: r.get(6)?,
+                link_url: r.get(7)?,
+                received_at: r.get(8)?,
                 tags: Vec::new(),
             })
         })?
@@ -421,10 +424,10 @@ pub fn get_day_overview(
         }
     }
 
-    // Slack channels (channel-level OR child message-level tags)
+    // Slack channels (channel-level OR child message-level tags) + nested messages
     let (sc_filter, sc_binds) = build_slack_channel_tag_filter_sql(&tag_groups, 2);
     let sc_sql = format!(
-        "SELECT sc.id, sc.channel_name, sc.activity_level, sc.summary, sc.message_count
+        "SELECT sc.id, sc.channel_name, sc.activity_level, sc.summary, sc.message_count, sc.link_url
          FROM slack_channels sc
          WHERE sc.date = ?1 {sc_filter}
          ORDER BY
@@ -446,22 +449,97 @@ pub fn get_day_overview(
                 activity_level: r.get(2)?,
                 summary: r.get(3)?,
                 message_count: r.get(4)?,
+                link_url: r.get(5)?,
                 tags: Vec::new(),
+                messages: Vec::new(),
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let sc_ids: Vec<i64> = slack_channels.iter().map(|c| c.id).collect();
     let mut sc_tags = fetch_tags_for_entities(conn, "slack_channel", &sc_ids)?;
+    let mut msg_stmt = conn.prepare(
+        "SELECT id, external_ts, author, summary, urgency, link_url, posted_at
+         FROM slack_messages
+         WHERE channel_id = ?1
+         ORDER BY posted_at DESC, id DESC",
+    )?;
+    let mut all_msg_ids: Vec<i64> = Vec::new();
     for sc in &mut slack_channels {
         if let Some(t) = sc_tags.remove(&sc.id) {
             sc.tags = t;
         }
+        let msgs = msg_stmt
+            .query_map(params![sc.id], |r| {
+                Ok(SlackMessagePreview {
+                    id: r.get(0)?,
+                    external_ts: r.get(1)?,
+                    author: r.get(2)?,
+                    summary: r.get(3)?,
+                    urgency: r.get(4)?,
+                    link_url: r.get(5)?,
+                    posted_at: r.get(6)?,
+                    tags: Vec::new(),
+                })
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        for m in &msgs {
+            all_msg_ids.push(m.id);
+        }
+        sc.messages = msgs;
     }
+    let mut msg_tags = fetch_tags_for_entities(conn, "slack_message", &all_msg_ids)?;
+    for sc in &mut slack_channels {
+        for m in &mut sc.messages {
+            if let Some(t) = msg_tags.remove(&m.id) {
+                m.tags = t;
+            }
+        }
+    }
+
+    // Slack DMs (filtered by tag groups)
+    let (dm_filter, dm_binds) = build_tag_filter_sql("slack_dm", "sd.id", &tag_groups, 2);
+    let dm_sql = format!(
+        "SELECT sd.id, sd.sender, sd.summary, sd.action_needed, sd.urgency, sd.link_url, sd.posted_at
+         FROM slack_dms sd
+         WHERE sd.date = ?1 {dm_filter}
+         ORDER BY
+            CASE sd.urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+            sd.posted_at DESC,
+            sd.id DESC"
+    );
+    let mut dm_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + dm_binds.len());
+    dm_params.push(&day.date);
+    for b in &dm_binds {
+        dm_params.push(b);
+    }
+    let mut stmt = conn.prepare(&dm_sql)?;
+    let mut slack_dms_list = stmt
+        .query_map(dm_params.as_slice(), |r| {
+            Ok(SlackDmPreview {
+                id: r.get(0)?,
+                sender: r.get(1)?,
+                summary: r.get(2)?,
+                action_needed: r.get(3)?,
+                urgency: r.get(4)?,
+                link_url: r.get(5)?,
+                posted_at: r.get(6)?,
+                tags: Vec::new(),
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let dm_ids: Vec<i64> = slack_dms_list.iter().map(|d| d.id).collect();
+    let mut dm_tags = fetch_tags_for_entities(conn, "slack_dm", &dm_ids)?;
+    for dm in &mut slack_dms_list {
+        if let Some(t) = dm_tags.remove(&dm.id) {
+            dm.tags = t;
+        }
+    }
+    let slack_dms = slack_dms_list.len() as i64;
 
     // Research / intel items (filtered by tag groups)
     let (int_filter, int_binds) = build_tag_filter_sql("intel_item", "i.id", &tag_groups, 2);
     let int_sql = format!(
-        "SELECT i.id, i.category_slug, c.label, i.title, i.summary, i.source_name
+        "SELECT i.id, i.category_slug, c.label, i.title, i.summary, i.source_name, i.link_url, i.published_at
          FROM intel_items i
          JOIN intel_categories c ON c.slug = i.category_slug
          WHERE i.date = ?1 {int_filter}
@@ -482,6 +560,8 @@ pub fn get_day_overview(
                 title: r.get(3)?,
                 summary: r.get(4)?,
                 source_name: r.get(5)?,
+                link_url: r.get(6)?,
+                published_at: r.get(7)?,
                 tags: Vec::new(),
             })
         })?
@@ -493,16 +573,6 @@ pub fn get_day_overview(
             item.tags = t;
         }
     }
-
-    // Slack DMs count (filtered by tag groups)
-    let (dm_filter, dm_binds) = build_tag_filter_sql("slack_dm", "sd.id", &tag_groups, 2);
-    let dm_sql = format!("SELECT COUNT(*) FROM slack_dms sd WHERE sd.date = ?1 {dm_filter}");
-    let mut dm_params: Vec<&dyn ToSql> = Vec::with_capacity(1 + dm_binds.len());
-    dm_params.push(&day.date);
-    for b in &dm_binds {
-        dm_params.push(b);
-    }
-    let slack_dms: i64 = conn.query_row(&dm_sql, dm_params.as_slice(), |r| r.get(0))?;
 
     // Conflicts matching visible events (or all conflicts for the day when unfiltered)
     let visible_ev_set: HashSet<i64> = calendar_events.iter().map(|e| e.id).collect();
@@ -573,6 +643,7 @@ pub fn get_day_overview(
         questions,
         emails,
         slack_channels,
+        slack_dms: slack_dms_list,
         intel_items,
     }))
 }

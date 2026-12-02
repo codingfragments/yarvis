@@ -1,3 +1,4 @@
+use crate::search::rebuild_search_index;
 use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
 use chrono::{Duration, NaiveDate};
@@ -720,6 +721,13 @@ pub fn seed_demo(
                 3,
                 ("topic", "hiring"),
             ),
+            (
+                "#general-announcements",
+                "quiet",
+                "No notable announcements today.",
+                0,
+                ("topic", "q4-planning"),
+            ),
         ];
         for (cname, level, summary, msg_count, (tns, tslug)) in slack_specs {
             tx.execute(
@@ -736,13 +744,23 @@ pub fn seed_demo(
             if let Some(tid) = find_tag_id(&tags, tns, tslug) {
                 attach_tag(&tx, "slack_channel", ch_id, tid)?;
             }
-            let posted = normalize_utc(&format!("{date_str}T07:55:00Z"))?;
-            tx.execute(
-                "INSERT INTO slack_messages (channel_id, external_ts, author, summary, urgency, link_url, posted_at)
-                 VALUES (?1, '1700001.000100', 'Priya Nair', ?2, 'high', 'https://slack.com/archives/C01DEMO/p1700001', ?3)
-                 ON CONFLICT(channel_id, external_ts) DO UPDATE SET summary = excluded.summary",
-                params![ch_id, summary, posted],
-            )?;
+            if msg_count > 0 {
+                let posted = normalize_utc(&format!("{date_str}T07:55:00Z"))?;
+                tx.execute(
+                    "INSERT INTO slack_messages (channel_id, external_ts, author, summary, urgency, link_url, posted_at)
+                     VALUES (?1, '1700001.000100', 'Priya Nair', ?2, 'high', 'https://slack.com/archives/C01DEMO/p1700001', ?3)
+                     ON CONFLICT(channel_id, external_ts) DO UPDATE SET summary = excluded.summary",
+                    params![ch_id, summary, posted],
+                )?;
+                let msg_id: i64 = tx.query_row(
+                    "SELECT id FROM slack_messages WHERE channel_id = ?1 AND external_ts = '1700001.000100'",
+                    params![ch_id],
+                    |r| r.get(0),
+                )?;
+                if let Some(tid) = find_tag_id(&tags, tns, tslug) {
+                    attach_tag(&tx, "slack_message", msg_id, tid)?;
+                }
+            }
         }
 
         let dm_posted = normalize_utc(&format!("{date_str}T08:05:00Z"))?;
@@ -752,6 +770,14 @@ pub fn seed_demo(
              ON CONFLICT(date, external_id) DO UPDATE SET summary = excluded.summary",
             params![date_str, dm_posted],
         )?;
+        let dm_id: i64 = tx.query_row(
+            "SELECT id FROM slack_dms WHERE date = ?1 AND external_id = 'dm-david-panel'",
+            params![date_str],
+            |r| r.get(0),
+        )?;
+        if let Some(tid) = find_tag_id(&tags, "topic", "hiring") {
+            attach_tag(&tx, "slack_dm", dm_id, tid)?;
+        }
 
         // Intel items
         let intel_specs = [
@@ -908,6 +934,7 @@ pub fn seed_demo(
         }
     }
 
+    rebuild_search_index(&tx)?;
     tx.commit()?;
 
     Ok(SeedReport {
@@ -1010,6 +1037,7 @@ pub fn seed_midday_update(conn: &Connection, date: Option<&str>) -> Result<SeedR
         params![now, target_date],
     )?;
 
+    rebuild_search_index(&tx)?;
     tx.commit()?;
 
     Ok(SeedReport {

@@ -9,6 +9,7 @@ import type {
 	DbUpdatedPayload,
 	DocumentContentV2,
 	QuestionPreviewV2,
+	SearchHitV2,
 	SeedReportV2,
 	TagRecordV2
 } from '$lib/types/dashboardV2';
@@ -105,6 +106,20 @@ export async function answerQuestion(
 		dbPath,
 		questionId,
 		answer
+	});
+}
+
+export async function searchFts(
+	dbPath: string,
+	query: string,
+	date?: string | null,
+	limit = 25
+): Promise<SearchHitV2[]> {
+	return invoke<SearchHitV2[]>('dashboard_v2_search', {
+		dbPath,
+		query,
+		date: date ?? null,
+		limit
 	});
 }
 

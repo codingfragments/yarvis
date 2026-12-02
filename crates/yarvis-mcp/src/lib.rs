@@ -11,6 +11,12 @@ use yarvis_core::calendar::{
 };
 use yarvis_core::db::{db_status, open_and_migrate};
 use yarvis_core::docs::{register_document, RegisterDocumentInput};
+use yarvis_core::queries::get_day_overview;
+use yarvis_core::streams::{
+    finish_briefing_run, start_briefing_run, upsert_briefing_day, upsert_email_item,
+    upsert_intel_item, upsert_slack_channel, upsert_slack_dm, UpsertBriefingDayInput,
+    UpsertEmailItemInput, UpsertIntelItemInput, UpsertSlackChannelInput, UpsertSlackDmInput,
+};
 use yarvis_core::tags::{list_tags, upsert_tag, UpsertTagInput};
 
 const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
@@ -21,7 +27,8 @@ const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
 - **Resources:**
   - `yarvis://docs/overview` — Core system invariants
   - `yarvis://docs/tagging-conventions` — Namespaces, slug hygiene, and multi-namespace filter semantics
-  - `yarvis://docs/data-model` — Calendar, attendees, conflicts, deep briefs, event updates, documents
+  - `yarvis://docs/data-model` — Complete schema contract across all 5 tabs, actions, questions & documents
+  - `yarvis://docs/workflows/morning-run` — Canonical step-by-step sequence for a full morning briefing
   - `yarvis://docs/workflows/update-run` — How midday update runs attach live Slack summaries and deep briefs
 "#;
 
@@ -75,6 +82,33 @@ Register Markdown files via `register_document` before linking their `id` to eve
 ## 4. Durable User-Interactive Entities (`action_items` & `questions`)
 - **`action_items`**: Durable cross-day tasks keyed by optional `external_key`. Routine `upsert_action_item` updates title/details/urgency/due_date but **never overwrites** user-owned `status` (`done` / `dismissed`), `completed_at`, or `things_dedup_key`. Call `list_open_actions` to inspect what is still open before generating new tasks.
 - **`questions`**: Durable briefing Q&A (`pending` → `answered` → `processed`) keyed by optional `external_key`. Routine `upsert_question` **never overwrites** user `answer` or `status`. At the start of each run, call `list_answered_questions` (with `include_processed: false`), incorporate the user's answers into memory/planning, and call `mark_question_processed(question_id)` once consumed.
+
+## 5. Daily Streams (`email_items`, `slack_*`, `intel_items`) & Runs
+- **`briefing_days` & `briefing_runs`**: Every run brackets its writes with `start_briefing_run` and `finish_briefing_run` and writes day-level narrative (`greeting`, `focus_text`, `calendar_summary`, `fun_fact`, `fun_joke`) via `upsert_briefing_day`.
+- **`email_items`**: Keyed by `(date, external_id)` with `bucket` (`act_today | fyi`), `urgency`, optional `action_needed`, `link_url`, `received_at` (UTC), and `tags[]`.
+- **`slack_channels` & `slack_messages` & `slack_dms`**: Channels keyed by `(date, channel_name)` with `activity_level` (`quiet|normal|busy|urgent`), nested `messages[]` carrying message-level `tags[]` and `posted_at` (UTC); DMs keyed by `(date, external_id)`.
+- **`intel_items`**: Keyed by `(date, external_id)` with `category_slug`, optional `category_label`, `source_name`, `link_url`, `published_at` (UTC), and `tags[]`.
+"#;
+
+const MORNING_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Morning Briefing Run Workflow
+
+Follow this canonical sequence for a full daily morning briefing into SQLite via `yarvis mcp`:
+
+1. **Read current state & user feedback first:**
+   - Call `list_answered_questions` (`include_processed: false`) to read any answers the user entered since the last run. Incorporate them into memory/context, then call `mark_question_processed` for each consumed answer.
+   - Call `list_open_actions` and `list_tags` so you reuse existing tag slugs and avoid duplicating still-open tasks.
+2. **Start the run & populate day shell:**
+   - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
+   - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
+3. **Populate Calendar & Linked Docs:**
+   - Register any meeting prep or deep brief `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
+   - Call `upsert_calendar_event` for each meeting (all times offset-bearing RFC 3339 → normalized to UTC), including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
+   - Call `upsert_conflict` for overlapping slots and `upsert_deep_brief` for any company or candidate on today's schedule.
+4. **Populate Streams & Durable Entities:**
+   - Call `upsert_email_item` (`act_today` / `fyi`), `upsert_slack_channel` (with message-level `tags[]`), `upsert_slack_dm`, and `upsert_intel_item`.
+   - Call `upsert_action_item` and `upsert_question` using stable `external_key` values (user `done` / `answer` state is automatically preserved).
+5. **Finish the run:**
+   - Call `finish_briefing_run(run_id, status: "completed", summary: "...")`. Yarvis's WAL watcher refreshes the desktop UI automatically.
 "#;
 
 const UPDATE_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Incremental Update Run Workflow
@@ -367,6 +401,160 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "start_briefing_run",
+            "description": "Record the start of a morning, update, or manual briefing run for a YYYY-MM-DD date.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date", "run_type"],
+                "properties": {
+                    "date": { "type": "string", "description": "YYYY-MM-DD" },
+                    "run_type": { "type": "string", "enum": ["morning", "update", "manual"] },
+                    "summary": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "finish_briefing_run",
+            "description": "Mark a briefing run completed or failed with a concise summary.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["run_id"],
+                "properties": {
+                    "run_id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["completed", "failed"], "default": "completed" },
+                    "summary": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_briefing_day",
+            "description": "Create or update day-level narrative fields (greeting, focus_text, calendar_summary, fun_fact, fun_joke).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date"],
+                "properties": {
+                    "date": { "type": "string", "description": "YYYY-MM-DD" },
+                    "greeting": { "type": "string" },
+                    "focus_text": { "type": "string" },
+                    "calendar_summary": { "type": "string" },
+                    "fun_fact": { "type": "string" },
+                    "fun_joke": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_day_state",
+            "description": "Read the current aggregated state for a briefing date (or latest day) including runs, counts, events, actions, and questions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to latest day)" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_email_item",
+            "description": "Create or update a daily email digest item keyed by (date, external_id).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date", "external_id", "bucket", "subject", "sender", "summary"],
+                "properties": {
+                    "date": { "type": "string" },
+                    "external_id": { "type": "string" },
+                    "bucket": { "type": "string", "enum": ["act_today", "fyi"] },
+                    "subject": { "type": "string" },
+                    "sender": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "action_needed": { "type": "string" },
+                    "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                    "link_url": { "type": "string" },
+                    "thread_id": { "type": "string" },
+                    "received_at": { "type": "string", "description": "Optional RFC 3339 with offset or Z" },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_slack_channel",
+            "description": "Create or update a Slack channel digest for a date, optionally including tagged child messages.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date", "channel_name"],
+                "properties": {
+                    "date": { "type": "string" },
+                    "channel_name": { "type": "string" },
+                    "activity_level": { "type": "string", "enum": ["quiet", "normal", "busy", "urgent"] },
+                    "summary": { "type": "string" },
+                    "message_count": { "type": "integer" },
+                    "link_url": { "type": "string" },
+                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "messages": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["external_ts", "author", "summary", "posted_at"],
+                            "properties": {
+                                "external_ts": { "type": "string" },
+                                "author": { "type": "string" },
+                                "summary": { "type": "string" },
+                                "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                                "link_url": { "type": "string" },
+                                "posted_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                "tags": { "type": "array", "items": { "type": "string" } }
+                            }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_slack_dm",
+            "description": "Create or update a Slack direct message highlight keyed by (date, external_id).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date", "external_id", "sender", "summary", "posted_at"],
+                "properties": {
+                    "date": { "type": "string" },
+                    "external_id": { "type": "string" },
+                    "sender": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "action_needed": { "type": "string" },
+                    "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                    "link_url": { "type": "string" },
+                    "posted_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_intel_item",
+            "description": "Create or update a Research / intelligence item keyed by (date, external_id).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date", "external_id", "category_slug", "title", "summary"],
+                "properties": {
+                    "date": { "type": "string" },
+                    "external_id": { "type": "string" },
+                    "category_slug": { "type": "string" },
+                    "category_label": { "type": "string" },
+                    "title": { "type": "string" },
+                    "summary": { "type": "string" },
+                    "source_name": { "type": "string" },
+                    "link_url": { "type": "string" },
+                    "published_at": { "type": "string", "description": "Optional RFC 3339 with offset or Z" },
+                    "tags": { "type": "array", "items": { "type": "string" } }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -523,6 +711,74 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                             .and_then(|q| text_result(&q))
                     })
                 }
+                "start_briefing_run" => {
+                    let date = args.get("date").and_then(Value::as_str).unwrap_or("");
+                    let run_type = args.get("run_type").and_then(Value::as_str).unwrap_or("");
+                    let summary = args.get("summary").and_then(Value::as_str);
+                    open_and_migrate(db_path)
+                        .and_then(|c| start_briefing_run(&c, date, run_type, summary))
+                        .map_err(|e| (-32602, e.to_string()))
+                        .and_then(|r| text_result(&r))
+                }
+                "finish_briefing_run" => {
+                    let run_id = args
+                        .get("run_id")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| (-32602, "Missing integer run_id".to_string()));
+                    let status = args.get("status").and_then(Value::as_str);
+                    let summary = args.get("summary").and_then(Value::as_str);
+                    run_id.and_then(|id| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| finish_briefing_run(&c, id, status, summary))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|r| text_result(&r))
+                    })
+                }
+                "upsert_briefing_day" => {
+                    parse_args::<UpsertBriefingDayInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_briefing_day(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|d| text_result(&d))
+                    })
+                }
+                "get_day_state" => {
+                    let date = args.get("date").and_then(Value::as_str);
+                    open_and_migrate(db_path)
+                        .and_then(|c| get_day_overview(&c, date, &[]))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|ov| text_result(&ov))
+                }
+                "upsert_email_item" => {
+                    parse_args::<UpsertEmailItemInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_email_item(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|em| text_result(&em))
+                    })
+                }
+                "upsert_slack_channel" => {
+                    parse_args::<UpsertSlackChannelInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_slack_channel(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|ch| text_result(&ch))
+                    })
+                }
+                "upsert_slack_dm" => parse_args::<UpsertSlackDmInput>(args).and_then(|input| {
+                    open_and_migrate(db_path)
+                        .and_then(|c| upsert_slack_dm(&c, &input))
+                        .map_err(|e| (-32602, e.to_string()))
+                        .and_then(|dm| text_result(&dm))
+                }),
+                "upsert_intel_item" => {
+                    parse_args::<UpsertIntelItemInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_intel_item(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|it| text_result(&it))
+                    })
+                }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
         }
@@ -542,9 +798,15 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                 },
                 {
                     "uri": "yarvis://docs/data-model",
-                    "name": "Yarvis Data Model (Calendar, Documents & Deep Briefs)",
+                    "name": "Yarvis Data Model (Complete 5-Tab Schema)",
                     "mimeType": "text/markdown",
-                    "description": "Schema contract for calendar events, attendees, conflicts, deep_briefs, event_updates, and hybrid documents."
+                    "description": "Schema contract for briefing days/runs, calendar, deep_briefs, actions, questions, email, slack, research, and hybrid documents."
+                },
+                {
+                    "uri": "yarvis://docs/workflows/morning-run",
+                    "name": "Morning Briefing Run Workflow",
+                    "mimeType": "text/markdown",
+                    "description": "Canonical step-by-step sequence for populating a full daily briefing via yarvis mcp."
                 },
                 {
                     "uri": "yarvis://docs/workflows/update-run",
@@ -568,6 +830,9 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                 })),
                 "yarvis://docs/data-model" => Ok(json!({
                     "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": DATA_MODEL_DOC }]
+                })),
+                "yarvis://docs/workflows/morning-run" => Ok(json!({
+                    "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": MORNING_RUN_WORKFLOW_DOC }]
                 })),
                 "yarvis://docs/workflows/update-run" => Ok(json!({
                     "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": UPDATE_RUN_WORKFLOW_DOC }]
@@ -606,6 +871,7 @@ mod tests {
         for uri in [
             "yarvis://docs/tagging-conventions",
             "yarvis://docs/data-model",
+            "yarvis://docs/workflows/morning-run",
             "yarvis://docs/workflows/update-run",
         ] {
             let doc = handle_request(
@@ -786,6 +1052,89 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("\"processed\""));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+    }
+
+    #[test]
+    fn mcp_full_five_tab_morning_run() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yarvis-mcp-morning-test-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+
+        let run_resp = handle_request(
+            &json!({"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"start_briefing_run","arguments":{"date":"2026-12-01","run_type":"morning"}}}),
+            &tmp,
+        )
+        .unwrap();
+        let run_json: Value = serde_json::from_str(
+            run_resp["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        let run_id = run_json["id"].as_i64().unwrap();
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"upsert_briefing_day","arguments":{"date":"2026-12-01","focus_text":"Ship Slice 4 cleanly."}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":42,"method":"tools/call","params":{"name":"upsert_email_item","arguments":{"date":"2026-12-01","external_id":"em-1","bucket":"act_today","subject":"KMS SLA","sender":"jonas@acme.example","summary":"Confirm 90-day rotation","tags":["deal:acme-corp"]}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":43,"method":"tools/call","params":{"name":"upsert_slack_channel","arguments":{"date":"2026-12-01","channel_name":"#deal-acme","activity_level":"busy","summary":"InfoSec update","messages":[{"external_ts":"1700.1","author":"Priya","summary":"VPC peering signed off","posted_at":"2026-12-01T08:00:00Z","tags":["deal:acme-corp"]}]}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":44,"method":"tools/call","params":{"name":"upsert_slack_dm","arguments":{"date":"2026-12-01","external_id":"dm-1","sender":"David","summary":"Panel check-in","posted_at":"2026-12-01T08:15:00Z"}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":45,"method":"tools/call","params":{"name":"upsert_intel_item","arguments":{"date":"2026-12-01","external_id":"in-1","category_slug":"ai-infra","category_label":"AI Infra","title":"SQLite FTS5","summary":"Fast local search","tags":["topic:ai-agents"]}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        assert!(handle_request(
+            &json!({"jsonrpc":"2.0","id":46,"method":"tools/call","params":{"name":"finish_briefing_run","arguments":{"run_id":run_id,"status":"completed","summary":"Morning run complete"}}}),
+            &tmp,
+        )
+        .unwrap()
+        .get("result")
+        .is_some());
+
+        let state = handle_request(
+            &json!({"jsonrpc":"2.0","id":47,"method":"tools/call","params":{"name":"get_day_state","arguments":{"date":"2026-12-01"}}}),
+            &tmp,
+        )
+        .unwrap();
+        let body = state["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(body.contains("Ship Slice 4 cleanly."));
+        assert!(body.contains("KMS SLA"));
+        assert!(body.contains("#deal-acme"));
+        assert!(body.contains("SQLite FTS5"));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
