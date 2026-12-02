@@ -11,7 +11,7 @@
 	const pinnedValid = $derived(isValidTimeZone(settings.current.pinned_timezone));
 </script>
 
-<SettingsSection title="Dashboard v2 (SQLite)">
+<SettingsSection title="Dashboard (SQLite)">
 	<SettingsTextField
 		label="SQLite Database Path"
 		value={settings.current.db_path}
@@ -29,7 +29,7 @@
 		onChange={(v) => settings.update({ managed_docs_dir: v })}
 	>
 		{#snippet hint()}
-			Folder for dashboard-owned prep/brief Markdown files (external notes stay where they live and
+			Folder for dashboard-owned prep/topic Markdown files (external notes stay where they live and
 			are referenced by full path)
 		{/snippet}
 	</SettingsTextField>
@@ -97,6 +97,17 @@
 		</div>
 	</div>
 
+	<SettingsRangeField
+		label="Action done grace period"
+		display={settings.current.action_done_grace_seconds === 0
+			? 'Off'
+			: `${settings.current.action_done_grace_seconds}s`}
+		value={settings.current.action_done_grace_seconds}
+		min={0}
+		max={15}
+		onChange={(v) => settings.update({ action_done_grace_seconds: v })}
+	/>
+
 	<div class="pt-2 border-t border-base-content/10 flex items-center justify-between gap-3">
 		<div>
 			<div class="text-xs font-medium text-base-content/90">Tracked Topics Watchlist</div>
@@ -109,38 +120,4 @@
 			Manage Topics →
 		</a>
 	</div>
-</SettingsSection>
-
-<SettingsSection title="Dashboard (Legacy Home Widgets)">
-	<SettingsTextField
-		label="Daily Briefing Directory"
-		value={settings.current.daily_dir}
-		onChange={(v) => settings.update({ daily_dir: v })}
-	>
-		{#snippet hint()}
-			Legacy folder containing <code>daily.json</code>, <code>question.md</code>,
-			<code>memory.md</code> (removed in Slice 5)
-		{/snippet}
-	</SettingsTextField>
-
-	<SettingsTextField
-		label="Briefing Config Directory"
-		value={settings.current.daily_src_dir}
-		onChange={(v) => settings.update({ daily_src_dir: v })}
-	>
-		{#snippet hint()}
-			Legacy folder containing <code>briefing_config.yaml</code>
-		{/snippet}
-	</SettingsTextField>
-
-	<SettingsRangeField
-		label="Action done grace period"
-		display={settings.current.action_done_grace_seconds === 0
-			? 'Off'
-			: `${settings.current.action_done_grace_seconds}s`}
-		value={settings.current.action_done_grace_seconds}
-		min={0}
-		max={15}
-		onChange={(v) => settings.update({ action_done_grace_seconds: v })}
-	/>
 </SettingsSection>
