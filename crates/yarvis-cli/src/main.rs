@@ -16,6 +16,10 @@ use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemo
 use yarvis_core::tags::{
     list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
 };
+use yarvis_core::topics::{
+    list_tracked_topics, set_topic_active, upsert_topic_update, upsert_tracked_topic,
+    UpsertTopicUpdateInput, UpsertTrackedTopicInput,
+};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -78,8 +82,17 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Manage Tracked Topics watchlist and publish structured/Markdown updates
+    Topics {
+        #[command(subcommand)]
+        action: TopicsAction,
+    },
     /// Run the stdio MCP server for agent harnesses
-    Mcp,
+    Mcp {
+        /// Optional managed Markdown docs directory (defaults to ~/.yarvis/docs)
+        #[arg(long)]
+        docs_dir: Option<String>,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -264,6 +277,58 @@ enum QuestionsAction {
     Process { id: i64 },
 }
 
+#[derive(Subcommand, Debug)]
+enum TopicsAction {
+    /// List configured Tracked Topics
+    List {
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        docs_dir: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add or update a Tracked Topic
+    Add {
+        title: String,
+        #[arg(long)]
+        slug: Option<String>,
+        #[arg(long)]
+        description: Option<String>,
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long, default_value = "daily")]
+        cadence: String,
+        #[arg(long, default_value = "managed")]
+        ownership: String,
+        #[arg(long)]
+        doc_path: Option<String>,
+        #[arg(long)]
+        docs_dir: Option<String>,
+    },
+    /// Pause a Tracked Topic by id
+    Pause { id: i64 },
+    /// Resume a paused Tracked Topic by id
+    Resume { id: i64 },
+    /// Publish a structured update (and optional managed .md brief) to a Tracked Topic
+    Update {
+        /// Topic slug (e.g. eu-ai-act)
+        slug: String,
+        #[arg(long)]
+        headline: String,
+        #[arg(long)]
+        delta: Option<String>,
+        #[arg(long, default_value = "notable")]
+        signal: String,
+        #[arg(long = "bullet")]
+        bullets: Vec<String>,
+        #[arg(long)]
+        markdown_file: Option<String>,
+        #[arg(long)]
+        docs_dir: Option<String>,
+    },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -294,8 +359,121 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let db_path = resolve_db_path(cli.db);
 
     match cli.command {
-        Commands::Mcp => {
-            yarvis_mcp::run_stdio_server(&db_path)?;
+        Commands::Mcp { docs_dir } => {
+            let docs = docs_dir.map(|d| expand_tilde(&d));
+            yarvis_mcp::run_stdio_server(&db_path, docs.as_deref())?;
+        }
+        Commands::Topics { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                TopicsAction::List {
+                    all,
+                    docs_dir,
+                    json,
+                } => {
+                    let docs = resolve_docs_dir(docs_dir);
+                    let items = list_tracked_topics(&conn, &docs, !all, None, &[])?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    } else if items.is_empty() {
+                        println!("No tracked topics configured.");
+                    } else {
+                        for t in &items {
+                            let state = if t.active { "active" } else { "paused" };
+                            let doc_st = if t.doc_exists { "md:ok" } else { "md:new" };
+                            println!(
+                                "{:>3}  [{:<6}] {:<10} {:<28} ({:<7} {doc_st}, {} upd)  {}",
+                                t.id,
+                                state,
+                                t.cadence,
+                                t.slug,
+                                t.doc_ownership,
+                                t.update_count,
+                                t.title
+                            );
+                        }
+                    }
+                }
+                TopicsAction::Add {
+                    title,
+                    slug,
+                    description,
+                    prompt,
+                    cadence,
+                    ownership,
+                    doc_path,
+                    docs_dir,
+                } => {
+                    let docs = resolve_docs_dir(docs_dir);
+                    let rec = upsert_tracked_topic(
+                        &conn,
+                        &docs,
+                        &UpsertTrackedTopicInput {
+                            id: None,
+                            slug,
+                            title,
+                            description,
+                            tag_id: None,
+                            tracking_prompt: prompt,
+                            sources_json: None,
+                            cadence: Some(cadence),
+                            active: Some(true),
+                            sort_order: None,
+                            doc_ownership: Some(ownership),
+                            doc_path_override: doc_path,
+                        },
+                    )?;
+                    println!(
+                        "Saved topic #{} [{}] ({}) -> {}",
+                        rec.id, rec.slug, rec.cadence, rec.resolved_doc_path
+                    );
+                }
+                TopicsAction::Pause { id } => {
+                    let docs = default_managed_docs_dir();
+                    let rec = set_topic_active(&conn, &docs, id, false)?;
+                    println!("Paused topic #{} ({})", rec.id, rec.slug);
+                }
+                TopicsAction::Resume { id } => {
+                    let docs = default_managed_docs_dir();
+                    let rec = set_topic_active(&conn, &docs, id, true)?;
+                    println!("Resumed topic #{} ({})", rec.id, rec.slug);
+                }
+                TopicsAction::Update {
+                    slug,
+                    headline,
+                    delta,
+                    signal,
+                    bullets,
+                    markdown_file,
+                    docs_dir,
+                } => {
+                    let docs = resolve_docs_dir(docs_dir);
+                    let long_markdown = match markdown_file {
+                        Some(p) => Some(std::fs::read_to_string(expand_tilde(&p))?),
+                        None => None,
+                    };
+                    let rec = upsert_topic_update(
+                        &conn,
+                        &docs,
+                        &UpsertTopicUpdateInput {
+                            topic_slug: slug,
+                            date: None,
+                            headline,
+                            delta_note: delta,
+                            bullets: if bullets.is_empty() { None } else { Some(bullets) },
+                            signal_level: Some(signal),
+                            sources: None,
+                            long_markdown,
+                            run_id: None,
+                            created_at: None,
+                        },
+                    )?;
+                    println!(
+                        "Updated topic [{}] ({} total updates, doc_exists={})",
+                        rec.slug, rec.update_count, rec.doc_exists
+                    );
+                }
+            }
         }
         Commands::Search {
             query,

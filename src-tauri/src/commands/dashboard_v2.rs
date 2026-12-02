@@ -10,12 +10,16 @@ use yarvis_core::db::{
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
-    DocumentContent, QuestionPreview, SearchHit, TagRecord,
+    DocumentContent, QuestionPreview, SearchHit, TagRecord, TrackedTopicDetail, TrackedTopicRecord,
 };
 use yarvis_core::queries::get_day_overview_response;
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
 use yarvis_core::tags::{list_tags, set_tag_pinned};
+use yarvis_core::topics::{
+    delete_tracked_topic, get_tracked_topic_detail, list_tracked_topics, reorder_tracked_topics,
+    set_topic_active, upsert_tracked_topic, UpsertTrackedTopicInput,
+};
 
 fn resolve_db(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
@@ -45,13 +49,79 @@ pub fn dashboard_v2_status(db_path: String) -> Result<DbStatus, String> {
 #[tauri::command]
 pub fn dashboard_v2_overview(
     db_path: String,
+    managed_docs_dir: Option<String>,
     date: Option<String>,
     tag_ids: Option<Vec<i64>>,
 ) -> Result<DayOverviewResponse, String> {
     let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     let ids = tag_ids.unwrap_or_default();
-    get_day_overview_response(&conn, &path, date.as_deref(), &ids).map_err(|e| e.to_string())
+    get_day_overview_response(&conn, &path, &docs, date.as_deref(), &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_list_topics(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    active_only: Option<bool>,
+) -> Result<Vec<TrackedTopicRecord>, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    list_tracked_topics(&conn, &docs, active_only.unwrap_or(false), None, &[])
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_topic_detail(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    topic_id: i64,
+) -> Result<Option<TrackedTopicDetail>, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    get_tracked_topic_detail(&conn, &docs, topic_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_upsert_topic(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    input: UpsertTrackedTopicInput,
+) -> Result<TrackedTopicRecord, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    upsert_tracked_topic(&conn, &docs, &input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_set_topic_active(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    topic_id: i64,
+    active: bool,
+) -> Result<TrackedTopicRecord, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    set_topic_active(&conn, &docs, topic_id, active).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_reorder_topics(db_path: String, ordered_ids: Vec<i64>) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    reorder_tracked_topics(&conn, &ordered_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_topic(db_path: String, topic_id: i64) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    delete_tracked_topic(&conn, topic_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

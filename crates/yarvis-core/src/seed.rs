@@ -1,5 +1,9 @@
 use crate::search::rebuild_search_index;
 use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
+use crate::topics::{
+    upsert_topic_update, upsert_tracked_topic, UpsertTopicUpdateInput, UpsertTrackedTopicInput,
+};
+use crate::models::TopicSourceLink;
 use crate::{CoreError, Result};
 use chrono::{Duration, NaiveDate};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -109,6 +113,8 @@ fn clear_all_data(conn: &Connection) -> Result<()> {
          DELETE FROM slack_messages;
          DELETE FROM slack_channels;
          DELETE FROM slack_dms;
+         DELETE FROM topic_updates;
+         DELETE FROM tracked_topics;
          DELETE FROM intel_items;
          DELETE FROM intel_categories;
          DELETE FROM calendar_events;
@@ -937,6 +943,195 @@ pub fn seed_demo(
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
+    // Seed 3 realistic Tracked Topics with multi-day updates and living `.md` briefs
+    let acme_tag_id = find_tag_id(&tags, "deal", "acme-corp");
+    let compliance_tag_id = find_tag_id(&tags, "topic", "compliance");
+    let ai_tag_id = find_tag_id(&tags, "topic", "ai-agents");
+
+    let topic_specs = [
+        (
+            "eu-ai-act",
+            "EU AI Act Compliance",
+            "Enforcement guidance, GPAI documentation rules, and enterprise customer compliance asks.",
+            compliance_tag_id,
+            "Track EU AI Office guidance, Annex IV templates, and any customer procurement questions referencing EU AI Act.",
+            "daily",
+            "managed",
+            None,
+        ),
+        (
+            "acme-competitive-landscape",
+            "Acme Corp Competitive Landscape",
+            "Incumbent moves, EU data-residency positioning, and InfoSec blockers around Acme Corp.",
+            acme_tag_id,
+            "Surface Slack chatter, customer emails, and press releases affecting our Acme Corp evaluation.",
+            "every_run",
+            "managed",
+            None,
+        ),
+        (
+            "local-first-agent-architecture",
+            "Local-First Agent & MCP Patterns",
+            "SQLite WAL, typed MCP servers, and desktop-plus-agent sidecar best practices.",
+            ai_tag_id,
+            "Highlight notable engineering blogs, benchmarks, and MCP spec updates relevant to Yarvis.",
+            "weekly",
+            "managed",
+            None,
+        ),
+    ];
+
+    for (slug, title, desc, tag_id, prompt, cadence, ownership, override_p) in topic_specs {
+        let _ = upsert_tracked_topic(
+            conn,
+            managed_docs_dir,
+            &UpsertTrackedTopicInput {
+                id: None,
+                slug: Some(slug.into()),
+                title: title.into(),
+                description: Some(desc.into()),
+                tag_id,
+                tracking_prompt: Some(prompt.into()),
+                sources_json: Some(
+                    r#"{"slack":true,"email":true,"calendar":true,"web":true,"notes":""}"#.into(),
+                ),
+                cadence: Some(cadence.into()),
+                active: Some(true),
+                sort_order: None,
+                doc_ownership: Some(ownership.into()),
+                doc_path_override: override_p,
+            },
+        )?;
+    }
+
+    // Seed chronological updates (prior day + latest day) + living `.md` files
+    let prev_day = dates_seeded
+        .first()
+        .cloned()
+        .unwrap_or_else(|| anchor_str.clone());
+
+    let eu_md = "# EU AI Act Compliance — Living Brief\n\n## Current State\nThe EU AI Office published finalized Annex IV technical documentation templates for general-purpose AI models.\n\n## Enterprise Impact\n- Procurement teams are adding Annex IV checklists to Q4 vendor questionnaires.\n- Acme Corp InfoSec asked whether our audit trail export aligns with Article 12 logging.\n\n## Recent Changelog\n- **Latest:** Final GPAI template published; Acme Corp question logged.\n";
+    let acme_md = "# Acme Corp Competitive Landscape — Living Brief\n\n## Positioning\nAcme is consolidating three monitoring stacks ($420k ARR) ahead of their Frankfurt hub launch.\n\n## Key Battleground\n- Incumbent lacks native EU-only log residency without a separate regional cluster.\n- Remaining blocker is InfoSec sign-off on automated 90-day customer-managed KMS rotation.\n";
+    let local_md = "# Local-First Agent & MCP Patterns — Living Brief\n\n## Architecture Takeaways\n- SQLite WAL + typed MCP domain tools eliminate JSON overwrite races across desktop UI and agent sidecars.\n- Embedded `yarvis://docs/*` MCP resources keep external agent prompts thin and maintainable.\n";
+
+    if prev_day != latest_day {
+        upsert_topic_update(
+            conn,
+            managed_docs_dir,
+            &UpsertTopicUpdateInput {
+                topic_slug: "eu-ai-act".into(),
+                date: Some(prev_day.clone()),
+                headline: "Draft Annex IV checklist circulated to working group".into(),
+                delta_note: Some("Early draft signaled tighter audit-log retention wording".into()),
+                bullets: Some(vec![
+                    "Draft highlights 6-month immutable audit logs".into(),
+                    "Final template expected within days".into(),
+                ]),
+                signal_level: Some("quiet".into()),
+                sources: Some(vec![TopicSourceLink {
+                    label: "Policy Brief".into(),
+                    url: "https://example.com/eu-ai-draft".into(),
+                }]),
+                long_markdown: None,
+                run_id: None,
+                created_at: Some(normalize_utc(&format!("{prev_day}T07:00:00Z"))?),
+            },
+        )?;
+    }
+
+    upsert_topic_update(
+        conn,
+        managed_docs_dir,
+        &UpsertTopicUpdateInput {
+            topic_slug: "eu-ai-act".into(),
+            date: Some(latest_day.clone()),
+            headline: "EU AI Office publishes final Annex IV technical docs template".into(),
+            delta_note: Some("Final GPAI documentation template is now live — directly relevant to Q4 security reviews".into()),
+            bullets: Some(vec![
+                "Annex IV technical documentation template finalized for GPAI deployments".into(),
+                "Acme Corp InfoSec referenced Article 12 audit trail export in pre-call email".into(),
+                "No breaking changes to EU-only log residency boundary".into(),
+            ]),
+            signal_level: Some("notable".into()),
+            sources: Some(vec![
+                TopicSourceLink {
+                    label: "EU AI Office Release".into(),
+                    url: "https://example.com/eu-ai-annex-iv".into(),
+                },
+                TopicSourceLink {
+                    label: "Acme Email Thread".into(),
+                    url: "https://mail.google.com/mail/u/0/#inbox".into(),
+                },
+            ]),
+            long_markdown: if opts.write_sample_docs {
+                Some(eu_md.to_string())
+            } else {
+                None
+            },
+            run_id: None,
+            created_at: Some(normalize_utc(&format!("{latest_day}T06:48:00Z"))?),
+        },
+    )?;
+
+    upsert_topic_update(
+        conn,
+        managed_docs_dir,
+        &UpsertTopicUpdateInput {
+            topic_slug: "acme-competitive-landscape".into(),
+            date: Some(latest_day.clone()),
+            headline: "Acme Frankfurt hub press release accelerates EU residency timeline".into(),
+            delta_note: Some("Board-level Q4 deadline raises urgency on today's 10:00 UTC KMS sign-off".into()),
+            bullets: Some(vec![
+                "Public announcement confirms Frankfurt engineering hub launch this quarter".into(),
+                "Incumbent cannot meet EU-only log residency without costly cluster migration".into(),
+                "Action needed: confirm zero-downtime 90-day KMS rotation before call".into(),
+            ]),
+            signal_level: Some("action_needed".into()),
+            sources: Some(vec![TopicSourceLink {
+                label: "Fintech Wire".into(),
+                url: "https://example.com/acme-frankfurt".into(),
+            }]),
+            long_markdown: if opts.write_sample_docs {
+                Some(acme_md.to_string())
+            } else {
+                None
+            },
+            run_id: None,
+            created_at: Some(normalize_utc(&format!("{latest_day}T06:50:00Z"))?),
+        },
+    )?;
+
+    upsert_topic_update(
+        conn,
+        managed_docs_dir,
+        &UpsertTopicUpdateInput {
+            topic_slug: "local-first-agent-architecture".into(),
+            date: Some(latest_day.clone()),
+            headline: "Steady week — SQLite WAL + typed MCP tools gaining adoption".into(),
+            delta_note: Some("Two new desktop benchmark posts reinforce WAL sidecar architecture".into()),
+            bullets: Some(vec![
+                "Sub-millisecond FTS5 lookups confirmed across 50k+ local briefing rows".into(),
+                "Self-documenting MCP resources cut agent prompt size by ~40%".into(),
+            ]),
+            signal_level: Some("quiet".into()),
+            sources: Some(vec![TopicSourceLink {
+                label: "Engineering Digest".into(),
+                url: "https://example.com/local-first-mcp".into(),
+            }]),
+            long_markdown: if opts.write_sample_docs {
+                Some(local_md.to_string())
+            } else {
+                None
+            },
+            run_id: None,
+            created_at: Some(normalize_utc(&format!("{latest_day}T06:52:00Z"))?),
+        },
+    )?;
+
+    if opts.write_sample_docs {
+        docs_written += 3;
+    }
+
     Ok(SeedReport {
         scenario: "demo".to_string(),
         dates_seeded,
@@ -1135,7 +1330,7 @@ mod tests {
         .unwrap();
         assert_eq!(rep.dates_seeded.len(), 5);
         assert!(rep.tags_ensured >= 45);
-        assert_eq!(rep.docs_written, 4);
+        assert_eq!(rep.docs_written, 7);
 
         let before = get_day_overview(&conn, Some("2026-12-01"), &[]).unwrap().unwrap();
         assert_eq!(before.day.date, "2026-12-01");

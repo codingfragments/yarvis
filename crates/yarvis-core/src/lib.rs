@@ -9,6 +9,7 @@ pub mod seed;
 pub mod streams;
 pub mod tags;
 pub mod time;
+pub mod topics;
 
 use thiserror::Error;
 

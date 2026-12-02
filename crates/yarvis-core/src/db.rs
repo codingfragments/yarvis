@@ -5,11 +5,18 @@ use rusqlite::{Connection, OptionalExtension};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-const MIGRATIONS: &[(i64, &str, &str)] = &[(
-    1,
-    "0001_initial",
-    include_str!("../migrations/0001_initial.sql"),
-)];
+const MIGRATIONS: &[(i64, &str, &str)] = &[
+    (
+        1,
+        "0001_initial",
+        include_str!("../migrations/0001_initial.sql"),
+    ),
+    (
+        2,
+        "0002_tracked_topics",
+        include_str!("../migrations/0002_tracked_topics.sql"),
+    ),
+];
 
 pub fn default_data_dir() -> PathBuf {
     dirs::home_dir()
@@ -165,6 +172,7 @@ pub fn db_status<P: AsRef<Path>>(conn: &Connection, path: P) -> Result<DbStatus>
             email_items: count("email_items"),
             slack_channels: count("slack_channels"),
             intel_items: count("intel_items"),
+            tracked_topics: count("tracked_topics"),
         },
     })
 }
@@ -181,12 +189,12 @@ mod tests {
         let conn = open_and_migrate(&db_file).unwrap();
         let v1 = migrate(&conn).unwrap();
         let v2 = migrate(&conn).unwrap();
-        assert_eq!(v1, 1);
-        assert_eq!(v2, 1);
+        assert_eq!(v1, 2);
+        assert_eq!(v2, 2);
 
         let status = db_status(&conn, &db_file).unwrap();
         assert_eq!(status.journal_mode.to_lowercase(), "wal");
-        assert_eq!(status.schema_version, 1);
+        assert_eq!(status.schema_version, 2);
         assert!(status.exists);
     }
 }

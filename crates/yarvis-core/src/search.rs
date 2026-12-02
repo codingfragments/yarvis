@@ -188,6 +188,24 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
         [],
     )?;
 
+    // Tracked topics (including latest headlines & delta notes)
+    conn.execute(
+        "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+         SELECT
+            'tracked_topic',
+            tt.id,
+            COALESCE((SELECT MAX(tu.date) FROM topic_updates tu WHERE tu.topic_id = tt.id), ''),
+            tt.title,
+            TRIM(
+                tt.description || ' ' ||
+                COALESCE((SELECT GROUP_CONCAT(tu.headline || ' ' || tu.delta_note || ' ' || tu.bullets_json, ' ')
+                          FROM topic_updates tu WHERE tu.topic_id = tt.id), '')
+            ),
+            'topic:' || tt.slug || ' ' || tt.cadence
+         FROM tracked_topics tt",
+        [],
+    )?;
+
     Ok(())
 }
 
@@ -224,7 +242,7 @@ pub fn search_fts(
                 snippet(search_fts, 4, '', '', '…', 18) AS snip
          FROM search_fts
          WHERE search_fts MATCH ?1
-           AND (date = ?2 OR date = '' OR entity_type IN ('action_item', 'question', 'deep_brief', 'document'))
+           AND (date = ?2 OR date = '' OR entity_type IN ('action_item', 'question', 'deep_brief', 'document', 'tracked_topic'))
          ORDER BY bm25(search_fts) ASC
          LIMIT ?3"
     } else {
@@ -415,6 +433,20 @@ fn resolve_hit_metadata(
                 None => ("Research".into(), None),
             };
             Ok(("research".into(), sub, url, None))
+        }
+        "tracked_topic" => {
+            let row: Option<(String, Option<i64>)> = conn
+                .query_row(
+                    "SELECT cadence, doc_id FROM tracked_topics WHERE id = ?1",
+                    params![entity_id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (sub, doc) = match row {
+                Some((cad, d)) => (format!("Tracked Topic · {cad}"), d),
+                None => ("Tracked Topic".into(), None),
+            };
+            Ok(("research".into(), sub, None, doc))
         }
         _ => Ok(("summary".into(), entity_type.to_string(), None, None)),
     }
