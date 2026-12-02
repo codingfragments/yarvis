@@ -4,10 +4,12 @@
 	import type { RightRailMode } from '$lib/stores/dashboardV2.svelte';
 	import type {
 		ActionItemPreviewV2,
-		CalendarEventDetailV2
+		CalendarEventDetailV2,
+		TrackedTopicDetailV2
 	} from '$lib/types/dashboardV2';
 	import V2ActionsRail from './V2ActionsRail.svelte';
 	import V2EventInspector from './V2EventInspector.svelte';
+	import V2TopicInspector from './V2TopicInspector.svelte';
 
 	const STORAGE_KEY = 'yarvis.dashboardV2.rightRailWidth';
 	const DEFAULT_WIDTH = 380;
@@ -22,6 +24,9 @@
 		eventDetail: CalendarEventDetailV2 | null;
 		detailLoading: boolean;
 		detailError: string | null;
+		topicDetail: TrackedTopicDetailV2 | null;
+		topicDetailLoading: boolean;
+		topicDetailError: string | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
@@ -47,6 +52,9 @@
 		eventDetail,
 		detailLoading,
 		detailError,
+		topicDetail,
+		topicDetailLoading,
+		topicDetailError,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
@@ -203,6 +211,33 @@
 			{onToggleTag}
 			{onToggleConflictResolved}
 			{onToggleActionDone}
+			{onOpenDocument}
+			{onOpenDocumentExternal}
+		/>
+	{:else if mode === 'topic'}
+		<div
+			class="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-base-content/10 shrink-0"
+		>
+			<button
+				type="button"
+				class="btn btn-ghost btn-xs gap-1 text-base-content/70"
+				onclick={onShowActions}
+			>
+				<ArrowLeft class="w-3.5 h-3.5" />
+				<span>Actions ({openActions.length})</span>
+			</button>
+			<span class="text-xs font-mono uppercase tracking-wider text-base-content/45">
+				Topic Brief
+			</span>
+		</div>
+
+		<V2TopicInspector
+			detail={topicDetail}
+			loading={topicDetailLoading}
+			error={topicDetailError}
+			{selectedTagIds}
+			{displayZone}
+			{onToggleTag}
 			{onOpenDocument}
 			{onOpenDocumentExternal}
 		/>

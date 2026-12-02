@@ -96,6 +96,19 @@
 			{/if}
 		</div>
 	</div>
+
+	<div class="pt-2 border-t border-base-content/10 flex items-center justify-between gap-3">
+		<div>
+			<div class="text-xs font-medium text-base-content/90">Tracked Topics Watchlist</div>
+			<div class="text-xs text-base-content/50">
+				Configure topics, LLM tracking prompts, update cadences, and managed vs external Markdown
+				brief paths.
+			</div>
+		</div>
+		<a href="/dashboard/topics" class="btn btn-xs btn-primary btn-outline shrink-0">
+			Manage Topics →
+		</a>
+	</div>
 </SettingsSection>
 
 <SettingsSection title="Dashboard (Legacy Home Widgets)">
