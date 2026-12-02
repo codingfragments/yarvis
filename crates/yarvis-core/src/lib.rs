@@ -2,6 +2,7 @@ pub mod actions;
 pub mod calendar;
 pub mod db;
 pub mod docs;
+pub mod maintenance;
 pub mod models;
 pub mod queries;
 pub mod search;

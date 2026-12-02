@@ -11,6 +11,7 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
+use yarvis_core::maintenance::{prune_broken_docs, purge_old_data, vacuum_db, PurgeOptions};
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
 use yarvis_core::tags::{
@@ -137,6 +138,30 @@ enum DbAction {
         #[arg(long)]
         json: bool,
     },
+    /// Purge briefing history older than Nd (e.g. 30d) or YYYY-MM-DD
+    Purge {
+        /// Retention cutoff: relative duration (e.g. 30d, 14d) or YYYY-MM-DD
+        #[arg(long)]
+        older_than: String,
+        /// Keep still-open durable action items even if older than cutoff
+        #[arg(long, default_value_t = true)]
+        keep_open_actions: bool,
+        /// Keep pending/unprocessed questions even if older than cutoff
+        #[arg(long, default_value_t = true)]
+        keep_unprocessed_questions: bool,
+        /// Preview what would be deleted without modifying the DB
+        #[arg(long)]
+        dry_run: bool,
+        /// Output JSON report
+        #[arg(long)]
+        json: bool,
+    },
+    /// Checkpoint WAL and vacuum SQLite to reclaim disk space
+    Vacuum {
+        /// Output JSON report
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -244,6 +269,15 @@ enum DocsAction {
         #[arg(long)]
         summary: Option<String>,
         /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Detect (and optionally remove) registered documents whose file is missing on disk
+    PruneBroken {
+        /// Preview missing documents without deleting rows
+        #[arg(long)]
+        dry_run: bool,
+        /// Output JSON report
         #[arg(long)]
         json: bool,
     },
@@ -642,6 +676,29 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         );
                     }
                 }
+                DocsAction::PruneBroken { dry_run, json } => {
+                    let rep = prune_broken_docs(&conn, dry_run)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else if rep.broken_found == 0 {
+                        println!("All registered documents exist on disk.");
+                    } else {
+                        for b in &rep.broken {
+                            println!(
+                                "  MISSING #{:<3} [{} / {}] {} -> {}",
+                                b.id, b.kind, b.ownership, b.title, b.path
+                            );
+                        }
+                        if dry_run {
+                            println!(
+                                "Dry run: {} broken document(s) found (re-run without --dry-run to prune).",
+                                rep.broken_found
+                            );
+                        } else {
+                            println!("Pruned {} broken document row(s).", rep.pruned_count);
+                        }
+                    }
+                }
             }
         }
         Commands::Tags { action } => {
@@ -837,6 +894,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         report.events_inserted,
                         report.updates_inserted,
                         report.docs_written,
+                    );
+                }
+            }
+            DbAction::Purge {
+                older_than,
+                keep_open_actions,
+                keep_unprocessed_questions,
+                dry_run,
+                json,
+            } => {
+                let conn = open_and_migrate(&db_path)?;
+                let rep = purge_old_data(
+                    &conn,
+                    &PurgeOptions {
+                        older_than,
+                        keep_open_actions,
+                        keep_unprocessed_questions,
+                        dry_run,
+                    },
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    let prefix = if rep.dry_run { "Dry run — would purge" } else { "Purged" };
+                    println!(
+                        "{prefix} data older than {}: days={}, topic_updates={}, actions={}, questions={}",
+                        rep.cutoff_date,
+                        rep.days_deleted,
+                        rep.topic_updates_deleted,
+                        rep.actions_deleted,
+                        rep.questions_deleted,
+                    );
+                }
+            }
+            DbAction::Vacuum { json } => {
+                let conn = open_and_migrate(&db_path)?;
+                let rep = vacuum_db(&conn, &db_path)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "Vacuumed {}: {} -> {} bytes (reclaimed {} bytes)",
+                        rep.db_path, rep.size_before_bytes, rep.size_after_bytes, rep.bytes_reclaimed
                     );
                 }
             }
