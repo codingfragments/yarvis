@@ -1,11 +1,12 @@
 use crate::calendar::list_conflicts_for_date;
-use crate::db::db_status;
+use crate::db::{db_status, default_managed_docs_dir};
 use crate::models::{
     ActionItemPreview, BriefingDay, BriefingRun, CalendarEventPreview, DayCounts, DayOverview,
     DayOverviewResponse, EmailPreview, IntelPreview, QuestionPreview, SlackChannelPreview,
     SlackDmPreview, SlackMessagePreview, TagSummary,
 };
 use crate::tags::{fetch_tags_for_entities, group_tag_ids_by_namespace, list_tags};
+use crate::topics::list_tracked_topics;
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use std::collections::HashSet;
@@ -118,6 +119,15 @@ fn build_slack_channel_tag_filter_sql(
 /// Filter semantics: OR within a tag namespace, AND across distinct tag namespaces.
 pub fn get_day_overview(
     conn: &Connection,
+    date: Option<&str>,
+    tag_ids: &[i64],
+) -> Result<Option<DayOverview>> {
+    get_day_overview_with_docs_dir(conn, &default_managed_docs_dir(), date, tag_ids)
+}
+
+pub fn get_day_overview_with_docs_dir(
+    conn: &Connection,
+    managed_docs_dir: &Path,
     date: Option<&str>,
     tag_ids: &[i64],
 ) -> Result<Option<DayOverview>> {
@@ -612,6 +622,9 @@ pub fn get_day_overview(
         })
         .collect();
 
+    let tracked_topics =
+        list_tracked_topics(conn, managed_docs_dir, true, None, &active_tag_ids)?;
+
     let email_act_today = emails.iter().filter(|e| e.bucket == "act_today").count() as i64;
     let pending_questions = questions.iter().filter(|q| q.status == "pending").count() as i64;
 
@@ -622,7 +635,7 @@ pub fn get_day_overview(
         email_act_today,
         slack_channels: slack_channels.len() as i64,
         slack_dms,
-        research: intel_items.len() as i64,
+        research: (intel_items.len() + tracked_topics.len()) as i64,
         open_actions: open_actions.len() as i64,
         pending_questions,
         total_tags,
@@ -645,18 +658,20 @@ pub fn get_day_overview(
         slack_channels,
         slack_dms: slack_dms_list,
         intel_items,
+        tracked_topics,
     }))
 }
 
 pub fn get_day_overview_response<P: AsRef<Path>>(
     conn: &Connection,
     db_path: P,
+    managed_docs_dir: &Path,
     date: Option<&str>,
     tag_ids: &[i64],
 ) -> Result<DayOverviewResponse> {
     let status = db_status(conn, db_path)?;
     let available_dates = list_dates(conn)?;
-    let overview = get_day_overview(conn, date, tag_ids)?;
+    let overview = get_day_overview_with_docs_dir(conn, managed_docs_dir, date, tag_ids)?;
     let selected_date = overview.as_ref().map(|o| o.day.date.clone());
     Ok(DayOverviewResponse {
         status,

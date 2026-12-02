@@ -9,7 +9,7 @@ use yarvis_core::calendar::{
     add_event_update, upsert_calendar_event, upsert_conflict, upsert_deep_brief,
     AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput, UpsertDeepBriefInput,
 };
-use yarvis_core::db::{db_status, open_and_migrate};
+use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
 use yarvis_core::docs::{register_document, RegisterDocumentInput};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::streams::{
@@ -18,6 +18,7 @@ use yarvis_core::streams::{
     UpsertEmailItemInput, UpsertIntelItemInput, UpsertSlackChannelInput, UpsertSlackDmInput,
 };
 use yarvis_core::tags::{list_tags, upsert_tag, UpsertTagInput};
+use yarvis_core::topics::{list_tracked_topics, upsert_topic_update, UpsertTopicUpdateInput};
 
 const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
 
@@ -30,6 +31,7 @@ const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
   - `yarvis://docs/data-model` — Complete schema contract across all 5 tabs, actions, questions & documents
   - `yarvis://docs/workflows/morning-run` — Canonical step-by-step sequence for a full morning briefing
   - `yarvis://docs/workflows/update-run` — How midday update runs attach live Slack summaries and deep briefs
+  - `yarvis://docs/workflows/topic-updates` — How scheduled runs update Tracked Topics (short Executive Delta + living `.md` brief)
 "#;
 
 const TAGGING_CONVENTIONS_DOC: &str = r#"# Yarvis Dashboard v2 — Tagging Conventions
@@ -127,8 +129,26 @@ Use this contract for midday / pre-meeting update runs so live context lands dir
    - Call `upsert_conflict` if a new overlap appeared — already-resolved conflicts stay resolved.
 "#;
 
+const TOPIC_UPDATES_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Tracked Topics Update Workflow
+
+Tracked Topics are configured by the user in Yarvis (`/dashboard/topics`) and stored in SQLite (`tracked_topics`). Each topic has a `tracking_prompt`, watched source hints, a `cadence`, and **1 canonical living Markdown brief**.
+
+## Step-by-Step Contract
+1. **Read the active watchlist first:**
+   - Call `list_tracked_topics(active_only: true)` (optionally filtered by `cadence`: `every_run | daily | weekly | on_demand`).
+   - Inspect each topic's `tracking_prompt`, `sources_json`, `doc_ownership`, `resolved_doc_path`, and **`latest_update`** (`headline`, `delta_note`, `created_at` UTC).
+2. **Check cadence & synthesize what changed:**
+   - Skip topics whose `cadence` is not due yet (e.g. a `weekly` topic updated 2 days ago) unless an urgent signal occurred.
+   - Write a **delta-focused** short summary: what actually changed since `latest_update.created_at` (`delta_note`), a crisp `headline`, 2–5 `bullets`, `signal_level` (`quiet | notable | action_needed`), and `sources[]` (`{label, url}`).
+3. **Publish via `upsert_topic_update`:**
+   - **Managed topics (`doc_ownership == "managed"`):** Pass the updated full living brief in `long_markdown`. `yarvis mcp` atomically writes `~/.yarvis/docs/topics/<slug>.md`, updates `documents`, and refreshes FTS5 — no filesystem path juggling required.
+   - **External topics (`doc_ownership == "external"`):** `yarvis mcp` links and indexes the configured external path (`resolved_doc_path`) and **will not overwrite** external vault files.
+"#;
+
 /// Run a line-delimited JSON-RPC 2.0 MCP server over stdin/stdout.
-pub fn run_stdio_server(db_path: &Path) -> io::Result<()> {
+pub fn run_stdio_server(db_path: &Path, managed_docs_dir: Option<&Path>) -> io::Result<()> {
+    let default_docs = default_managed_docs_dir();
+    let docs_dir = managed_docs_dir.unwrap_or(&default_docs);
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -153,7 +173,7 @@ pub fn run_stdio_server(db_path: &Path) -> io::Result<()> {
             }
         };
 
-        if let Some(resp) = handle_request(&req, db_path) {
+        if let Some(resp) = handle_request_with_docs(&req, db_path, docs_dir) {
             writeln!(out, "{resp}")?;
             out.flush()?;
         }
@@ -555,11 +575,63 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "list_tracked_topics",
+            "description": "List user-configured Tracked Topics with tracking_prompt, watched sources, cadence, doc_ownership, resolved_doc_path, and latest_update.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "active_only": { "type": "boolean", "default": true },
+                    "cadence": { "type": "string", "enum": ["every_run", "daily", "weekly", "on_demand"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_topic_update",
+            "description": "Publish a short-structured Executive Delta update for a tracked topic. For managed topics, optional long_markdown is written atomically to ~/.yarvis/docs/topics/<slug>.md and indexed in FTS5.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["topic_slug", "headline"],
+                "properties": {
+                    "topic_slug": { "type": "string" },
+                    "date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today UTC)" },
+                    "headline": { "type": "string" },
+                    "delta_note": { "type": "string", "description": "Concise 1-line summary of what changed since the last update." },
+                    "bullets": { "type": "array", "items": { "type": "string" } },
+                    "signal_level": { "type": "string", "enum": ["quiet", "notable", "action_needed"], "default": "notable" },
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["label", "url"],
+                            "properties": {
+                                "label": { "type": "string" },
+                                "url": { "type": "string" }
+                            }
+                        }
+                    },
+                    "long_markdown": { "type": "string", "description": "Updated living Markdown brief (written atomically for managed topics; ignored for external topics)." },
+                    "run_id": { "type": "integer" },
+                    "created_at": { "type": "string", "description": "Optional RFC 3339 timestamp; defaults to now UTC." }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
 
 pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
+    let default_docs = default_managed_docs_dir();
+    handle_request_with_docs(req, db_path, &default_docs)
+}
+
+pub fn handle_request_with_docs(
+    req: &Value,
+    db_path: &Path,
+    managed_docs_dir: &Path,
+) -> Option<Value> {
     let id = req.get("id").cloned()?;
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
 
@@ -779,6 +851,27 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                             .and_then(|it| text_result(&it))
                     })
                 }
+                "list_tracked_topics" => {
+                    let active_only = args
+                        .get("active_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let cadence = args.get("cadence").and_then(Value::as_str);
+                    open_and_migrate(db_path)
+                        .and_then(|c| {
+                            list_tracked_topics(&c, managed_docs_dir, active_only, cadence, &[])
+                        })
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|items| text_result(&items))
+                }
+                "upsert_topic_update" => {
+                    parse_args::<UpsertTopicUpdateInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| upsert_topic_update(&c, managed_docs_dir, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rec| text_result(&rec))
+                    })
+                }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
         }
@@ -813,6 +906,12 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                     "name": "Incremental Update Run Workflow",
                     "mimeType": "text/markdown",
                     "description": "How midday runs attach Slack summaries and deep briefs live without clobbering user state."
+                },
+                {
+                    "uri": "yarvis://docs/workflows/topic-updates",
+                    "name": "Tracked Topics Update Workflow",
+                    "mimeType": "text/markdown",
+                    "description": "How scheduled runs read active tracked_topics and publish Executive Delta updates + living Markdown briefs."
                 }
             ]
         })),
@@ -836,6 +935,9 @@ pub fn handle_request(req: &Value, db_path: &Path) -> Option<Value> {
                 })),
                 "yarvis://docs/workflows/update-run" => Ok(json!({
                     "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": UPDATE_RUN_WORKFLOW_DOC }]
+                })),
+                "yarvis://docs/workflows/topic-updates" => Ok(json!({
+                    "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": TOPIC_UPDATES_WORKFLOW_DOC }]
                 })),
                 other => Err((-32602, format!("Unknown resource URI: {other}"))),
             }
@@ -873,6 +975,7 @@ mod tests {
             "yarvis://docs/data-model",
             "yarvis://docs/workflows/morning-run",
             "yarvis://docs/workflows/update-run",
+            "yarvis://docs/workflows/topic-updates",
         ] {
             let doc = handle_request(
                 &json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri": uri}}),
@@ -1139,5 +1242,86 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
         let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+    }
+
+    #[test]
+    fn mcp_tracked_topics_list_and_update_writes_managed_md() {
+        let tmp = std::env::temp_dir().join(format!(
+            "yarvis-mcp-topics-test-{}.db",
+            std::process::id()
+        ));
+        let docs_dir = std::env::temp_dir().join(format!(
+            "yarvis-mcp-topics-docs-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&docs_dir);
+
+        let conn = open_and_migrate(&tmp).unwrap();
+        yarvis_core::topics::upsert_tracked_topic(
+            &conn,
+            &docs_dir,
+            &yarvis_core::topics::UpsertTrackedTopicInput {
+                id: None,
+                slug: Some("ai-policy".into()),
+                title: "AI Policy".into(),
+                description: Some("Watch regulatory updates".into()),
+                tag_id: None,
+                tracking_prompt: Some("Track AI policy shifts".into()),
+                sources_json: None,
+                cadence: Some("daily".into()),
+                active: Some(true),
+                sort_order: None,
+                doc_ownership: Some("managed".into()),
+                doc_path_override: None,
+            },
+        )
+        .unwrap();
+        drop(conn);
+
+        let listed = handle_request_with_docs(
+            &json!({"jsonrpc":"2.0","id":50,"method":"tools/call","params":{"name":"list_tracked_topics","arguments":{"active_only":true}}}),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(listed["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("ai-policy"));
+
+        let updated = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 51,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_topic_update",
+                    "arguments": {
+                        "topic_slug": "ai-policy",
+                        "date": "2026-12-01",
+                        "headline": "New guidance published",
+                        "delta_note": "Clearer compliance checklist released",
+                        "bullets": ["Checklist live", "Applies Q2"],
+                        "signal_level": "notable",
+                        "long_markdown": "# AI Policy Brief\n\nUpdated via MCP."
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let body = updated["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(body.contains("\"doc_exists\": true"));
+        let md_path = docs_dir.join("topics/ai-policy.md");
+        assert!(std::fs::read_to_string(&md_path)
+            .unwrap()
+            .contains("Updated via MCP."));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+        let _ = std::fs::remove_dir_all(&docs_dir);
     }
 }

@@ -14,6 +14,7 @@ pub struct TableCounts {
     pub email_items: i64,
     pub slack_channels: i64,
     pub intel_items: i64,
+    pub tracked_topics: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -306,6 +307,56 @@ pub struct IntelPreview {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicSourceLink {
+    pub label: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TopicUpdateRecord {
+    pub id: i64,
+    pub topic_id: i64,
+    pub run_id: Option<i64>,
+    pub date: String,
+    pub headline: String,
+    pub delta_note: String,
+    pub bullets: Vec<String>,
+    pub signal_level: String,
+    pub sources: Vec<TopicSourceLink>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedTopicRecord {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    pub description: String,
+    pub tag_id: Option<i64>,
+    pub tag: Option<TagBadge>,
+    pub tracking_prompt: String,
+    pub sources_json: String,
+    pub cadence: String,
+    pub active: bool,
+    pub sort_order: i64,
+    pub doc_ownership: String,
+    pub doc_path_override: Option<String>,
+    pub doc_id: Option<i64>,
+    pub resolved_doc_path: String,
+    pub doc_exists: bool,
+    pub update_count: i64,
+    pub latest_update: Option<TopicUpdateRecord>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrackedTopicDetail {
+    pub topic: TrackedTopicRecord,
+    pub updates: Vec<TopicUpdateRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     pub entity_type: String,
     pub entity_id: i64,
@@ -350,6 +401,7 @@ pub struct DayOverview {
     pub slack_channels: Vec<SlackChannelPreview>,
     pub slack_dms: Vec<SlackDmPreview>,
     pub intel_items: Vec<IntelPreview>,
+    pub tracked_topics: Vec<TrackedTopicRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

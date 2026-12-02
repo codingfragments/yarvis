@@ -12,6 +12,7 @@
 		History,
 		Mail,
 		MessageSquare,
+		Radar,
 		Search,
 		X
 	} from 'lucide-svelte';
@@ -166,6 +167,8 @@
 				return 'Slack';
 			case 'intel_item':
 				return 'Research';
+			case 'tracked_topic':
+				return 'Topic';
 			default:
 				return t;
 		}
@@ -269,6 +272,8 @@
 									<Mail class="w-4 h-4 text-warning" />
 								{:else if hit.entity_type.startsWith('slack_')}
 									<MessageSquare class="w-4 h-4 text-info" />
+								{:else if hit.entity_type === 'tracked_topic'}
+									<Radar class="w-4 h-4 text-primary" />
 								{:else}
 									<Compass class="w-4 h-4 text-secondary" />
 								{/if}

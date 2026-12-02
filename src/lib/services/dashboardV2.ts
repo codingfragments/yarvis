@@ -11,7 +11,10 @@ import type {
 	QuestionPreviewV2,
 	SearchHitV2,
 	SeedReportV2,
-	TagRecordV2
+	TagRecordV2,
+	TrackedTopicDetailV2,
+	TrackedTopicRecordV2,
+	UpsertTrackedTopicInputV2
 } from '$lib/types/dashboardV2';
 
 export async function getDbStatus(dbPath: string): Promise<DbStatus> {
@@ -21,13 +24,73 @@ export async function getDbStatus(dbPath: string): Promise<DbStatus> {
 export async function getDayOverview(
 	dbPath: string,
 	date?: string | null,
-	tagIds?: number[]
+	tagIds?: number[],
+	managedDocsDir?: string | null
 ): Promise<DayOverviewResponseV2> {
 	return invoke<DayOverviewResponseV2>('dashboard_v2_overview', {
 		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
 		date: date ?? null,
 		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
 	});
+}
+
+export async function listTopics(
+	dbPath: string,
+	managedDocsDir?: string | null,
+	activeOnly = false
+): Promise<TrackedTopicRecordV2[]> {
+	return invoke<TrackedTopicRecordV2[]>('dashboard_v2_list_topics', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		activeOnly
+	});
+}
+
+export async function getTopicDetail(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	topicId: number
+): Promise<TrackedTopicDetailV2 | null> {
+	return invoke<TrackedTopicDetailV2 | null>('dashboard_v2_topic_detail', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		topicId
+	});
+}
+
+export async function upsertTopic(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	input: UpsertTrackedTopicInputV2
+): Promise<TrackedTopicRecordV2> {
+	return invoke<TrackedTopicRecordV2>('dashboard_v2_upsert_topic', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		input
+	});
+}
+
+export async function setTopicActive(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	topicId: number,
+	active: boolean
+): Promise<TrackedTopicRecordV2> {
+	return invoke<TrackedTopicRecordV2>('dashboard_v2_set_topic_active', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		topicId,
+		active
+	});
+}
+
+export async function reorderTopics(dbPath: string, orderedIds: number[]): Promise<void> {
+	return invoke<void>('dashboard_v2_reorder_topics', { dbPath, orderedIds });
+}
+
+export async function deleteTopic(dbPath: string, topicId: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_topic', { dbPath, topicId });
 }
 
 export async function getEventDetail(

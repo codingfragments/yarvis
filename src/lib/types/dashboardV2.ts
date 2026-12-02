@@ -14,6 +14,7 @@ export interface TableCounts {
 	email_items: number;
 	slack_channels: number;
 	intel_items: number;
+	tracked_topics: number;
 }
 
 export interface DbStatus {
@@ -284,6 +285,67 @@ export interface IntelPreviewV2 {
 	tags: TagBadgeV2[];
 }
 
+export interface TopicSourceLinkV2 {
+	label: string;
+	url: string;
+}
+
+export interface TopicUpdateRecordV2 {
+	id: number;
+	topic_id: number;
+	run_id: number | null;
+	date: string;
+	headline: string;
+	delta_note: string;
+	bullets: string[];
+	signal_level: 'quiet' | 'notable' | 'action_needed' | string;
+	sources: TopicSourceLinkV2[];
+	created_at: string;
+}
+
+export interface TrackedTopicRecordV2 {
+	id: number;
+	slug: string;
+	title: string;
+	description: string;
+	tag_id: number | null;
+	tag: TagBadgeV2 | null;
+	tracking_prompt: string;
+	sources_json: string;
+	cadence: 'every_run' | 'daily' | 'weekly' | 'on_demand' | string;
+	active: boolean;
+	sort_order: number;
+	doc_ownership: 'managed' | 'external' | string;
+	doc_path_override: string | null;
+	doc_id: number | null;
+	resolved_doc_path: string;
+	doc_exists: boolean;
+	update_count: number;
+	latest_update: TopicUpdateRecordV2 | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface TrackedTopicDetailV2 {
+	topic: TrackedTopicRecordV2;
+	updates: TopicUpdateRecordV2[];
+}
+
+export interface UpsertTrackedTopicInputV2 {
+	id?: number | null;
+	slug?: string | null;
+	title: string;
+	description?: string | null;
+	tag_id?: number | null;
+	tracking_prompt?: string | null;
+	sources_json?: string | null;
+	cadence?: string | null;
+	active?: boolean | null;
+	sort_order?: number | null;
+	doc_ownership?: string | null;
+	doc_path_override?: string | null;
+}
+
 export interface SearchHitV2 {
 	entity_type: string;
 	entity_id: number;
@@ -326,6 +388,7 @@ export interface DayOverviewV2 {
 	slack_channels: SlackChannelPreviewV2[];
 	slack_dms: SlackDmPreviewV2[];
 	intel_items: IntelPreviewV2[];
+	tracked_topics: TrackedTopicRecordV2[];
 }
 
 export interface DayOverviewResponseV2 {

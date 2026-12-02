@@ -59,10 +59,11 @@
 	$effect(() => {
 		if (!settings.loaded || !inTauri) return;
 		const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
+		const docsDir = settings.current.managed_docs_dir || '~/.yarvis/docs';
 		if (dbPath === watchedPath) return;
 		watchedPath = dbPath;
 
-		void store.load(dbPath);
+		void store.load(dbPath, null, docsDir);
 		stopWatch?.();
 		void store.startWatching(dbPath).then((unsub) => {
 			stopWatch = unsub;
@@ -77,7 +78,8 @@
 
 	async function handleRefresh() {
 		const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
-		await store.load(dbPath, store.selectedDate);
+		const docsDir = settings.current.managed_docs_dir || '~/.yarvis/docs';
+		await store.load(dbPath, store.selectedDate, docsDir);
 	}
 
 	async function handleSeedDemo() {
@@ -113,6 +115,13 @@
 		if (hit.entity_type === 'calendar_event') {
 			store.activeTab = 'calendar';
 			await store.inspectEvent(hit.entity_id);
+			await store.highlightItem(hit.entity_type, hit.entity_id);
+			return;
+		}
+
+		if (hit.entity_type === 'tracked_topic') {
+			store.activeTab = 'research';
+			await store.inspectTopic(hit.entity_id);
 			await store.highlightItem(hit.entity_type, hit.entity_id);
 			return;
 		}
@@ -289,18 +298,23 @@
 					/>
 				{:else if store.activeTab === 'research'}
 					<V2ResearchTab
+						topics={ov.tracked_topics}
 						items={ov.intel_items}
+						selectedTopicId={store.selectedTopicId}
+						topicInspectorOpen={store.rightRailOpen && store.rightRailMode === 'topic'}
 						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
+						onInspectTopic={(id) => void store.inspectTopic(id)}
+						onOpenDocument={(docId, title) => void store.openDocument(docId, title)}
 						onToggleTag={(id) => void store.toggleTag(id)}
 						onClearTags={() => void store.clearTags()}
 					/>
 				{/if}
 			</main>
 
-			<!-- Resizable Collapsible Right Rail (Actions <-> Event Inspector) -->
+			<!-- Resizable Collapsible Right Rail (Actions <-> Event Inspector <-> Topic Inspector) -->
 			{#if store.rightRailOpen}
 				<V2RightRail
 					mode={store.rightRailMode}
@@ -310,6 +324,9 @@
 					eventDetail={store.eventDetail}
 					detailLoading={store.detailLoading}
 					detailError={store.detailError}
+					topicDetail={store.topicDetail}
+					topicDetailLoading={store.topicDetailLoading}
+					topicDetailError={store.topicDetailError}
 					selectedTagIds={store.selectedTagIds}
 					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}

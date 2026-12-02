@@ -8,11 +8,12 @@ import type {
 	DbStatus,
 	DbUpdatedPayload,
 	QuestionPreviewV2,
-	SearchHitV2
+	SearchHitV2,
+	TrackedTopicDetailV2
 } from '$lib/types/dashboardV2';
 
 export type V2TabKey = 'summary' | 'calendar' | 'email' | 'slack' | 'research';
-export type RightRailMode = 'actions' | 'inspector';
+export type RightRailMode = 'actions' | 'inspector' | 'topic';
 
 export const V2_TAB_KEYS: readonly V2TabKey[] = [
 	'summary',
@@ -59,6 +60,11 @@ let eventDetail = $state<CalendarEventDetailV2 | null>(null);
 let detailLoading = $state(false);
 let detailError = $state<string | null>(null);
 
+let selectedTopicId = $state<number | null>(null);
+let topicDetail = $state<TrackedTopicDetailV2 | null>(null);
+let topicDetailLoading = $state(false);
+let topicDetailError = $state<string | null>(null);
+
 let docViewer = $state<DocViewerState>({
 	open: false,
 	docId: null,
@@ -80,6 +86,7 @@ let highlightedItem = $state<{ entityType: string; entityId: number } | null>(nu
 let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
 let activeDbPath = '';
+let activeDocsDir = '';
 
 const selectedDateIndex = $derived(
 	selectedDate ? availableDates.indexOf(selectedDate) : -1
@@ -116,6 +123,27 @@ async function fetchEventDetail(eventId: number, silent = false) {
 		}
 	} finally {
 		if (!silent) detailLoading = false;
+	}
+}
+
+async function fetchTopicDetail(topicId: number, silent = false) {
+	if (!activeDbPath || !isTauri()) return;
+	if (!silent) {
+		topicDetailLoading = true;
+		topicDetailError = null;
+	}
+	try {
+		const detail = await v2Service.getTopicDetail(activeDbPath, activeDocsDir || null, topicId);
+		if (selectedTopicId === topicId) {
+			topicDetail = detail;
+			topicDetailError = null;
+		}
+	} catch (e) {
+		if (selectedTopicId === topicId) {
+			topicDetailError = String(e);
+		}
+	} finally {
+		if (!silent) topicDetailLoading = false;
 	}
 }
 
@@ -184,6 +212,18 @@ export function getDashboardV2Store() {
 		get detailError() {
 			return detailError;
 		},
+		get selectedTopicId() {
+			return selectedTopicId;
+		},
+		get topicDetail() {
+			return topicDetail;
+		},
+		get topicDetailLoading() {
+			return topicDetailLoading;
+		},
+		get topicDetailError() {
+			return topicDetailError;
+		},
 		get docViewer() {
 			return docViewer;
 		},
@@ -221,6 +261,17 @@ export function getDashboardV2Store() {
 				eventDetail = null;
 			}
 			await fetchEventDetail(eventId, !changed && eventDetail !== null);
+		},
+
+		async inspectTopic(topicId: number) {
+			const changed = selectedTopicId !== topicId;
+			selectedTopicId = topicId;
+			rightRailMode = 'topic';
+			rightRailOpen = true;
+			if (changed) {
+				topicDetail = null;
+			}
+			await fetchTopicDetail(topicId, !changed && topicDetail !== null);
 		},
 
 		async toggleConflictResolved(conflictId: number, currentResolved: boolean) {
@@ -369,8 +420,9 @@ export function getDashboardV2Store() {
 			};
 		},
 
-		async load(dbPath: string, date?: string | null) {
+		async load(dbPath: string, date?: string | null, managedDocsDir?: string | null) {
 			activeDbPath = dbPath;
+			if (managedDocsDir !== undefined) activeDocsDir = managedDocsDir ?? '';
 			if (!isTauri()) {
 				error = null;
 				return;
@@ -381,7 +433,8 @@ export function getDashboardV2Store() {
 				const res = await v2Service.getDayOverview(
 					dbPath,
 					date ?? selectedDate,
-					selectedTagIds
+					selectedTagIds,
+					activeDocsDir || null
 				);
 				status = res.status;
 				availableDates = res.available_dates;
@@ -398,6 +451,9 @@ export function getDashboardV2Store() {
 				} else if (selectedEventId !== null && rightRailMode === 'inspector') {
 					void fetchEventDetail(selectedEventId, true);
 				}
+				if (selectedTopicId !== null && rightRailMode === 'topic') {
+					void fetchTopicDetail(selectedTopicId, true);
+				}
 			} catch (e) {
 				error = String(e);
 			} finally {
@@ -411,7 +467,8 @@ export function getDashboardV2Store() {
 				const res = await v2Service.getDayOverview(
 					activeDbPath,
 					selectedDate,
-					selectedTagIds
+					selectedTagIds,
+					activeDocsDir || null
 				);
 				status = res.status;
 				availableDates = res.available_dates;
@@ -427,6 +484,9 @@ export function getDashboardV2Store() {
 					if (rightRailMode === 'inspector') rightRailMode = 'actions';
 				} else if (selectedEventId !== null && rightRailMode === 'inspector') {
 					await fetchEventDetail(selectedEventId, true);
+				}
+				if (selectedTopicId !== null && rightRailMode === 'topic') {
+					await fetchTopicDetail(selectedTopicId, true);
 				}
 			} catch (e) {
 				error = String(e);
