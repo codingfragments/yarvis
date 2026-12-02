@@ -1,151 +1,185 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
+	import {
+		AlertTriangle,
+		Calendar,
+		Check,
+		CheckSquare,
+		HelpCircle,
+		Radar,
+		RefreshCw,
+		Send,
+		Sparkles,
+		Square,
+		SquareCheck,
+		Target,
+		Zap
+	} from 'lucide-svelte';
 	import AppLauncher from '$lib/components/AppLauncher.svelte';
-	import ActionItem from '$lib/components/dashboard/ActionItem.svelte';
-	import Callout from '$lib/components/dashboard/Callout.svelte';
+	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { getRefreshStore } from '$lib/stores/refresh.svelte';
-	import { readConfig, readDaily, getDailyStatus } from '$lib/services/dashboard';
+	import * as v2Service from '$lib/services/dashboardV2';
 	import { isTauri } from '$lib/services/tauri';
-	import {
-		fmtClock,
-		fmtMinutesAway,
-		liveMinutesAway,
-		priorityRank,
-		staleness
-	} from '$lib/dashboard/format';
-	import { onMount } from 'svelte';
-	import type {
-		ActionItem as ActionItemData,
-		ActiveDealDef,
-		BriefingConfig,
-		DailyBriefing
-	} from '$lib/types';
+	import { fmtMinutesAway, liveMinutesAway, staleness } from '$lib/dashboard/format';
+	import { formatUtcTime, resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import type { ActionItemPreviewV2, DayOverviewV2 } from '$lib/types/dashboardV2';
 
 	const settings = getSettingsStore();
 	const refresh = getRefreshStore();
 
-	let briefing = $state<DailyBriefing | null>(null);
-	let config = $state<BriefingConfig | null>(null);
-	let pendingQuestions = $state(0);
-	let dailyExists = $state(true);
+	let overview = $state<DayOverviewV2 | null>(null);
 	let loaded = $state(false);
 	let loadError = $state<string | null>(null);
 	let now = $state(new Date());
 	let funShowJoke = $state(false);
+	let sendingThingsId = $state<number | null>(null);
 
-	function dealById(id: string | null | undefined): ActiveDealDef | null {
-		if (!id || !config) return null;
-		return config.active_deals.find((d) => d.id === id) ?? null;
-	}
+	// Grace-period buffer so a mistakenly ticked action can be undone before vanishing
+	const recentlyCompleted = new Map<number, ActionItemPreviewV2>();
+	const hideTimers = new Map<number, ReturnType<typeof setTimeout>>();
+	let graceVersion = $state(0);
+
+	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
+	const docsDir = $derived(settings.current.managed_docs_dir || '~/.yarvis/docs');
+	const displayTz = $derived(
+		resolveDisplayTimeZone(settings.current.timezone_mode, settings.current.pinned_timezone)
+	);
 
 	onMount(() => {
 		if (!isTauri()) return;
 		const tick = setInterval(() => (now = new Date()), 30_000);
-		void load();
+		let stopWal: (() => void) | null = null;
+
+		void (async () => {
+			await new Promise<void>((resolve) => {
+				const check = () => (settings.loaded ? resolve() : setTimeout(check, 50));
+				check();
+			});
+			await loadHome();
+			try {
+				await v2Service.startDbWatch(dbPath);
+				stopWal = await v2Service.listenDashboardUpdated(() => {
+					void softRefreshHome();
+				});
+			} catch {
+				// Fallback to periodic refresh if watch fails
+			}
+		})();
+
 		const unregister = refresh.register({
 			id: 'home',
 			softRefresh: softRefreshHome
 		});
+
 		return () => {
 			clearInterval(tick);
+			stopWal?.();
 			unregister();
+			for (const t of hideTimers.values()) clearTimeout(t);
+			hideTimers.clear();
 		};
 	});
 
-	async function load() {
-		await new Promise<void>((resolve) => {
-			const check = () => (settings.loaded ? resolve() : setTimeout(check, 50));
-			check();
-		});
-		const { daily_dir, daily_src_dir, briefings_dir } = settings.current;
+	async function loadHome() {
 		try {
-			const [b, status, c] = await Promise.allSettled([
-				readDaily(daily_dir, briefings_dir),
-				getDailyStatus(daily_dir),
-				readConfig(daily_src_dir)
-			]);
-			if (status.status === 'fulfilled') {
-				pendingQuestions = status.value.pending_questions;
-				dailyExists = status.value.exists;
-			}
-			if (b.status === 'fulfilled') {
-				briefing = b.value;
-			} else if (dailyExists) {
-				// only flag a real error when the file should be there
-				loadError = String(b.reason);
-			}
-			if (c.status === 'fulfilled') config = c.value;
-			loaded = true;
+			const res = await v2Service.getDayOverview(dbPath, null, [], docsDir);
+			overview = res.overview;
+			loadError = null;
 		} catch (e) {
 			loadError = String(e);
+		} finally {
 			loaded = true;
 		}
 	}
 
 	async function softRefreshHome() {
 		if (!isTauri() || !settings.loaded) return;
-		const { daily_dir, daily_src_dir, briefings_dir } = settings.current;
-		const [b, status, c] = await Promise.allSettled([
-			readDaily(daily_dir, briefings_dir),
-			getDailyStatus(daily_dir),
-			readConfig(daily_src_dir)
-		]);
-		if (status.status === 'fulfilled') {
-			pendingQuestions = status.value.pending_questions;
-			dailyExists = status.value.exists;
+		try {
+			const res = await v2Service.getDayOverview(dbPath, null, [], docsDir);
+			overview = res.overview;
+			loadError = null;
+		} catch {
+			// Keep last good state on soft refresh failure
 		}
-		if (b.status === 'fulfilled') {
-			briefing = b.value;
-		}
-		if (c.status === 'fulfilled') config = c.value;
 	}
 
-	// Items the user just ticked done — kept visible for the configured
-	// grace period so a mistaken click can be undone before the row
-	// disappears. Setting the grace to 0 disables the buffer.
-	const pendingHide = new Set<string>();
-	const hideTimers = new Map<string, ReturnType<typeof setTimeout>>();
-	let pendingHideVersion = $state(0);
-
-	function actionKey(a: ActionItemData): string {
-		return a.fingerprint ?? a.id;
-	}
-
-	function onActionToggled(action: ActionItemData, done: boolean) {
-		const key = actionKey(action);
-		const existing = hideTimers.get(key);
-		if (existing !== undefined) {
-			clearTimeout(existing);
-			hideTimers.delete(key);
+	async function toggleAction(action: ActionItemPreviewV2) {
+		const isCurrentlyDone = action.status === 'done' || recentlyCompleted.has(action.id);
+		const nextStatus: 'open' | 'done' = isCurrentlyDone ? 'open' : 'done';
+		const existingTimer = hideTimers.get(action.id);
+		if (existingTimer !== undefined) {
+			clearTimeout(existingTimer);
+			hideTimers.delete(action.id);
 		}
+
 		const graceMs = settings.current.action_done_grace_seconds * 1000;
-		if (done && graceMs > 0) {
-			pendingHide.add(key);
-			pendingHideVersion++;
+		if (nextStatus === 'done' && graceMs > 0) {
+			recentlyCompleted.set(action.id, { ...action, status: 'done' });
+			graceVersion++;
 			hideTimers.set(
-				key,
+				action.id,
 				setTimeout(() => {
-					pendingHide.delete(key);
-					hideTimers.delete(key);
-					pendingHideVersion++;
+					recentlyCompleted.delete(action.id);
+					hideTimers.delete(action.id);
+					graceVersion++;
 				}, graceMs)
 			);
 		} else {
-			pendingHide.delete(key);
-			pendingHideVersion++;
+			recentlyCompleted.delete(action.id);
+			graceVersion++;
+		}
+
+		try {
+			await v2Service.setActionStatus(dbPath, action.id, nextStatus);
+			await softRefreshHome();
+		} catch (e) {
+			loadError = String(e);
 		}
 	}
 
-	const topActions = $derived.by((): ActionItemData[] => {
-		if (!briefing) return [];
-		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
-		pendingHideVersion;
-		return briefing.action_items
-			.filter((a) => !a.done || pendingHide.has(actionKey(a)))
-			.sort((a, c) => priorityRank(a.priority) - priorityRank(c.priority))
-			.slice(0, 3);
+	async function sendToThings(action: ActionItemPreviewV2) {
+		if (sendingThingsId !== null) return;
+		sendingThingsId = action.id;
+		try {
+			await v2Service.sendV2ActionToThings(dbPath, action);
+			await softRefreshHome();
+		} finally {
+			sendingThingsId = null;
+		}
+	}
+
+	const nextMeeting = $derived.by(() => {
+		if (!overview) return null;
+		const nowMs = now.getTime();
+		const upcoming = overview.calendar_events.find((e) => {
+			const endMs = Date.parse(e.end_at);
+			return !Number.isNaN(endMs) && endMs > nowMs;
+		});
+		return upcoming ?? null;
 	});
 
+	const nextMeetingMins = $derived(
+		nextMeeting ? liveMinutesAway(nextMeeting.start_at, now.getTime()) : null
+	);
+
+	const latestRun = $derived(overview?.runs[0] ?? null);
+
+	const topActions = $derived.by((): ActionItemPreviewV2[] => {
+		if (!overview) return [];
+		// eslint-disable-next-line @typescript-eslint/no-unused-expressions
+		graceVersion;
+		const combined: ActionItemPreviewV2[] = [];
+		const seen = new Set<number>();
+		for (const a of overview.open_actions) {
+			combined.push(a);
+			seen.add(a.id);
+		}
+		for (const [id, a] of recentlyCompleted.entries()) {
+			if (!seen.has(id)) combined.push(a);
+		}
+		return combined.slice(0, 4);
+	});
 </script>
 
 <div class="flex flex-col items-center min-h-[calc(100vh-6rem)] gap-6 px-4 py-6">
@@ -164,69 +198,88 @@
 
 	<AppLauncher />
 
-	<!-- Today panel -->
+	<!-- Today panel (SQLite WAL-backed) -->
 	<div class="w-full max-w-3xl flex flex-col gap-3">
-		{#if briefing}
-			{@const b = briefing}
-			{@const stale = staleness(b.meta.generated_at, now.getTime())}
-			{@const nextMins = liveMinutesAway(b.meta.next_meeting?.starts_at, now.getTime())}
+		{#if overview}
+			{@const ov = overview}
+			{@const runTs = latestRun?.completed_at ?? latestRun?.started_at ?? ov.day.updated_at}
+			{@const stale = staleness(runTs, now.getTime())}
 
-			<!-- A. Greeting banner -->
-			{#if b.greeting}
+			<!-- Greeting Banner -->
+			{#if ov.day.greeting}
 				<section
-					class="rounded-2xl bg-gradient-to-br from-primary/10 via-base-200/40 to-secondary/10 border border-base-content/5 px-5 py-4"
+					class="rounded-2xl bg-gradient-to-br from-primary/10 via-base-200/40 to-secondary/10 border border-base-content/10 px-5 py-4"
 				>
-					<h2 class="text-base font-semibold text-base-content leading-snug">{b.greeting.text}</h2>
-					{#if b.greeting.context_note}
-						<p class="text-xs text-base-content/70 mt-1.5 leading-relaxed break-words">
-							💡 {b.greeting.context_note}
-						</p>
-					{/if}
+					<h2 class="text-base font-semibold text-base-content leading-snug">
+						{ov.day.greeting}
+					</h2>
+					<div class="mt-1.5 flex items-center gap-2 text-xs font-mono text-base-content/50">
+						<span>{ov.day.date}</span>
+						<span>· {displayTz.shortName}</span>
+						{#if latestRun}
+							<span>· {latestRun.run_type} run ({stale.label} ago)</span>
+						{/if}
+					</div>
 				</section>
 			{/if}
 
-			<!-- B + E + D strip -->
+			<!-- Next Meeting + Day Pulse + Questions Strip -->
 			<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-				<!-- B. Next meeting -->
+				<!-- Next Meeting -->
 				<a
 					href="/dashboard#calendar"
-					class="rounded-xl bg-base-200/40 border border-base-content/5 p-3 flex flex-col gap-1 hover:bg-base-200/60 transition-colors no-underline"
+					class="rounded-xl bg-base-200/45 border border-base-content/10 p-3 flex flex-col gap-1 hover:bg-base-200/75 transition-colors no-underline"
 				>
-					<div class="text-xs uppercase tracking-wider text-base-content/40 font-semibold">
-						Next meeting
+					<div class="text-xs uppercase tracking-wider text-base-content/45 font-semibold flex items-center gap-1.5">
+						<Calendar class="w-3.5 h-3.5 text-primary" />
+						<span>Next meeting</span>
 					</div>
-					{#if b.meta.next_meeting && nextMins !== null}
-						<div class="text-sm font-medium text-base-content truncate">{b.meta.next_meeting.title}</div>
+					{#if nextMeeting && nextMeetingMins !== null}
+						<div class="text-sm font-medium text-base-content truncate">{nextMeeting.title}</div>
 						<div class="flex items-baseline gap-1.5">
 							<span
 								class="text-base font-mono"
-								class:text-error={nextMins <= 5 && nextMins > 0}
-								class:text-warning={nextMins > 5 && nextMins <= 15}
-								class:text-success={nextMins > 15}
+								class:text-error={nextMeetingMins <= 5 && nextMeetingMins > 0}
+								class:text-warning={nextMeetingMins > 5 && nextMeetingMins <= 15}
+								class:text-success={nextMeetingMins > 15}
 							>
-								{fmtMinutesAway(nextMins)}
+								{fmtMinutesAway(nextMeetingMins)}
 							</span>
-							<span class="text-xs text-base-content/40">
-								· {fmtClock(b.meta.next_meeting.starts_at)}
+							<span class="text-xs font-mono text-base-content/45">
+								· {formatUtcTime(nextMeeting.start_at, displayTz.zone)} {displayTz.shortName}
 							</span>
 						</div>
 					{:else}
-						<p class="text-xs text-base-content/40 italic">No more meetings today.</p>
+						<p class="text-xs text-base-content/45 italic">No more meetings on this day.</p>
 					{/if}
 				</a>
 
-				<!-- E. Day pulse -->
+				<!-- Day Pulse -->
 				<a
 					href="/dashboard"
-					class="rounded-xl bg-base-200/40 border border-base-content/5 p-3 flex flex-col gap-1 hover:bg-base-200/60 transition-colors no-underline"
+					class="rounded-xl bg-base-200/45 border border-base-content/10 p-3 flex flex-col gap-1 hover:bg-base-200/75 transition-colors no-underline"
 				>
-					<div class="text-xs uppercase tracking-wider text-base-content/40 font-semibold">
-						Day pulse
+					<div class="text-xs uppercase tracking-wider text-base-content/45 font-semibold flex items-center gap-1.5">
+						<Zap class="w-3.5 h-3.5 text-warning" />
+						<span>Day pulse</span>
 					</div>
-					<div class="flex items-baseline gap-3 text-sm font-mono mt-0.5">
-						<span title="Events today">📅 {b.calendar?.events.length ?? 0}</span>
-						<span title="Conflicts">⚠ {b.calendar?.conflicts.length ?? 0}</span>
-						<span title="Action items">⚡ {b.action_items.length}</span>
+					<div class="flex items-center gap-3 text-xs font-mono mt-1 text-base-content/85">
+						<span class="inline-flex items-center gap-1" title="Events">
+							<Calendar class="w-3.5 h-3.5 text-primary" />
+							{ov.counts.calendar}
+						</span>
+						<span class="inline-flex items-center gap-1" title="Unresolved conflicts">
+							<AlertTriangle class="w-3.5 h-3.5 {ov.counts.conflicts > 0 ? 'text-warning' : 'text-base-content/35'}" />
+							{ov.counts.conflicts}
+						</span>
+						<span class="inline-flex items-center gap-1" title="Open actions">
+							<CheckSquare class="w-3.5 h-3.5 text-success" />
+							{ov.counts.open_actions}
+						</span>
+						<span class="inline-flex items-center gap-1" title="Tracked topics">
+							<Radar class="w-3.5 h-3.5 text-secondary" />
+							{ov.tracked_topics.length}
+						</span>
 					</div>
 					<div class="text-xs mt-1">
 						<span
@@ -236,42 +289,92 @@
 						>
 							{stale.label} ago
 						</span>
-						<span class="text-base-content/40">· {b.meta.run_type ?? '?'}</span>
+						<span class="text-base-content/45">· {latestRun?.run_type ?? 'sqlite'}</span>
 					</div>
 				</a>
 
-				<!-- D. Pending questions -->
+				<!-- Pending Questions -->
 				<a
 					href="/dashboard#summary"
-					class="rounded-xl bg-base-200/40 border border-base-content/5 p-3 flex flex-col gap-1 hover:bg-base-200/60 transition-colors no-underline"
+					class="rounded-xl bg-base-200/45 border border-base-content/10 p-3 flex flex-col gap-1 hover:bg-base-200/75 transition-colors no-underline"
 				>
-					<div class="text-xs uppercase tracking-wider text-base-content/40 font-semibold">
-						Questions
+					<div class="text-xs uppercase tracking-wider text-base-content/45 font-semibold flex items-center gap-1.5">
+						<HelpCircle class="w-3.5 h-3.5 text-primary" />
+						<span>Questions</span>
 					</div>
-					{#if pendingQuestions > 0}
+					{#if ov.counts.pending_questions > 0}
 						<div class="flex items-baseline gap-1.5">
-							<span class="text-base font-mono text-warning">{pendingQuestions}</span>
-							<span class="text-xs text-base-content/60">open</span>
+							<span class="text-base font-mono text-warning">{ov.counts.pending_questions}</span>
+							<span class="text-xs text-base-content/60">pending</span>
 						</div>
-						<div class="text-xs text-base-content/40">Click to answer →</div>
+						<div class="text-xs text-base-content/45">Click to answer →</div>
 					{:else}
-						<div class="text-sm text-base-content/40 italic">All caught up</div>
+						<div class="text-sm text-base-content/45 italic">All caught up</div>
 					{/if}
 				</a>
 			</div>
 
-			<!-- C. Top actions -->
+			<!-- Top Open Actions -->
 			{#if topActions.length > 0}
-				<section class="rounded-xl bg-base-200/40 border border-base-content/5 p-3">
-					<div class="flex items-center gap-2 mb-2">
-						<span class="text-xs uppercase tracking-wider text-base-content/40 font-semibold">
-							⚡ Top actions
+				<section class="rounded-xl bg-base-200/45 border border-base-content/10 p-3.5 flex flex-col gap-2">
+					<div class="flex items-center justify-between gap-2">
+						<span class="text-xs uppercase tracking-wider text-base-content/50 font-semibold flex items-center gap-1.5">
+							<CheckSquare class="w-3.5 h-3.5 text-primary" />
+							<span>Top open actions</span>
 						</span>
-						<a href="/dashboard" class="text-xs text-primary hover:underline ml-auto">all →</a>
+						<a href="/dashboard" class="text-xs text-primary hover:underline">all ({ov.counts.open_actions}) →</a>
 					</div>
+
 					<ul class="flex flex-col gap-1.5">
-						{#each topActions as a (a.fingerprint ?? a.id)}
-							<ActionItem compact action={a} deal={dealById(a.deal_tag)} onToggle={onActionToggled} />
+						{#each topActions as a (a.id)}
+							{@const isDone = a.status === 'done' || recentlyCompleted.has(a.id)}
+							{@const inThings = Boolean(a.things_dedup_key)}
+							<li
+								class="rounded-lg bg-base-200/60 border border-base-content/10 px-3 py-2 flex items-start justify-between gap-2.5 {isDone
+									? 'opacity-55'
+									: ''}"
+							>
+								<div class="flex items-start gap-2 min-w-0 flex-1">
+									<button
+										type="button"
+										class="mt-0.5 shrink-0 cursor-pointer {isDone
+											? 'text-success'
+											: 'text-base-content/45 hover:text-success'}"
+										onclick={() => void toggleAction(a)}
+										title={isDone ? 'Undo' : 'Mark done'}
+										aria-label={isDone ? 'Undo action' : 'Mark action done'}
+									>
+										{#if isDone}
+											<SquareCheck class="w-4 h-4" />
+										{:else}
+											<Square class="w-4 h-4" />
+										{/if}
+									</button>
+									<div class="min-w-0 flex-1 flex flex-col gap-1">
+										<span class="text-xs font-medium text-base-content/90 leading-snug {isDone ? 'line-through' : ''}">
+											{a.title}
+										</span>
+										<V2TagPills tags={a.tags} selectedTagIds={[]} max={3} />
+									</div>
+								</div>
+
+								<button
+									type="button"
+									class="btn btn-xs h-5 min-h-0 px-1.5 text-[11px] gap-1 shrink-0 {inThings
+										? 'btn-success btn-soft'
+										: 'btn-ghost text-base-content/55 hover:text-primary'}"
+									disabled={sendingThingsId === a.id}
+									onclick={() => void sendToThings(a)}
+									title={inThings ? 'Already in Things' : 'Send to Things'}
+								>
+									{#if inThings}
+										<Check class="w-3 h-3" />
+									{:else}
+										<Send class="w-3 h-3" />
+									{/if}
+									<span>Things</span>
+								</button>
+							</li>
 						{/each}
 					</ul>
 				</section>
@@ -279,42 +382,56 @@
 
 			<!-- Focus + Fun -->
 			<div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-				{#if b.focus_prompt}
-					<Callout tone="primary" icon="🎯" title="Today's focus">
-						<p class="text-xs text-base-content/80 leading-relaxed whitespace-pre-wrap break-words">
-							{b.focus_prompt}
+				{#if ov.day.focus_text}
+					<section class="rounded-xl bg-primary/10 border border-primary/25 px-4 py-3 flex flex-col gap-1.5">
+						<div class="text-xs uppercase tracking-wider font-semibold text-primary flex items-center gap-1.5">
+							<Target class="w-3.5 h-3.5" />
+							<span>Today’s focus</span>
+						</div>
+						<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-wrap break-words">
+							{ov.day.focus_text}
 						</p>
-					</Callout>
+					</section>
 				{/if}
 
-				{#if b.fun && (b.fun.fact || b.fun.joke)}
+				{#if ov.day.fun_fact || ov.day.fun_joke}
 					<button
-						class="rounded-xl bg-gradient-to-br from-secondary/10 via-accent/5 to-primary/10 border border-base-content/5 px-4 py-3 text-left hover:scale-[1.01] transition-transform"
+						type="button"
+						class="rounded-xl bg-gradient-to-br from-secondary/10 via-accent/5 to-primary/10 border border-base-content/10 px-4 py-3 text-left hover:scale-[1.01] transition-transform cursor-pointer flex flex-col gap-1.5"
 						onclick={() => (funShowJoke = !funShowJoke)}
 						title="Click to flip"
 					>
-						<div class="text-xs uppercase tracking-wider text-base-content/50 font-semibold mb-1.5">
-							{funShowJoke ? '😄 Joke' : '✨ Fun fact'}
+						<div class="flex items-center justify-between text-xs uppercase tracking-wider text-base-content/55 font-semibold">
+							<span class="flex items-center gap-1.5">
+								<Sparkles class="w-3.5 h-3.5 text-accent" />
+								<span>{funShowJoke && ov.day.fun_joke ? 'Joke' : 'Fun fact'}</span>
+							</span>
+							{#if ov.day.fun_fact && ov.day.fun_joke}
+								<RefreshCw class="w-3 h-3 opacity-50" />
+							{/if}
 						</div>
 						<p class="text-xs text-base-content/80 leading-relaxed break-words">
-							{funShowJoke ? (b.fun.joke ?? b.fun.fact) : (b.fun.fact ?? b.fun.joke)}
+							{funShowJoke && ov.day.fun_joke
+								? ov.day.fun_joke
+								: (ov.day.fun_fact ?? ov.day.fun_joke)}
 						</p>
 					</button>
 				{/if}
 			</div>
-		{:else if loaded && !dailyExists}
-			<div class="rounded-xl bg-base-200/40 border border-base-content/5 px-4 py-6 text-center">
-				<p class="text-sm text-base-content/60">No briefing yet today.</p>
-				<p class="text-xs text-base-content/40 mt-1">
-					Run the briefing skill in <code class="font-mono">~/claude-chats</code>, then come back.
+		{:else if loaded && !loadError}
+			<div class="rounded-xl bg-base-200/40 border border-base-content/10 px-4 py-6 text-center">
+				<p class="text-sm text-base-content/65">No briefings in SQLite yet.</p>
+				<p class="text-xs text-base-content/45 mt-1">
+					Open <a href="/dashboard" class="text-primary hover:underline">Dashboard</a> or run
+					<code class="font-mono">yarvis db seed --preset demo</code>.
 				</p>
 			</div>
 		{:else if loadError && loaded}
-			<div class="rounded-xl bg-error/10 border border-error/20 px-4 py-3 text-xs text-error">
-				<div class="font-semibold mb-1">Couldn't load today's briefing</div>
+			<div class="rounded-xl bg-error/10 border border-error/25 px-4 py-3 text-xs text-error">
+				<div class="font-semibold mb-1">Couldn’t load dashboard database</div>
 				<div class="font-mono opacity-80 whitespace-pre-wrap break-words">{loadError}</div>
 				<div class="mt-1.5 opacity-80">
-					Check the daily directory in <a href="/settings" class="underline">Settings</a>.
+					Check the SQLite database path in <a href="/settings" class="underline">Settings</a>.
 				</div>
 			</div>
 		{/if}

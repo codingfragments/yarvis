@@ -27,6 +27,10 @@ run = "cargo test --workspace"
 description = "Run the headless yarvis CLI (pass args after --)"
 run = "cargo run -q -p yarvis-cli --"
 
+[tasks."cli:install"]
+description = "Build release yarvis CLI/MCP binary and install to ~/.local/bin/yarvis"
+run = "bash scripts/install-cli.sh"
+
 [tasks."db:init"]
 description = "Initialize and migrate the SQLite WAL database (~/.yarvis/yarvis.db)"
 run = "cargo run -q -p yarvis-cli -- db init"
@@ -46,6 +50,18 @@ run = "cargo run -q -p yarvis-cli -- db seed --scenario midday-update"
 [tasks."db:stress"]
 description = "Seed 80+ tags across all 5 namespaces for high-scale filter testing"
 run = "cargo run -q -p yarvis-cli -- db seed --scenario tag-stress --tags 80"
+
+[tasks."db:purge:dry"]
+description = "Preview purging briefing history older than 30 days (dry run)"
+run = "cargo run -q -p yarvis-cli -- db purge --older-than 30d --dry-run"
+
+[tasks."db:vacuum"]
+description = "Checkpoint WAL and vacuum SQLite database"
+run = "cargo run -q -p yarvis-cli -- db vacuum"
+
+[tasks."docs:prune:dry"]
+description = "Preview missing/broken registered Markdown document links (dry run)"
+run = "cargo run -q -p yarvis-cli -- docs prune-broken --dry-run"
 
 [tasks.mcp]
 description = "Start the yarvis stdio MCP server"
