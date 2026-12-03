@@ -6,6 +6,7 @@ use yarvis_core::actions::{
     set_action_status,
 };
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
+use yarvis_core::config::{get_harness_config, import_briefing_config_yaml};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
     open_db,
@@ -87,6 +88,11 @@ enum Commands {
     Topics {
         #[command(subcommand)]
         action: TopicsAction,
+    },
+    /// Manage SQLite briefing configuration (projects/deals, VIP Slack channels, rules)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp {
@@ -363,6 +369,24 @@ enum TopicsAction {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Import a legacy briefing_config.yaml into SQLite (idempotent)
+    ImportYaml {
+        /// Path to briefing_config.yaml (e.g. ~/claude-chats/src/daily/briefing_config.yaml)
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the current SQLite briefing configuration
+    Show {
+        #[arg(long)]
+        include_inactive: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -396,6 +420,58 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mcp { docs_dir } => {
             let docs = docs_dir.map(|d| expand_tilde(&d));
             yarvis_mcp::run_stdio_server(&db_path, docs.as_deref())?;
+        }
+        Commands::Config { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                ConfigAction::ImportYaml { path, json } => {
+                    let rep = import_briefing_config_yaml(&conn, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Imported {} -> projects/deals={}, vip_channels={}, intel_categories={}, email_patterns={}",
+                            rep.source_path,
+                            rep.projects_imported,
+                            rep.vip_channels_imported,
+                            rep.intel_categories_imported,
+                            rep.email_patterns_imported,
+                        );
+                    }
+                }
+                ConfigAction::Show {
+                    include_inactive,
+                    json,
+                } => {
+                    let cfg = get_harness_config(&conn, !include_inactive)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&cfg)?);
+                    } else {
+                        println!(
+                            "User:      {} <{}> ({}, {})",
+                            cfg.user_profile.name,
+                            cfg.user_profile.email,
+                            cfg.user_profile.role,
+                            cfg.user_profile.company
+                        );
+                        println!(
+                            "Lookbacks: email={}h slack={}h intel={}d",
+                            cfg.briefing_schedule.email_lookback_hours,
+                            cfg.briefing_schedule.slack_lookback_hours,
+                            cfg.briefing_schedule.intelligence_lookback_days
+                        );
+                        println!(
+                            "Projects:  {} ({} deals, {} initiatives/projects)",
+                            cfg.projects.len(),
+                            cfg.projects.iter().filter(|p| p.kind == "deal").count(),
+                            cfg.projects.iter().filter(|p| p.kind != "deal").count()
+                        );
+                        println!("VIP Slack: {} channel/pattern rules", cfg.vip_slack_channels.len());
+                        println!("Intel cat: {} categories", cfg.intel_search_categories.len());
+                        println!("Auto-file: {} email patterns", cfg.email_auto_file_patterns.len());
+                    }
+                }
+            }
         }
         Commands::Topics { action } => {
             let conn = open_and_migrate(&db_path)?;

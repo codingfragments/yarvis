@@ -21,6 +21,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0003_deep_brief_docs",
         include_str!("../migrations/0003_deep_brief_docs.sql"),
     ),
+    (
+        4,
+        "0004_harness_config",
+        include_str!("../migrations/0004_harness_config.sql"),
+    ),
 ];
 
 pub fn default_data_dir() -> PathBuf {
@@ -194,12 +199,12 @@ mod tests {
         let conn = open_and_migrate(&db_file).unwrap();
         let v1 = migrate(&conn).unwrap();
         let v2 = migrate(&conn).unwrap();
-        assert_eq!(v1, 3);
-        assert_eq!(v2, 3);
+        assert_eq!(v1, 4);
+        assert_eq!(v2, 4);
 
         let status = db_status(&conn, &db_file).unwrap();
         assert_eq!(status.journal_mode.to_lowercase(), "wal");
-        assert_eq!(status.schema_version, 3);
+        assert_eq!(status.schema_version, 4);
         assert!(status.exists);
     }
 }
