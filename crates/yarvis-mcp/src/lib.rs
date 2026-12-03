@@ -78,7 +78,7 @@ Register Markdown files via `register_document` before linking their `id` to eve
 ## 3. Calendar Entities
 - **`calendar_events`**: Keyed idempotently by `(date, external_id)`. Carries `objective`, `talking_points[]`, `prior_recap`, `prep_doc_id`, `meeting_url`, `doc_url`, `calendar_url`, `location`, `urgency` (`low|normal|high|critical`), nested `attendees[]` (`rsvp_status`: `accepted|tentative|declined|needs_action`, `is_external`, `is_organizer`, `role`, `company`), and `tags[]` (`namespace:slug`).
 - **`event_conflicts`**: Linked to `(event_a_id, event_b_id)` with `conflict_time`, `description`, and `action_needed`. User `resolved` state is preserved across upserts.
-- **`deep_briefs`**: Keyed by `(subject_type, subject_name)` where `subject_type` is `company | candidate | person`. Holds a concise inline `summary`, optional `doc_id` (registered `.md`), and optional `external_url`. Linked to events via `event_deep_briefs`.
+- **`deep_briefs` & `deep_brief_docs`**: Keyed by `(subject_type, subject_name)` where `subject_type` is `company | candidate | person`. Holds a concise inline `summary`, optional `external_url`, and **one or more** linked Markdown briefs (`doc_ids[]` / `doc_id` via `deep_brief_docs` — e.g. both a quick brief and a `-v2` deep dive for the same company!). Linked to events via `event_deep_briefs`.
 - **`event_updates`**: Chronological append-only context updates attached to an event (`source`: `slack | email | calendar | note`). Ideal for midday Slack summaries relevant to an upcoming call.
 
 ## 4. Durable User-Interactive Entities (`action_items` & `questions`)
@@ -106,7 +106,7 @@ Follow this canonical sequence for a full daily morning briefing into SQLite via
    - Register any meeting prep `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
    - Call `upsert_calendar_event` for each meeting (all times offset-bearing RFC 3339 → normalized to UTC), including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
    - Call `upsert_conflict` for overlapping slots.
-   - For every external company or interview candidate on today's schedule: first scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for an existing `.md` brief, register it as `ownership: "external"`, layer fresh Slack/Email context into the inline summary, and link it via `upsert_deep_brief(..., doc_id, event_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
+   - For every external company or interview candidate on today's schedule: first scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** matching `.md` briefs (including `-v2`, `-v3`, `-update`, `-deep-dive` variants), register each as `ownership: "external"`, layer fresh Slack/Email context into the inline summary, and pass all `doc_ids` (newest/highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
 4. **Populate Streams & Durable Entities:**
    - Call `upsert_email_item` (`act_today` / `fyi`), `upsert_slack_channel` (with message-level `tags[]`), `upsert_slack_dm`, and `upsert_intel_item`.
    - Call `upsert_action_item` and `upsert_question` using stable `external_key` values (user `done` / `answer` state is automatically preserved).
@@ -122,9 +122,9 @@ Use this contract for midday / pre-meeting update runs so live context lands dir
    - Call `add_event_update` targeting the meeting by `event_id` OR `(date, event_external_id)`.
    - Set `source: "slack"` (or `"email"` / `"calendar"` / `"note"`), a short `title` (e.g. `#deal-acme-corp`), a concise 1–3 sentence `summary`, and `link_url` to the exact Slack thread.
    - Yarvis watches the SQLite WAL file and pushes the update live into the open Detail Inspector within ~1 second.
-2. **Relink existing Company / Candidate Deep Briefs (do NOT create new brief files on update runs):**
-   - Scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for any existing `.md` briefs matching today's external calendar events (including newly added meetings or manually generated briefs created since the morning run).
-   - Call `register_document` (`kind: "deep_brief"`, `ownership: "external"`) and `upsert_deep_brief(..., doc_id, event_id)` to link them to the calendar events and company entries. Do **not** generate new deep brief files during the update/relink phase.
+2. **Relink ALL existing Company / Candidate Deep Briefs (do NOT create new brief files on update runs):**
+   - Scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** existing `.md` briefs matching today's external calendar events (including `-v2`, `-v3`, `-update`, and `-deep-dive` companion files created manually or since the morning run).
+   - Register every matching file with `register_document` (`kind: "deep_brief"`, `ownership: "external"`) and pass all their IDs in `doc_ids` (newest / highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)` so every version is linked to the company and calendar event(s). Do **not** generate new deep brief files during the update/relink phase.
 3. **Patch schedule changes safely:**
    - Call `upsert_calendar_event` with the same `(date, external_id)` to update times, RSVP attendees, or talking points; omit fields you didn't change so existing metadata is preserved.
    - Call `upsert_conflict` if a new overlap appeared — already-resolved conflicts stay resolved.
@@ -319,7 +319,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_deep_brief",
-            "description": "Create or update a company, candidate, or person deep brief (inline summary + doc_id/external_url) and optionally link it to a calendar event.",
+            "description": "Create or update a company, candidate, or person deep brief (inline summary + one or more doc_ids + optional external_url) and link it to a calendar event. Multiple briefs per subject (e.g. quick brief + -v2 deep dive) are preserved and displayed together.",
             "inputSchema": {
                 "type": "object",
                 "required": ["subject_type", "subject_name", "summary"],
@@ -327,7 +327,8 @@ fn tools_list() -> Value {
                     "subject_type": { "type": "string", "enum": ["company", "candidate", "person"] },
                     "subject_name": { "type": "string" },
                     "summary": { "type": "string" },
-                    "doc_id": { "type": "integer" },
+                    "doc_id": { "type": "integer", "description": "Single primary registered document ID (optional; can also use doc_ids)." },
+                    "doc_ids": { "type": "array", "items": { "type": "integer" }, "description": "All registered document IDs for this subject (newest/primary first). All are linked and shown in Yarvis." },
                     "external_url": { "type": "string" },
                     "event_id": { "type": "integer" }
                 },

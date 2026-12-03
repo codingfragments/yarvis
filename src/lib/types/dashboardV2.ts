@@ -130,6 +130,7 @@ export interface DeepBriefRecordV2 {
 	doc_path: string | null;
 	doc_ownership: 'managed' | 'external' | string | null;
 	doc_exists: boolean;
+	docs: DocumentRecordV2[];
 	external_url: string | null;
 	updated_at: string;
 }

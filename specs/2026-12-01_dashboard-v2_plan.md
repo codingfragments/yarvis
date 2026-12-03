@@ -1,6 +1,6 @@
 # Dashboard v2 — Architecture & Vertical Prototype Plan
 
-> **Status:** Complete (Slices 0–7 implemented)  
+> **Status:** Slices 0–7 implemented; Slice 8 planned next  
 > **Scope:** SQLite WAL data layer + Rust workspace (`yarvis-core`, `yarvis-cli`, `yarvis-mcp`) + modernized Dashboard UI (high-scale tagging, rich Calendar/Schedule + Detail Inspector, live updates)
 
 ---
@@ -279,11 +279,20 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
   - Rewrite the external briefing skill/harness (`ai/daily-dashboard-SKILL.md` / Claude runner) to stop emitting `daily.json` and `question.md` and instead read `yarvis://docs/*` (including `list_tracked_topics`) and write directly via `yarvis mcp`.
   - Configure Claude / your agent harness to connect to `yarvis mcp` pointing at the real `~/.yarvis/yarvis.db` (referencing existing external briefing `.md` paths where appropriate, and storing dashboard-only docs in `~/.yarvis/docs/`).
   - Keep `yarvis db seed` strictly as a developer/CI fixture tool for future UI & regression testing.
-- **Testable checkpoint:** Run a real **morning briefing** with Claude into `~/.yarvis/yarvis.db` → inspect real meetings, deep briefs, tracked topic briefs, actions, questions, email, Slack, and research in Yarvis → check off an action and answer a question → run a real **midday update** attaching a live Slack summary to an upcoming meeting and updating a tracked topic → confirm live push updates in the open window and verify user answers/completions are preserved and read back cleanly.
+- **Testable checkpoint:** Run a real **morning briefing** with Claude into `~/.yarvis/yarvis.db` → inspect real meetings, deep briefs (including multiple linked `.md` versions per company via `deep_brief_docs`), tracked topic briefs, actions, questions, email, Slack, and research in Yarvis → check off an action and answer a question → run a real **midday update** attaching a live Slack summary to an upcoming meeting and relinking any newly added deep briefs without creating duplicates → confirm live push updates in the open window and verify user answers/completions are preserved and read back cleanly.
+
+### Slice 8 — Briefing Config UI & SQLite Projects / Slack Channels *(Retire `briefing_config.yaml`)*
+- **Why:** `~/claude-chats/src/daily/briefing_config.yaml` is the last hand-edited structured file outside Yarvis. Moving it into SQLite makes deals/projects, keywords/initiatives, VIP Slack channels, email auto-file rules, and calendar classification 100% UI-driven and eliminates the `config=` skill argument.
+- **Build:**
+  - Add migration `0004_harness_config.sql` (`projects_deals`, `vip_slack_channels`, `harness_settings` / email & calendar rules) and typed CRUD in `yarvis-core`.
+  - Add one-shot CLI importer: `yarvis config import-yaml ~/claude-chats/src/daily/briefing_config.yaml` so existing deals, initiatives/keywords, VIP Slack channels, and email rules import cleanly with zero manual re-entry.
+  - Add `get_harness_config` MCP tool + update `yarvis://docs/workflows/morning-run` & `ai/daily-dashboard-SKILL.md` (v2.4.0) to read 100% of configuration from `yarvis mcp` instead of `briefing_config.yaml`.
+  - Expand `/dashboard/topics` (or add tabbed `/dashboard/config`) into a unified **Briefing Setup UI** with tabs for **Projects & Deals** (stage, keywords, linked Slack channels, contacts), **VIP Slack Channels** (exact name / `#*pattern*` / ID, priority), **Tracked Topics**, and **Rules & Lookbacks** (email/Slack lookback hours, email auto-file patterns, high-priority calendar domains/attendees).
+- **Testable checkpoint:** Run `yarvis config import-yaml ~/claude-chats/src/daily/briefing_config.yaml` → edit a project’s keywords or add a Slack channel in Yarvis UI → call `get_harness_config` via `yarvis mcp` → run `/daily-dashboard` with zero `briefing_config.yaml` dependency.
 
 ---
 
-## 7. Resolved Decisions (Status: All Slices Implemented)
+## 7. Resolved Decisions (Status: Slices 0–7 Implemented, Slice 8 Planned)
 
 1. **Binary layout:** Single headless `yarvis` binary (`yarvis db|query|tags|topics|docs` + `yarvis mcp`) packaged alongside `Yarvis.app` and exposed on `PATH` via Homebrew Cask `binary` stanza.
 2. **Default paths:** `~/.yarvis/yarvis.db` and `~/.yarvis/docs/` (both configurable in Settings; external briefings/notes stay where they live and are referenced by full path).
