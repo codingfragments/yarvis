@@ -106,7 +106,7 @@ Follow this canonical sequence for a full daily morning briefing into SQLite via
    - Register any meeting prep `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
    - Call `upsert_calendar_event` for each meeting (all times offset-bearing RFC 3339 → normalized to UTC), including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
    - Call `upsert_conflict` for overlapping slots.
-   - For every external company or interview candidate on today's schedule: first check `~/claude-chats/company-brief/` and `~/claude-chats/people-brief/` for an existing `.md` brief (register as `ownership: "external"`, read & summarize); if none exists yet, generate a concise structured `.md` brief into `~/.yarvis/docs/briefs/YYYY-MM-DD-deep-brief-<slug>.md` (register as `ownership: "managed"`), then call `upsert_deep_brief(..., doc_id, event_id)` so the Calendar Event Inspector always has both an inline summary and a readable brief.
+   - For every external company or interview candidate on today's schedule: first scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for an existing `.md` brief, register it as `ownership: "external"`, layer fresh Slack/Email context into the inline summary, and link it via `upsert_deep_brief(..., doc_id, event_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
 4. **Populate Streams & Durable Entities:**
    - Call `upsert_email_item` (`act_today` / `fyi`), `upsert_slack_channel` (with message-level `tags[]`), `upsert_slack_dm`, and `upsert_intel_item`.
    - Call `upsert_action_item` and `upsert_question` using stable `external_key` values (user `done` / `answer` state is automatically preserved).
@@ -122,9 +122,9 @@ Use this contract for midday / pre-meeting update runs so live context lands dir
    - Call `add_event_update` targeting the meeting by `event_id` OR `(date, event_external_id)`.
    - Set `source: "slack"` (or `"email"` / `"calendar"` / `"note"`), a short `title` (e.g. `#deal-acme-corp`), a concise 1–3 sentence `summary`, and `link_url` to the exact Slack thread.
    - Yarvis watches the SQLite WAL file and pushes the update live into the open Detail Inspector within ~1 second.
-2. **Add or refresh a Company / Candidate Deep Brief:**
-   - If a `.md` brief exists on disk, call `register_document` (`kind: "deep_brief"`, `ownership: "managed"` or `"external"`).
-   - Call `upsert_deep_brief` with `subject_type` (`company` | `candidate` | `person`), `subject_name`, concise inline `summary`, `doc_id` / `external_url`, and `event_id` to link it directly onto the meeting.
+2. **Relink existing Company / Candidate Deep Briefs (do NOT create new brief files on update runs):**
+   - Scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for any existing `.md` briefs matching today's external calendar events (including newly added meetings or manually generated briefs created since the morning run).
+   - Call `register_document` (`kind: "deep_brief"`, `ownership: "external"`) and `upsert_deep_brief(..., doc_id, event_id)` to link them to the calendar events and company entries. Do **not** generate new deep brief files during the update/relink phase.
 3. **Patch schedule changes safely:**
    - Call `upsert_calendar_event` with the same `(date, external_id)` to update times, RSVP attendees, or talking points; omit fields you didn't change so existing metadata is preserved.
    - Call `upsert_conflict` if a new overlap appeared — already-resolved conflicts stay resolved.
