@@ -307,6 +307,13 @@ pub struct IntelPreview {
     pub tags: Vec<TagBadge>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SlackMatcher {
+    /// "name" | "pattern" | "id"
+    pub matcher_type: String,
+    pub value: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TopicSourceLink {
     pub label: String,
@@ -332,7 +339,15 @@ pub struct TrackedTopicRecord {
     pub id: i64,
     pub slug: String,
     pub title: String,
+    pub kind: String, // "deal" | "project" | "topic"
+    pub stage: Option<String>,
     pub description: String,
+    pub keywords: Vec<String>,
+    pub slack_channels: Vec<SlackMatcher>,
+    pub key_contacts: Vec<String>,
+    pub internal_leads: Vec<String>,
+    pub show_in_lens: bool,
+    pub generate_brief: bool,
     pub tag_id: Option<i64>,
     pub tag: Option<TagBadge>,
     pub tracking_prompt: String,

@@ -9,6 +9,7 @@ use yarvis_core::calendar::{
     add_event_update, upsert_calendar_event, upsert_conflict, upsert_deep_brief,
     AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput, UpsertDeepBriefInput,
 };
+use yarvis_core::config::get_harness_config;
 use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
 use yarvis_core::docs::{register_document, RegisterDocumentInput};
 use yarvis_core::queries::get_day_overview;
@@ -96,9 +97,10 @@ const MORNING_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Morning Brie
 
 Follow this canonical sequence for a full daily morning briefing into SQLite via `yarvis mcp`:
 
-1. **Read current state & user feedback first:**
+1. **Read current state, configuration & user feedback first:**
+   - Call `get_harness_config()` to load your live SQLite configuration: active Deals/Projects/Initiatives (with keywords, stages, linked Slack channel matchers, contacts), VIP Slack channels, lookback hours, email auto-file patterns, calendar classification rules, and research search categories. No `briefing_config.yaml` needed!
    - Call `list_answered_questions` (`include_processed: false`) to read any answers the user entered since the last run. Incorporate them into memory/context, then call `mark_question_processed` for each consumed answer.
-   - Call `list_open_actions` and `list_tags` so you reuse existing tag slugs and avoid duplicating still-open tasks.
+   - Call `list_open_actions`, `list_tags`, and `list_tracked_topics(active_only: true)` so you reuse existing tag slugs and avoid duplicating still-open tasks.
 2. **Start the run & populate day shell:**
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
    - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
@@ -204,6 +206,17 @@ fn tools_list() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {},
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_harness_config",
+            "description": "Read the user's live briefing configuration from SQLite: user profile, lookback hours, active deals/projects/initiatives (with keywords & Slack channel matchers), VIP Slack channels, email auto-file rules, calendar classification, and research search categories. Replaces briefing_config.yaml.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_inactive": { "type": "boolean", "default": false }
+                },
                 "additionalProperties": false
             }
         }),
@@ -579,11 +592,12 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "list_tracked_topics",
-            "description": "List user-configured Tracked Topics with tracking_prompt, watched sources, cadence, doc_ownership, resolved_doc_path, and latest_update.",
+            "description": "List unified Watchlist items (Deals, Projects & Topics) with keywords, Slack matchers, tracking_prompt, cadence, doc_ownership, resolved_doc_path, and latest_update. Defaults to briefs_only=true (items with living brief generation enabled).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "active_only": { "type": "boolean", "default": true },
+                    "briefs_only": { "type": "boolean", "default": true },
                     "cadence": { "type": "string", "enum": ["every_run", "daily", "weekly", "on_demand"] }
                 },
                 "additionalProperties": false
@@ -666,6 +680,16 @@ pub fn handle_request_with_docs(
                     .and_then(|c| db_status(&c, db_path))
                     .map_err(|e| (-32000, e.to_string()))
                     .and_then(|st| text_result(&st)),
+                "get_harness_config" => {
+                    let include_inactive = args
+                        .get("include_inactive")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    open_and_migrate(db_path)
+                        .and_then(|c| get_harness_config(&c, managed_docs_dir, !include_inactive))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|cfg| text_result(&cfg))
+                }
                 "list_tags" => {
                     let date = args.get("date").and_then(Value::as_str);
                     let namespace = args.get("namespace").and_then(Value::as_str);
@@ -858,10 +882,21 @@ pub fn handle_request_with_docs(
                         .get("active_only")
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
+                    let briefs_only = args
+                        .get("briefs_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
                     let cadence = args.get("cadence").and_then(Value::as_str);
                     open_and_migrate(db_path)
                         .and_then(|c| {
-                            list_tracked_topics(&c, managed_docs_dir, active_only, cadence, &[])
+                            list_tracked_topics(
+                                &c,
+                                managed_docs_dir,
+                                active_only,
+                                briefs_only,
+                                cadence,
+                                &[],
+                            )
                         })
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|items| text_result(&items))
@@ -1264,18 +1299,16 @@ mod tests {
             &conn,
             &docs_dir,
             &yarvis_core::topics::UpsertTrackedTopicInput {
-                id: None,
                 slug: Some("ai-policy".into()),
                 title: "AI Policy".into(),
+                kind: Some("topic".into()),
                 description: Some("Watch regulatory updates".into()),
-                tag_id: None,
                 tracking_prompt: Some("Track AI policy shifts".into()),
-                sources_json: None,
                 cadence: Some("daily".into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some("managed".into()),
-                doc_path_override: None,
+                ..Default::default()
             },
         )
         .unwrap();

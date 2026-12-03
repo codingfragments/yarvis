@@ -623,7 +623,7 @@ pub fn get_day_overview_with_docs_dir(
         .collect();
 
     let tracked_topics =
-        list_tracked_topics(conn, managed_docs_dir, true, None, &active_tag_ids)?;
+        list_tracked_topics(conn, managed_docs_dir, true, true, None, &active_tag_ids)?;
 
     let email_act_today = emails.iter().filter(|e| e.bucket == "act_today").count() as i64;
     let pending_questions = questions.iter().filter(|q| q.status == "pending").count() as i64;

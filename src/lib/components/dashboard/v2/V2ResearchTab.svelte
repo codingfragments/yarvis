@@ -97,11 +97,11 @@
 			</h2>
 
 			<a
-				href="/dashboard/topics"
+				href="/dashboard/config?filter=briefs"
 				class="btn btn-xs btn-ghost border border-base-content/15 gap-1.5 text-base-content/75 hover:text-primary"
 			>
 				<SlidersHorizontal class="w-3 h-3" />
-				<span>Configure topics</span>
+				<span>Configure watchlist</span>
 			</a>
 		</div>
 
@@ -119,7 +119,7 @@
 						Clear filters
 					</button>
 				{:else}
-					<a href="/dashboard/topics" class="btn btn-xs btn-primary">Add topic</a>
+					<a href="/dashboard/config?filter=briefs" class="btn btn-xs btn-primary">Add topic</a>
 				{/if}
 			</div>
 		{:else}
@@ -211,11 +211,11 @@
 											onOpenDocument(topic.doc_id!, topic.title);
 										}}
 										title={topic.doc_exists
-											? `Open living brief (${topic.resolved_doc_path})`
-											: `Living brief not written yet (${topic.resolved_doc_path})`}
+											? `Open rolling summary (${topic.resolved_doc_path})`
+											: `Rolling summary not written yet (${topic.resolved_doc_path})`}
 									>
 										<FileText class="w-3 h-3" />
-										<span>{topic.doc_exists ? 'Open living brief' : 'No brief yet'}</span>
+										<span>{topic.doc_exists ? 'Open rolling summary' : 'No summary yet'}</span>
 									</button>
 								{/if}
 

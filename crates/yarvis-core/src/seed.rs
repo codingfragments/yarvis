@@ -995,9 +995,9 @@ pub fn seed_demo(
             conn,
             managed_docs_dir,
             &UpsertTrackedTopicInput {
-                id: None,
                 slug: Some(slug.into()),
                 title: title.into(),
+                kind: Some("topic".into()),
                 description: Some(desc.into()),
                 tag_id,
                 tracking_prompt: Some(prompt.into()),
@@ -1006,9 +1006,10 @@ pub fn seed_demo(
                 ),
                 cadence: Some(cadence.into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some(ownership.into()),
                 doc_path_override: override_p,
+                ..Default::default()
             },
         )?;
     }

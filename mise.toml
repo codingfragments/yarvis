@@ -70,3 +70,11 @@ run = "cargo run -q -p yarvis-cli -- mcp"
 [tasks."skill:build"]
 description = "Build ai/dist/daily-dashboard.skill (Claude Desktop) and .zip bundles"
 run = "ai/build_skill.py"
+
+[tasks."config:show"]
+description = "Show live SQLite briefing configuration (projects/deals, VIP Slack, rules)"
+run = "cargo run -q -p yarvis-cli -- config show"
+
+[tasks."config:import"]
+description = "Import ~/claude-chats/src/daily/briefing_config.yaml into SQLite"
+run = "cargo run -q -p yarvis-cli -- config import-yaml ~/claude-chats/src/daily/briefing_config.yaml"

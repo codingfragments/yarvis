@@ -110,14 +110,16 @@
 
 	<div class="pt-2 border-t border-base-content/10 flex items-center justify-between gap-3">
 		<div>
-			<div class="text-xs font-medium text-base-content/90">Tracked Topics Watchlist</div>
+			<div class="text-xs font-medium text-base-content/90">
+				Briefing Setup (Watchlist, Living Briefs, VIP Slack &amp; Rules)
+			</div>
 			<div class="text-xs text-base-content/50">
-				Configure topics, LLM tracking prompts, update cadences, and managed vs external Markdown
-				brief paths.
+				Manage deals, projects, tracked topics, keywords, Slack matchers, lookback windows, and
+				import legacy <code>briefing_config.yaml</code>.
 			</div>
 		</div>
-		<a href="/dashboard/topics" class="btn btn-xs btn-primary btn-outline shrink-0">
-			Manage Topics →
+		<a href="/dashboard/config" class="btn btn-xs btn-primary btn-outline shrink-0">
+			Open Setup →
 		</a>
 	</div>
 </SettingsSection>

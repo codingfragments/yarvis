@@ -1,10 +1,11 @@
 use crate::db::expand_tilde;
 use crate::docs::{register_document, RegisterDocumentInput};
 use crate::models::{
-    TagBadge, TopicSourceLink, TopicUpdateRecord, TrackedTopicDetail, TrackedTopicRecord,
+    SlackMatcher, TagBadge, TopicSourceLink, TopicUpdateRecord, TrackedTopicDetail,
+    TrackedTopicRecord,
 };
 use crate::search::upsert_fts_entry;
-use crate::tags::normalize_slug;
+use crate::tags::{normalize_slug, upsert_tag, UpsertTagInput};
 use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -12,16 +13,28 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const VALID_KINDS: &[&str] = &["deal", "project", "topic"];
+const VALID_MATCHER_TYPES: &[&str] = &["name", "pattern", "id"];
 const VALID_CADENCES: &[&str] = &["every_run", "daily", "weekly", "on_demand"];
 const VALID_OWNERSHIPS: &[&str] = &["managed", "external"];
 const VALID_SIGNALS: &[&str] = &["quiet", "notable", "action_needed"];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UpsertTrackedTopicInput {
     pub id: Option<i64>,
     pub slug: Option<String>,
     pub title: String,
+    /// "deal" | "project" | "topic" (defaults to "topic")
+    pub kind: Option<String>,
+    pub stage: Option<String>,
     pub description: Option<String>,
+    pub keywords: Option<Vec<String>>,
+    pub slack_channels: Option<Vec<SlackMatcher>>,
+    pub key_contacts: Option<Vec<String>>,
+    pub internal_leads: Option<Vec<String>>,
+    pub show_in_lens: Option<bool>,
+    /// When true, appears on Research tab as an Executive Delta card with a living `.md` brief.
+    pub generate_brief: Option<bool>,
     pub tag_id: Option<i64>,
     pub tracking_prompt: Option<String>,
     pub sources_json: Option<String>,
@@ -52,15 +65,29 @@ pub fn resolve_topic_doc_path(
     ownership: &str,
     override_path: Option<&str>,
 ) -> PathBuf {
-    if ownership == "external" {
-        if let Some(p) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
-            return expand_tilde(p);
-        }
-    }
     if let Some(p) = override_path.map(str::trim).filter(|s| !s.is_empty()) {
         return expand_tilde(p);
     }
+    if ownership == "external" {
+        return PathBuf::new();
+    }
     managed_docs_dir.join("topics").join(format!("{slug}.md"))
+}
+
+fn validate_kind(raw: Option<&str>) -> Result<String> {
+    let k = raw.unwrap_or("topic").trim().to_lowercase();
+    let mapped = match k.as_str() {
+        "initiative" => "project".to_string(),
+        other => other.to_string(),
+    };
+    if VALID_KINDS.contains(&mapped.as_str()) {
+        Ok(mapped)
+    } else {
+        Err(CoreError::Message(format!(
+            "Invalid watchlist kind '{k}': expected one of {}",
+            VALID_KINDS.join(", ")
+        )))
+    }
 }
 
 fn validate_cadence(raw: Option<&str>) -> Result<String> {
@@ -98,6 +125,42 @@ fn validate_signal(raw: Option<&str>) -> Result<String> {
     }
 }
 
+fn clean_strings(items: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(trimmed)) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+fn clean_matchers(items: Vec<SlackMatcher>) -> Result<Vec<SlackMatcher>> {
+    let mut out = Vec::new();
+    for m in items {
+        let mt = m.matcher_type.trim().to_lowercase();
+        if !VALID_MATCHER_TYPES.contains(&mt.as_str()) {
+            return Err(CoreError::Message(format!(
+                "Invalid matcher_type '{mt}': expected one of {}",
+                VALID_MATCHER_TYPES.join(", ")
+            )));
+        }
+        let val = m.value.trim().to_string();
+        if val.is_empty() {
+            continue;
+        }
+        let item = SlackMatcher {
+            matcher_type: mt,
+            value: val,
+        };
+        if !out.contains(&item) {
+            out.push(item);
+        }
+    }
+    Ok(out)
+}
+
 fn row_to_update(r: &rusqlite::Row<'_>) -> rusqlite::Result<TopicUpdateRecord> {
     let bullets_raw: String = r.get(5)?;
     let sources_raw: String = r.get(7)?;
@@ -126,7 +189,15 @@ fn load_topic_record(
         id: i64,
         slug: String,
         title: String,
+        kind: String,
+        stage: Option<String>,
         description: String,
+        keywords_json: String,
+        slack_channels_json: String,
+        key_contacts_json: String,
+        internal_leads_json: String,
+        show_in_lens: bool,
+        generate_brief: bool,
         tag_id: Option<i64>,
         tracking_prompt: String,
         sources_json: String,
@@ -142,7 +213,9 @@ fn load_topic_record(
 
     let raw: Option<RawTopic> = conn
         .query_row(
-            "SELECT id, slug, title, description, tag_id, tracking_prompt, sources_json,
+            "SELECT id, slug, title, kind, stage, description,
+                    keywords_json, slack_channels_json, key_contacts_json, internal_leads_json,
+                    show_in_lens, generate_brief, tag_id, tracking_prompt, sources_json,
                     cadence, active, sort_order, doc_ownership, doc_path_override, doc_id,
                     created_at, updated_at
              FROM tracked_topics WHERE id = ?1",
@@ -152,18 +225,26 @@ fn load_topic_record(
                     id: r.get(0)?,
                     slug: r.get(1)?,
                     title: r.get(2)?,
-                    description: r.get(3)?,
-                    tag_id: r.get(4)?,
-                    tracking_prompt: r.get(5)?,
-                    sources_json: r.get(6)?,
-                    cadence: r.get(7)?,
-                    active: r.get::<_, i64>(8)? != 0,
-                    sort_order: r.get(9)?,
-                    doc_ownership: r.get(10)?,
-                    doc_path_override: r.get(11)?,
-                    doc_id: r.get(12)?,
-                    created_at: r.get(13)?,
-                    updated_at: r.get(14)?,
+                    kind: r.get(3)?,
+                    stage: r.get(4)?,
+                    description: r.get(5)?,
+                    keywords_json: r.get(6)?,
+                    slack_channels_json: r.get(7)?,
+                    key_contacts_json: r.get(8)?,
+                    internal_leads_json: r.get(9)?,
+                    show_in_lens: r.get::<_, i64>(10)? != 0,
+                    generate_brief: r.get::<_, i64>(11)? != 0,
+                    tag_id: r.get(12)?,
+                    tracking_prompt: r.get(13)?,
+                    sources_json: r.get(14)?,
+                    cadence: r.get(15)?,
+                    active: r.get::<_, i64>(16)? != 0,
+                    sort_order: r.get(17)?,
+                    doc_ownership: r.get(18)?,
+                    doc_path_override: r.get(19)?,
+                    doc_id: r.get(20)?,
+                    created_at: r.get(21)?,
+                    updated_at: r.get(22)?,
                 })
             },
         )
@@ -199,7 +280,7 @@ fn load_topic_record(
         &raw.doc_ownership,
         raw.doc_path_override.as_deref(),
     );
-    let doc_exists = resolved.is_file();
+    let doc_exists = !resolved.as_os_str().is_empty() && resolved.is_file();
 
     let update_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM topic_updates WHERE topic_id = ?1",
@@ -223,7 +304,15 @@ fn load_topic_record(
         id: raw.id,
         slug: raw.slug,
         title: raw.title,
+        kind: raw.kind,
+        stage: raw.stage,
         description: raw.description,
+        keywords: serde_json::from_str(&raw.keywords_json).unwrap_or_default(),
+        slack_channels: serde_json::from_str(&raw.slack_channels_json).unwrap_or_default(),
+        key_contacts: serde_json::from_str(&raw.key_contacts_json).unwrap_or_default(),
+        internal_leads: serde_json::from_str(&raw.internal_leads_json).unwrap_or_default(),
+        show_in_lens: raw.show_in_lens,
+        generate_brief: raw.generate_brief,
         tag_id: raw.tag_id,
         tag,
         tracking_prompt: raw.tracking_prompt,
@@ -243,10 +332,13 @@ fn load_topic_record(
     }))
 }
 
+/// List unified watchlist items (Deals, Projects & Topics).
+/// Pass `briefs_only = true` to return only items with `generate_brief = 1` (Research Watchlist / LLM topic-update runs).
 pub fn list_tracked_topics(
     conn: &Connection,
     managed_docs_dir: &Path,
     active_only: bool,
+    briefs_only: bool,
     cadence: Option<&str>,
     tag_ids: &[i64],
 ) -> Result<Vec<TrackedTopicRecord>> {
@@ -258,12 +350,22 @@ pub fn list_tracked_topics(
     let mut stmt = conn.prepare(
         "SELECT id FROM tracked_topics
          WHERE (?1 = 0 OR active = 1)
-           AND (?2 IS NULL OR cadence = ?2)
-         ORDER BY active DESC, sort_order ASC, id ASC",
+           AND (?2 = 0 OR generate_brief = 1)
+           AND (?3 IS NULL OR cadence = ?3)
+         ORDER BY
+            active DESC,
+            generate_brief DESC,
+            CASE kind WHEN 'deal' THEN 0 WHEN 'project' THEN 1 ELSE 2 END,
+            sort_order ASC,
+            title ASC",
     )?;
     let ids: Vec<i64> = stmt
         .query_map(
-            params![if active_only { 1 } else { 0 }, cadence_filter],
+            params![
+                if active_only { 1 } else { 0 },
+                if briefs_only { 1 } else { 0 },
+                cadence_filter
+            ],
             |r| r.get(0),
         )?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -307,6 +409,8 @@ pub fn get_tracked_topic_detail(
     Ok(Some(TrackedTopicDetail { topic, updates }))
 }
 
+/// Upsert a unified Watchlist item (Deal, Project, or Topic).
+/// Automatically creates/links a matching `deal:<slug>` or `topic:<slug>` tag when `tag_id` is omitted.
 pub fn upsert_tracked_topic(
     conn: &Connection,
     managed_docs_dir: &Path,
@@ -314,16 +418,29 @@ pub fn upsert_tracked_topic(
 ) -> Result<TrackedTopicRecord> {
     let title = input.title.trim();
     if title.is_empty() {
-        return Err(CoreError::Message("Topic title cannot be empty".into()));
+        return Err(CoreError::Message("Title cannot be empty".into()));
     }
     let slug = match &input.slug {
         Some(s) if !s.trim().is_empty() => normalize_slug(s)?,
         _ => normalize_slug(title)?,
     };
+    let kind = validate_kind(input.kind.as_deref())?;
+    let stage = input
+        .stage
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
     let cadence = validate_cadence(input.cadence.as_deref())?;
     let ownership = validate_ownership(input.doc_ownership.as_deref())?;
     let description = input.description.as_deref().unwrap_or("").trim();
     let tracking_prompt = input.tracking_prompt.as_deref().unwrap_or("").trim();
+    let keywords = clean_strings(input.keywords.clone().unwrap_or_default());
+    let slack_channels = clean_matchers(input.slack_channels.clone().unwrap_or_default())?;
+    let key_contacts = clean_strings(input.key_contacts.clone().unwrap_or_default());
+    let internal_leads = clean_strings(input.internal_leads.clone().unwrap_or_default());
+    let show_in_lens = if input.show_in_lens.unwrap_or(true) { 1 } else { 0 };
+    let generate_brief = if input.generate_brief.unwrap_or(true) { 1 } else { 0 };
     let sources_json = match &input.sources_json {
         Some(s) if !s.trim().is_empty() => {
             let _: serde_json::Value = serde_json::from_str(s)?;
@@ -339,31 +456,68 @@ pub fn upsert_tracked_topic(
         .filter(|s| !s.is_empty())
         .map(String::from);
 
-    if ownership == "external" && override_path.is_none() {
+    if generate_brief == 1 && ownership == "external" && override_path.is_none() {
         return Err(CoreError::Message(
             "External document ownership requires a doc_path_override path".into(),
         ));
     }
 
-    let resolved = resolve_topic_doc_path(
-        managed_docs_dir,
-        &slug,
-        &ownership,
-        override_path.as_deref(),
-    );
     let now = now_utc();
 
-    // Register document row so MarkdownViewer / Reveal in Finder work immediately once file exists
-    let doc = register_document(
-        conn,
-        &RegisterDocumentInput {
-            kind: "note".into(),
-            title: format!("Topic Brief: {title}"),
-            path: resolved.to_string_lossy().to_string(),
-            ownership: ownership.clone(),
-            summary: Some(description.to_string()),
-        },
-    )?;
+    // Resolve or auto-create matching tag (`deal:<slug>` for deals, `topic:<slug>` for projects/topics)
+    let resolved_tag_id = match input.tag_id {
+        Some(tid) => Some(tid),
+        None => {
+            let tag_ns = if kind == "deal" { "deal" } else { "topic" };
+            let tag_meta = stage
+                .as_ref()
+                .map(|s| serde_json::json!({ "stage": s }).to_string());
+            let tag = upsert_tag(
+                conn,
+                &UpsertTagInput {
+                    namespace: tag_ns.to_string(),
+                    slug: slug.clone(),
+                    label: title.to_string(),
+                    color: None,
+                    metadata_json: tag_meta,
+                    pinned: None,
+                },
+            )?;
+            Some(tag.id)
+        }
+    };
+
+    // Register living document row when brief generation is enabled
+    let doc_id: Option<i64> = if generate_brief == 1 {
+        let resolved = resolve_topic_doc_path(
+            managed_docs_dir,
+            &slug,
+            &ownership,
+            override_path.as_deref(),
+        );
+        if !resolved.as_os_str().is_empty() {
+            let doc = register_document(
+                conn,
+                &RegisterDocumentInput {
+                    kind: "note".into(),
+                    title: format!("Topic Brief: {title}"),
+                    path: resolved.to_string_lossy().to_string(),
+                    ownership: ownership.clone(),
+                    summary: Some(description.to_string()),
+                },
+            )?;
+            Some(doc.id)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let kw_json = serde_json::to_string(&keywords)?;
+    let sc_json = serde_json::to_string(&slack_channels)?;
+    let kc_json = serde_json::to_string(&key_contacts)?;
+    let il_json = serde_json::to_string(&internal_leads)?;
 
     let id: i64 = if let Some(existing_id) = input.id {
         let sort_order = match input.sort_order {
@@ -378,15 +532,26 @@ pub fn upsert_tracked_topic(
         };
         conn.execute(
             "UPDATE tracked_topics
-             SET slug = ?1, title = ?2, description = ?3, tag_id = ?4, tracking_prompt = ?5,
-                 sources_json = ?6, cadence = ?7, active = ?8, sort_order = ?9,
-                 doc_ownership = ?10, doc_path_override = ?11, doc_id = ?12, updated_at = ?13
-             WHERE id = ?14",
+             SET slug = ?1, title = ?2, kind = ?3, stage = ?4, description = ?5,
+                 keywords_json = ?6, slack_channels_json = ?7, key_contacts_json = ?8,
+                 internal_leads_json = ?9, show_in_lens = ?10, generate_brief = ?11,
+                 tag_id = ?12, tracking_prompt = ?13, sources_json = ?14, cadence = ?15,
+                 active = ?16, sort_order = ?17, doc_ownership = ?18, doc_path_override = ?19,
+                 doc_id = COALESCE(?20, doc_id), updated_at = ?21
+             WHERE id = ?22",
             params![
                 slug,
                 title,
+                kind,
+                stage,
                 description,
-                input.tag_id,
+                kw_json,
+                sc_json,
+                kc_json,
+                il_json,
+                show_in_lens,
+                generate_brief,
+                resolved_tag_id,
                 tracking_prompt,
                 sources_json,
                 cadence,
@@ -394,7 +559,7 @@ pub fn upsert_tracked_topic(
                 sort_order,
                 ownership,
                 override_path,
-                doc.id,
+                doc_id,
                 now,
                 existing_id
             ],
@@ -411,29 +576,48 @@ pub fn upsert_tracked_topic(
                 )
                 .unwrap_or(0),
         };
+        // Note: on slug conflict, preserve user-enabled `generate_brief = 1` if an import sends `false`
+        let preserve_brief: Option<i64> = input.generate_brief.map(|b| if b { 1 } else { 0 });
         conn.execute(
             "INSERT INTO tracked_topics (
-                slug, title, description, tag_id, tracking_prompt, sources_json,
-                cadence, active, sort_order, doc_ownership, doc_path_override, doc_id,
-                created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?13)
+                slug, title, kind, stage, description, keywords_json, slack_channels_json,
+                key_contacts_json, internal_leads_json, show_in_lens, generate_brief,
+                tag_id, tracking_prompt, sources_json, cadence, active, sort_order,
+                doc_ownership, doc_path_override, doc_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)
              ON CONFLICT(slug) DO UPDATE SET
                 title = excluded.title,
-                description = excluded.description,
+                kind = CASE WHEN tracked_topics.kind = 'deal' THEN 'deal' ELSE excluded.kind END,
+                stage = COALESCE(excluded.stage, tracked_topics.stage),
+                description = CASE WHEN excluded.description = '' THEN tracked_topics.description ELSE excluded.description END,
+                keywords_json = CASE WHEN excluded.keywords_json = '[]' THEN tracked_topics.keywords_json ELSE excluded.keywords_json END,
+                slack_channels_json = CASE WHEN excluded.slack_channels_json = '[]' THEN tracked_topics.slack_channels_json ELSE excluded.slack_channels_json END,
+                key_contacts_json = CASE WHEN excluded.key_contacts_json = '[]' THEN tracked_topics.key_contacts_json ELSE excluded.key_contacts_json END,
+                internal_leads_json = CASE WHEN excluded.internal_leads_json = '[]' THEN tracked_topics.internal_leads_json ELSE excluded.internal_leads_json END,
+                show_in_lens = excluded.show_in_lens,
+                generate_brief = CASE WHEN tracked_topics.generate_brief = 1 AND ?22 = 0 THEN 1 ELSE COALESCE(?22, tracked_topics.generate_brief) END,
                 tag_id = COALESCE(excluded.tag_id, tracked_topics.tag_id),
-                tracking_prompt = excluded.tracking_prompt,
+                tracking_prompt = CASE WHEN excluded.tracking_prompt = '' THEN tracked_topics.tracking_prompt ELSE excluded.tracking_prompt END,
                 sources_json = excluded.sources_json,
                 cadence = excluded.cadence,
                 active = excluded.active,
                 doc_ownership = excluded.doc_ownership,
-                doc_path_override = excluded.doc_path_override,
-                doc_id = excluded.doc_id,
+                doc_path_override = COALESCE(excluded.doc_path_override, tracked_topics.doc_path_override),
+                doc_id = COALESCE(excluded.doc_id, tracked_topics.doc_id),
                 updated_at = excluded.updated_at",
             params![
                 slug,
                 title,
+                kind,
+                stage,
                 description,
-                input.tag_id,
+                kw_json,
+                sc_json,
+                kc_json,
+                il_json,
+                show_in_lens,
+                generate_brief,
+                resolved_tag_id,
                 tracking_prompt,
                 sources_json,
                 cadence,
@@ -441,8 +625,9 @@ pub fn upsert_tracked_topic(
                 next_order,
                 ownership,
                 override_path,
-                doc.id,
-                now
+                doc_id,
+                now,
+                preserve_brief
             ],
         )?;
         conn.query_row(
@@ -458,12 +643,12 @@ pub fn upsert_tracked_topic(
         id,
         "",
         title,
-        &format!("{description} {tracking_prompt}"),
-        &format!("topic:{slug} {cadence}"),
+        &format!("{} {} {}", description, tracking_prompt, keywords.join(" ")),
+        &format!("{kind}:{slug} {cadence}"),
     )?;
 
     load_topic_record(conn, managed_docs_dir, id)?
-        .ok_or_else(|| CoreError::Message("Upserted tracked topic missing".into()))
+        .ok_or_else(|| CoreError::Message("Upserted watchlist item missing".into()))
 }
 
 pub fn set_topic_active(
@@ -478,11 +663,11 @@ pub fn set_topic_active(
     )?;
     if updated == 0 {
         return Err(CoreError::Message(format!(
-            "Tracked topic id {topic_id} not found"
+            "Watchlist item id {topic_id} not found"
         )));
     }
     load_topic_record(conn, managed_docs_dir, topic_id)?
-        .ok_or_else(|| CoreError::Message(format!("Tracked topic id {topic_id} not found")))
+        .ok_or_else(|| CoreError::Message(format!("Watchlist item id {topic_id} not found")))
 }
 
 pub fn reorder_tracked_topics(conn: &Connection, ordered_ids: &[i64]) -> Result<()> {
@@ -502,7 +687,7 @@ pub fn delete_tracked_topic(conn: &Connection, topic_id: i64) -> Result<()> {
     let deleted = conn.execute("DELETE FROM tracked_topics WHERE id = ?1", params![topic_id])?;
     if deleted == 0 {
         return Err(CoreError::Message(format!(
-            "Tracked topic id {topic_id} not found"
+            "Watchlist item id {topic_id} not found"
         )));
     }
     conn.execute(
@@ -533,7 +718,9 @@ pub fn upsert_topic_update(
 
     let headline = input.headline.trim();
     if headline.is_empty() {
-        return Err(CoreError::Message("Topic update headline cannot be empty".into()));
+        return Err(CoreError::Message(
+            "Topic update headline cannot be empty".into(),
+        ));
     }
     let delta_note = input.delta_note.as_deref().unwrap_or("").trim();
     let signal_level = validate_signal(input.signal_level.as_deref())?;
@@ -550,8 +737,6 @@ pub fn upsert_topic_update(
     let sources = input.sources.clone().unwrap_or_default();
     let sources_json = serde_json::to_string(&sources)?;
 
-    // For managed topics, atomically write the living `.md` file when `long_markdown` is provided.
-    // For external topics, never overwrite external vault files unexpectedly — only link & index.
     let target_path = PathBuf::from(&topic.resolved_doc_path);
     let mut md_excerpt = String::new();
 
@@ -600,11 +785,10 @@ pub fn upsert_topic_update(
     )?;
 
     conn.execute(
-        "UPDATE tracked_topics SET doc_id = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE tracked_topics SET doc_id = ?1, generate_brief = 1, updated_at = ?2 WHERE id = ?3",
         params![doc_id, created_at, topic.id],
     )?;
 
-    // Refresh FTS5 for this topic with latest structured delta + living markdown excerpt
     let body = format!(
         "{} {} {} {} {}",
         topic.description,
@@ -620,10 +804,9 @@ pub fn upsert_topic_update(
         &date,
         &topic.title,
         &body,
-        &format!("topic:{} {}", topic.slug, signal_level),
+        &format!("{}:{} {}", topic.kind, topic.slug, signal_level),
     )?;
 
-    // Touch latest briefing_day if matching date exists so WAL observers refresh
     conn.execute(
         "UPDATE briefing_days SET updated_at = ?1 WHERE date = ?2",
         params![created_at, date],
@@ -646,23 +829,20 @@ mod tests {
         migrate(&conn).unwrap();
         let docs = tempdir().unwrap();
 
-        // 1. Managed topic
         let managed = upsert_tracked_topic(
             &conn,
             docs.path(),
             &UpsertTrackedTopicInput {
-                id: None,
                 slug: Some("eu-ai-act".into()),
                 title: "EU AI Act Compliance".into(),
+                kind: Some("topic".into()),
                 description: Some("Track GPAI enforcement milestones".into()),
-                tag_id: None,
                 tracking_prompt: Some("Watch EU AI Office guidance and customer compliance asks.".into()),
-                sources_json: None,
                 cadence: Some("daily".into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some("managed".into()),
-                doc_path_override: None,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -696,29 +876,26 @@ mod tests {
         let written = fs::read_to_string(&updated.resolved_doc_path).unwrap();
         assert!(written.contains("Annex IV finalized."));
 
-        // FTS5 finds the tracked topic
         let hits = search_fts(&conn, "Annex IV", None, 10).unwrap();
         assert!(hits.iter().any(|h| h.entity_type == "tracked_topic"));
 
-        // 2. External topic must NEVER overwrite external file
         let ext_file = docs.path().join("obsidian-note.md");
         fs::write(&ext_file, "# My Personal Obsidian Note\nDo not clobber.").unwrap();
         let ext = upsert_tracked_topic(
             &conn,
             docs.path(),
             &UpsertTrackedTopicInput {
-                id: None,
                 slug: Some("rust-local-first".into()),
                 title: "Rust Local-First Architecture".into(),
+                kind: Some("topic".into()),
                 description: Some("SQLite WAL & Tauri patterns".into()),
-                tag_id: None,
                 tracking_prompt: Some("Track SQLite WAL & local-first sync".into()),
-                sources_json: None,
                 cadence: Some("weekly".into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some("external".into()),
                 doc_path_override: Some(ext_file.to_string_lossy().to_string()),
+                ..Default::default()
             },
         )
         .unwrap();

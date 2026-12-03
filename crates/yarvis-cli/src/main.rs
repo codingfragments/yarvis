@@ -6,6 +6,7 @@ use yarvis_core::actions::{
     set_action_status,
 };
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
+use yarvis_core::config::{get_harness_config, import_briefing_config_yaml};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
     open_db,
@@ -87,6 +88,11 @@ enum Commands {
     Topics {
         #[command(subcommand)]
         action: TopicsAction,
+    },
+    /// Manage SQLite briefing configuration (projects/deals, VIP Slack channels, rules)
+    Config {
+        #[command(subcommand)]
+        action: ConfigAction,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp {
@@ -363,6 +369,24 @@ enum TopicsAction {
     },
 }
 
+#[derive(Subcommand, Debug)]
+enum ConfigAction {
+    /// Import a legacy briefing_config.yaml into SQLite (idempotent)
+    ImportYaml {
+        /// Path to briefing_config.yaml (e.g. ~/claude-chats/src/daily/briefing_config.yaml)
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show the current SQLite briefing configuration
+    Show {
+        #[arg(long)]
+        include_inactive: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
 #[derive(ValueEnum, Clone, Debug)]
 enum SeedPreset {
     Demo,
@@ -397,6 +421,60 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let docs = docs_dir.map(|d| expand_tilde(&d));
             yarvis_mcp::run_stdio_server(&db_path, docs.as_deref())?;
         }
+        Commands::Config { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                ConfigAction::ImportYaml { path, json } => {
+                    let rep = import_briefing_config_yaml(&conn, None, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Imported {} -> watchlist={}, vip_channels={}, intel_categories={}, email_patterns={}",
+                            rep.source_path,
+                            rep.watchlist_imported,
+                            rep.vip_channels_imported,
+                            rep.intel_categories_imported,
+                            rep.email_patterns_imported,
+                        );
+                    }
+                }
+                ConfigAction::Show {
+                    include_inactive,
+                    json,
+                } => {
+                    let docs = default_managed_docs_dir();
+                    let cfg = get_harness_config(&conn, &docs, !include_inactive)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&cfg)?);
+                    } else {
+                        println!(
+                            "User:      {} <{}> ({}, {})",
+                            cfg.user_profile.name,
+                            cfg.user_profile.email,
+                            cfg.user_profile.role,
+                            cfg.user_profile.company
+                        );
+                        println!(
+                            "Lookbacks: email={}h slack={}h intel={}d",
+                            cfg.briefing_schedule.email_lookback_hours,
+                            cfg.briefing_schedule.slack_lookback_hours,
+                            cfg.briefing_schedule.intelligence_lookback_days
+                        );
+                        println!(
+                            "Watchlist: {} total ({} deals, {} projects/topics, {} with living briefs)",
+                            cfg.watchlist.len(),
+                            cfg.watchlist.iter().filter(|w| w.kind == "deal").count(),
+                            cfg.watchlist.iter().filter(|w| w.kind != "deal").count(),
+                            cfg.watchlist.iter().filter(|w| w.generate_brief).count(),
+                        );
+                        println!("VIP Slack: {} channel/pattern rules", cfg.vip_slack_channels.len());
+                        println!("Intel cat: {} categories", cfg.intel_search_categories.len());
+                        println!("Auto-file: {} email patterns", cfg.email_auto_file_patterns.len());
+                    }
+                }
+            }
+        }
         Commands::Topics { action } => {
             let conn = open_and_migrate(&db_path)?;
             match action {
@@ -406,22 +484,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     json,
                 } => {
                     let docs = resolve_docs_dir(docs_dir);
-                    let items = list_tracked_topics(&conn, &docs, !all, None, &[])?;
+                    let items = list_tracked_topics(&conn, &docs, !all, false, None, &[])?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&items)?);
                     } else if items.is_empty() {
-                        println!("No tracked topics configured.");
+                        println!("No watchlist items configured.");
                     } else {
                         for t in &items {
                             let state = if t.active { "active" } else { "paused" };
-                            let doc_st = if t.doc_exists { "md:ok" } else { "md:new" };
+                            let brief = if t.generate_brief {
+                                if t.doc_exists { "brief:ok" } else { "brief:new" }
+                            } else {
+                                "routing-only"
+                            };
                             println!(
-                                "{:>3}  [{:<6}] {:<10} {:<28} ({:<7} {doc_st}, {} upd)  {}",
+                                "{:>3}  [{:<6}] {:<7} {:<28} ({:<12}, {} kw, {} upd)  {}",
                                 t.id,
                                 state,
-                                t.cadence,
+                                t.kind,
                                 t.slug,
-                                t.doc_ownership,
+                                brief,
+                                t.keywords.len(),
                                 t.update_count,
                                 t.title
                             );
@@ -443,18 +526,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &conn,
                         &docs,
                         &UpsertTrackedTopicInput {
-                            id: None,
                             slug,
                             title,
+                            kind: Some("topic".into()),
                             description,
-                            tag_id: None,
                             tracking_prompt: prompt,
-                            sources_json: None,
                             cadence: Some(cadence),
                             active: Some(true),
-                            sort_order: None,
+                            generate_brief: Some(true),
                             doc_ownership: Some(ownership),
                             doc_path_override: doc_path,
+                            ..Default::default()
                         },
                     )?;
                     println!(

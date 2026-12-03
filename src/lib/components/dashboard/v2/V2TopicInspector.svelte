@@ -62,9 +62,9 @@
 			<div class="flex items-start justify-between gap-2">
 				<h3 class="text-sm font-semibold text-base-content leading-snug">{topic.title}</h3>
 				<a
-					href="/dashboard/topics?edit={topic.id}"
+					href="/dashboard/config?edit={topic.id}"
 					class="btn btn-xs btn-ghost border border-base-content/15 gap-1 shrink-0 text-base-content/70"
-					title="Configure this topic"
+					title="Configure this watchlist item"
 				>
 					<SlidersHorizontal class="w-3 h-3" />
 					<span>Edit</span>
@@ -91,7 +91,7 @@
 			<div class="flex items-center justify-between gap-2">
 				<span class="text-xs font-semibold text-base-content/85 flex items-center gap-1.5">
 					<FileText class="w-3.5 h-3.5 text-primary" />
-					<span>Living Markdown Brief</span>
+					<span>Rolling Markdown Summary</span>
 				</span>
 				<span
 					class="badge badge-xs font-mono {topic.doc_exists
@@ -113,7 +113,7 @@
 						onclick={() => onOpenDocument(topic.doc_id!, topic.title)}
 					>
 						<FileText class="w-3 h-3" />
-						<span>{topic.doc_exists ? 'Open Brief' : 'Not written yet'}</span>
+						<span>{topic.doc_exists ? 'Open Summary' : 'Not written yet'}</span>
 					</button>
 					{#if topic.doc_exists}
 						<button
