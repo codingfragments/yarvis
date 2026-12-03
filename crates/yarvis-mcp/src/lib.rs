@@ -13,6 +13,7 @@ use yarvis_core::config::get_harness_config;
 use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
 use yarvis_core::docs::{register_document, RegisterDocumentInput};
 use yarvis_core::queries::get_day_overview;
+use yarvis_core::review::get_period_summary;
 use yarvis_core::streams::{
     finish_briefing_run, start_briefing_run, upsert_briefing_day, upsert_email_item,
     upsert_intel_item, upsert_slack_channel, upsert_slack_dm, UpsertBriefingDayInput,
@@ -493,6 +494,20 @@ fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "get_period_summary",
+            "description": "Aggregate multi-day / weekly review metrics across [from_date, to_date]: meetings & hours, per-tag breakdown, completed vs open carried-over actions, answered questions, and Watchlist Executive Deltas. Ideal for weekly summary skills.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["from_date", "to_date"],
+                "properties": {
+                    "from_date": { "type": "string", "description": "Inclusive start date YYYY-MM-DD" },
+                    "to_date": { "type": "string", "description": "Inclusive end date YYYY-MM-DD" },
+                    "tag_ids": { "type": "array", "items": { "type": "integer" }, "description": "Optional tag IDs (OR within namespace, AND across namespaces)" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "upsert_email_item",
             "description": "Create or update a daily email digest item keyed by (date, external_id).",
             "inputSchema": {
@@ -846,6 +861,21 @@ pub fn handle_request_with_docs(
                         .and_then(|c| get_day_overview(&c, date, &[]))
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|ov| text_result(&ov))
+                }
+                "get_period_summary" => {
+                    let from_date = args.get("from_date").and_then(Value::as_str).unwrap_or("");
+                    let to_date = args.get("to_date").and_then(Value::as_str).unwrap_or("");
+                    let tag_ids: Vec<i64> = args
+                        .get("tag_ids")
+                        .and_then(Value::as_array)
+                        .map(|arr| arr.iter().filter_map(Value::as_i64).collect())
+                        .unwrap_or_default();
+                    open_and_migrate(db_path)
+                        .and_then(|c| {
+                            get_period_summary(&c, managed_docs_dir, from_date, to_date, &tag_ids)
+                        })
+                        .map_err(|e| (-32602, e.to_string()))
+                        .and_then(|sum| text_result(&sum))
                 }
                 "upsert_email_item" => {
                     parse_args::<UpsertEmailItemInput>(args).and_then(|input| {

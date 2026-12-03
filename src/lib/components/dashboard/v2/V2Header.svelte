@@ -1,5 +1,6 @@
 <script lang="ts">
 	import {
+		BarChart3,
 		ChevronLeft,
 		ChevronRight,
 		Clock,
@@ -182,6 +183,16 @@
 			<span class="hidden md:inline">Search</span>
 			<kbd class="kbd kbd-xs opacity-60">⌘K</kbd>
 		</button>
+
+		<!-- Weekly / Multi-Day Review link -->
+		<a
+			href="/dashboard/review"
+			class="btn btn-ghost btn-xs border border-base-content/10 gap-1 text-base-content/70 hover:text-primary"
+			title="Multi-day & Weekly Review"
+		>
+			<BarChart3 class="w-3.5 h-3.5" />
+			<span class="hidden lg:inline">Review</span>
+		</a>
 
 		<!-- Briefing Setup link -->
 		<a

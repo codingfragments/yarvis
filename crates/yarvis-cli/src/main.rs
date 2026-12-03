@@ -13,7 +13,9 @@ use yarvis_core::db::{
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
 use yarvis_core::maintenance::{prune_broken_docs, purge_old_data, vacuum_db, PurgeOptions};
+use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
+use yarvis_core::time::today_utc_date;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
 use yarvis_core::tags::{
     list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
@@ -93,6 +95,24 @@ enum Commands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Aggregate multi-day / weekly review rollup (meetings, actions, questions, Watchlist deltas)
+    Review {
+        /// Number of trailing days (used when --from/--to omitted)
+        #[arg(long, default_value_t = 7)]
+        days: i64,
+        /// Explicit inclusive start date (YYYY-MM-DD)
+        #[arg(long)]
+        from: Option<String>,
+        /// Explicit inclusive end date (YYYY-MM-DD)
+        #[arg(long)]
+        to: Option<String>,
+        /// Optional managed Markdown docs directory
+        #[arg(long)]
+        docs_dir: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
     },
     /// Run the stdio MCP server for agent harnesses
     Mcp {
@@ -420,6 +440,57 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Commands::Mcp { docs_dir } => {
             let docs = docs_dir.map(|d| expand_tilde(&d));
             yarvis_mcp::run_stdio_server(&db_path, docs.as_deref())?;
+        }
+        Commands::Review {
+            days,
+            from,
+            to,
+            docs_dir,
+            json,
+        } => {
+            let conn = open_and_migrate(&db_path)?;
+            let docs = resolve_docs_dir(docs_dir);
+            let to_str = to.unwrap_or_else(today_utc_date);
+            let from_str = match from {
+                Some(f) => f,
+                None => {
+                    let end = chrono::NaiveDate::parse_from_str(&to_str, "%Y-%m-%d")?;
+                    let span = days.max(1) - 1;
+                    (end - chrono::Duration::days(span))
+                        .format("%Y-%m-%d")
+                        .to_string()
+                }
+            };
+            let sum = get_period_summary(&conn, &docs, &from_str, &to_str, &[])?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&sum)?);
+            } else {
+                let hrs = sum.stats.total_meeting_minutes as f64 / 60.0;
+                println!("Review {} .. {} ({} briefed days)", sum.from_date, sum.to_date, sum.stats.days_covered);
+                println!(
+                    "Meetings:  {} ({:.1}h, {} external) | Conflicts open: {}",
+                    sum.stats.total_meetings, hrs, sum.stats.external_meetings, sum.stats.conflicts_unresolved
+                );
+                println!(
+                    "Actions:   {} completed | {} open carryover | Questions answered: {}",
+                    sum.stats.actions_completed, sum.stats.actions_open_carryover, sum.stats.questions_answered
+                );
+                println!("Deltas:    {} watchlist updates", sum.stats.topic_deltas_count);
+                if !sum.by_tag.is_empty() {
+                    println!("\nTop Deals / Projects / Topics:");
+                    for row in sum.by_tag.iter().take(8) {
+                        println!(
+                            "  {:<26} {:>2} mtgs ({:>4.1}h)  open={}  done={}  deltas={}",
+                            format!("{}:{}", row.namespace, row.slug),
+                            row.meeting_count,
+                            row.meeting_minutes as f64 / 60.0,
+                            row.open_actions,
+                            row.completed_actions,
+                            row.topic_deltas
+                        );
+                    }
+                }
+            }
         }
         Commands::Config { action } => {
             let conn = open_and_migrate(&db_path)?;

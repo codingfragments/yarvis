@@ -4809,6 +4809,7 @@ dependencies = [
 name = "yarvis-cli"
 version = "0.9.0"
 dependencies = [
+ "chrono",
  "clap",
  "serde_json",
  "yarvis-core",

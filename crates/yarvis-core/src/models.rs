@@ -427,3 +427,78 @@ pub struct DayOverviewResponse {
     pub selected_date: Option<String>,
     pub overview: Option<DayOverview>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeriodReviewStats {
+    pub days_covered: i64,
+    pub total_meetings: i64,
+    pub total_meeting_minutes: i64,
+    pub external_meetings: i64,
+    pub actions_completed: i64,
+    pub actions_open_carryover: i64,
+    pub questions_answered: i64,
+    pub topic_deltas_count: i64,
+    pub emails_act_today: i64,
+    pub conflicts_unresolved: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TagBreakdownRow {
+    pub tag_id: i64,
+    pub namespace: String,
+    pub slug: String,
+    pub label: String,
+    pub color: Option<String>,
+    pub meeting_count: i64,
+    pub meeting_minutes: i64,
+    pub open_actions: i64,
+    pub completed_actions: i64,
+    pub topic_deltas: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewMeetingRow {
+    pub id: i64,
+    pub date: String,
+    pub title: String,
+    pub start_at: String,
+    pub end_at: String,
+    pub duration_minutes: i64,
+    pub event_type: String,
+    pub external_attendee_count: i64,
+    pub deep_brief_subjects: Vec<String>,
+    pub has_conflict: bool,
+    pub tags: Vec<TagBadge>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ReviewTopicDeltaRow {
+    pub update_id: i64,
+    pub topic_id: i64,
+    pub topic_slug: String,
+    pub topic_title: String,
+    pub doc_id: Option<i64>,
+    pub doc_exists: bool,
+    pub date: String,
+    pub headline: String,
+    pub delta_note: String,
+    pub bullets: Vec<String>,
+    pub signal_level: String,
+    pub sources: Vec<TopicSourceLink>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PeriodSummary {
+    pub from_date: String,
+    pub to_date: String,
+    pub active_tag_ids: Vec<i64>,
+    pub all_tags: Vec<TagRecord>,
+    pub stats: PeriodReviewStats,
+    pub by_tag: Vec<TagBreakdownRow>,
+    pub completed_actions: Vec<ActionItemPreview>,
+    pub open_carryover_actions: Vec<ActionItemPreview>,
+    pub topic_deltas: Vec<ReviewTopicDeltaRow>,
+    pub answered_questions: Vec<QuestionPreview>,
+    pub meetings: Vec<ReviewMeetingRow>,
+}

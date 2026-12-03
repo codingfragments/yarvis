@@ -516,3 +516,73 @@ export interface YamlImportReportV2 {
 	intel_categories_imported: number;
 	email_patterns_imported: number;
 }
+
+export interface PeriodReviewStatsV2 {
+	days_covered: number;
+	total_meetings: number;
+	total_meeting_minutes: number;
+	external_meetings: number;
+	actions_completed: number;
+	actions_open_carryover: number;
+	questions_answered: number;
+	topic_deltas_count: number;
+	emails_act_today: number;
+	conflicts_unresolved: number;
+}
+
+export interface TagBreakdownRowV2 {
+	tag_id: number;
+	namespace: string;
+	slug: string;
+	label: string;
+	color: string | null;
+	meeting_count: number;
+	meeting_minutes: number;
+	open_actions: number;
+	completed_actions: number;
+	topic_deltas: number;
+}
+
+export interface ReviewMeetingRowV2 {
+	id: number;
+	date: string;
+	title: string;
+	start_at: string;
+	end_at: string;
+	duration_minutes: number;
+	event_type: string;
+	external_attendee_count: number;
+	deep_brief_subjects: string[];
+	has_conflict: boolean;
+	tags: TagBadgeV2[];
+}
+
+export interface ReviewTopicDeltaRowV2 {
+	update_id: number;
+	topic_id: number;
+	topic_slug: string;
+	topic_title: string;
+	doc_id: number | null;
+	doc_exists: boolean;
+	date: string;
+	headline: string;
+	delta_note: string;
+	bullets: string[];
+	signal_level: 'quiet' | 'notable' | 'action_needed' | string;
+	sources: TopicSourceLinkV2[];
+	created_at: string;
+}
+
+export interface PeriodSummaryV2 {
+	from_date: string;
+	to_date: string;
+	active_tag_ids: number[];
+	all_tags: TagRecordV2[];
+	stats: PeriodReviewStatsV2;
+	by_tag: TagBreakdownRowV2[];
+	completed_actions: ActionItemPreviewV2[];
+	open_carryover_actions: ActionItemPreviewV2[];
+	topic_deltas: ReviewTopicDeltaRowV2[];
+	answered_questions: QuestionPreviewV2[];
+	meetings: ReviewMeetingRowV2[];
+}

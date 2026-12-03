@@ -464,11 +464,33 @@ pub fn upsert_tracked_topic(
 
     let now = now_utc();
 
+    // If creating/upserting by slug (no explicit id), check whether this slug already exists
+    // so enriching an existing `deal` from an initiative/project never spawns a duplicate `topic:<slug>` tag.
+    let existing_by_slug: Option<(String, Option<i64>)> = if input.id.is_none() {
+        conn.query_row(
+            "SELECT kind, tag_id FROM tracked_topics WHERE slug = ?1",
+            params![slug],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
+        )
+        .optional()?
+    } else {
+        None
+    };
+
+    let effective_kind = match existing_by_slug {
+        Some((ref existing_kind, _)) if existing_kind == "deal" => "deal".to_string(),
+        _ => kind,
+    };
+
     // Resolve or auto-create matching tag (`deal:<slug>` for deals, `topic:<slug>` for projects/topics)
     let resolved_tag_id = match input.tag_id {
         Some(tid) => Some(tid),
         None => {
-            let tag_ns = if kind == "deal" { "deal" } else { "topic" };
+            let tag_ns = if effective_kind == "deal" {
+                "deal"
+            } else {
+                "topic"
+            };
             let tag_meta = stage
                 .as_ref()
                 .map(|s| serde_json::json!({ "stage": s }).to_string());
@@ -542,7 +564,7 @@ pub fn upsert_tracked_topic(
             params![
                 slug,
                 title,
-                kind,
+                effective_kind,
                 stage,
                 description,
                 kw_json,
@@ -608,7 +630,7 @@ pub fn upsert_tracked_topic(
             params![
                 slug,
                 title,
-                kind,
+                effective_kind,
                 stage,
                 description,
                 kw_json,
@@ -644,7 +666,7 @@ pub fn upsert_tracked_topic(
         "",
         title,
         &format!("{} {} {}", description, tracking_prompt, keywords.join(" ")),
-        &format!("{kind}:{slug} {cadence}"),
+        &format!("{effective_kind}:{slug} {cadence}"),
     )?;
 
     load_topic_record(conn, managed_docs_dir, id)?
