@@ -10,6 +10,7 @@ import type {
 	DocumentContentV2,
 	HarnessConfigV2,
 	HarnessRulesInputV2,
+	PeriodSummaryV2,
 	QuestionPreviewV2,
 	SearchHitV2,
 	SeedReportV2,
@@ -36,6 +37,22 @@ export async function getDayOverview(
 		dbPath,
 		managedDocsDir: managedDocsDir ?? null,
 		date: date ?? null,
+		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
+	});
+}
+
+export async function getPeriodSummary(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	fromDate: string,
+	toDate: string,
+	tagIds?: number[]
+): Promise<PeriodSummaryV2> {
+	return invoke<PeriodSummaryV2>('dashboard_v2_period_summary', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		fromDate,
+		toDate,
 		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
 	});
 }

@@ -6,6 +6,8 @@
 		Check,
 		Clock,
 		FileText,
+		LayoutGrid,
+		List,
 		MapPin,
 		MessageSquare,
 		Users,
@@ -17,7 +19,10 @@
 		CalendarEventPreviewV2,
 		ConflictRecordV2
 	} from '$lib/types/dashboardV2';
+	import V2CalendarGrid from './V2CalendarGrid.svelte';
 	import V2TagPills from './V2TagPills.svelte';
+
+	const VIEW_MODE_KEY = 'yarvis.dashboardV2.calendarViewMode';
 
 	interface Props {
 		calendarSummary: string;
@@ -56,8 +61,24 @@
 	}: Props = $props();
 
 	let nowMs = $state(Date.now());
+	let viewMode = $state<'agenda' | 'grid'>('agenda');
+
+	function setViewMode(mode: 'agenda' | 'grid') {
+		viewMode = mode;
+		try {
+			localStorage.setItem(VIEW_MODE_KEY, mode);
+		} catch {
+			// Ignore storage errors
+		}
+	}
 
 	onMount(() => {
+		try {
+			const saved = localStorage.getItem(VIEW_MODE_KEY);
+			if (saved === 'grid' || saved === 'agenda') viewMode = saved;
+		} catch {
+			// Ignore storage errors
+		}
 		const timer = setInterval(() => {
 			nowMs = Date.now();
 		}, 30_000);
@@ -158,15 +179,44 @@
 </script>
 
 <div class="flex flex-col gap-3 max-w-4xl">
-	<!-- Calendar summary strip -->
-	{#if calendarSummary && !hasActiveFilters}
-		<div
-			class="rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2 text-xs text-base-content/75 flex items-center justify-between gap-3"
-		>
-			<span>{calendarSummary}</span>
-			<span class="font-mono text-base-content/50 shrink-0">{displayZoneShort}</span>
+	<!-- Calendar summary + Agenda | Day Grid toggle bar -->
+	<div class="flex items-center justify-between gap-3 flex-wrap">
+		{#if calendarSummary && !hasActiveFilters}
+			<div
+				class="flex-1 min-w-0 rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2 text-xs text-base-content/75 flex items-center justify-between gap-3"
+			>
+				<span class="truncate">{calendarSummary}</span>
+				<span class="font-mono text-base-content/50 shrink-0">{displayZoneShort}</span>
+			</div>
+		{:else}
+			<div class="text-xs font-mono text-base-content/50">
+				{events.length} event{events.length === 1 ? '' : 's'} · {displayZoneShort}
+			</div>
+		{/if}
+
+		<div class="join shrink-0" role="group" aria-label="Calendar view mode">
+			<button
+				type="button"
+				class="btn btn-xs join-item gap-1 {viewMode === 'agenda'
+					? 'btn-primary'
+					: 'btn-ghost border border-base-content/15 text-base-content/70'}"
+				onclick={() => setViewMode('agenda')}
+			>
+				<List class="w-3 h-3" />
+				<span>Agenda</span>
+			</button>
+			<button
+				type="button"
+				class="btn btn-xs join-item gap-1 {viewMode === 'grid'
+					? 'btn-primary'
+					: 'btn-ghost border border-base-content/15 text-base-content/70'}"
+				onclick={() => setViewMode('grid')}
+			>
+				<LayoutGrid class="w-3 h-3" />
+				<span>Day Grid</span>
+			</button>
 		</div>
-	{/if}
+	</div>
 
 	<!-- Always-visible Unresolved Conflicts Banner (never hidden collapsed) -->
 	{#if unresolvedConflicts.length > 0}
@@ -233,7 +283,7 @@
 		</div>
 	{/if}
 
-	<!-- Agenda Timeline -->
+	<!-- Agenda Timeline OR Proportional Day Grid -->
 	{#if events.length === 0}
 		<div
 			class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between"
@@ -249,6 +299,18 @@
 				</button>
 			{/if}
 		</div>
+	{:else if viewMode === 'grid'}
+		<V2CalendarGrid
+			{events}
+			{selectedEventId}
+			{inspectorOpen}
+			{highlightedItem}
+			{displayZone}
+			isToday={isTodayInDisplayZone}
+			{nowMs}
+			{nowClockLabel}
+			{onInspectEvent}
+		/>
 	{:else}
 		<div class="flex flex-col gap-1.5">
 			{#each timelineRows as row (row.key)}
