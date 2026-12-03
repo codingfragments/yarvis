@@ -132,7 +132,38 @@ pub fn get_day_overview_with_docs_dir(
     tag_ids: &[i64],
 ) -> Result<Option<DayOverview>> {
     let target_date: Option<String> = match date {
-        Some(d) if !d.trim().is_empty() => Some(d.trim().to_string()),
+        Some(d) if !d.trim().is_empty() => {
+            let requested = d.trim();
+            // Exact match first; otherwise prefer the most recent day <= requested (so staging
+            // tomorrow's meetings never hijacks startup away from today), else latest available.
+            let exact: Option<String> = conn
+                .query_row(
+                    "SELECT date FROM briefing_days WHERE date = ?1",
+                    params![requested],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match exact {
+                Some(found) => Some(found),
+                None => {
+                    let prev_or_eq: Option<String> = conn
+                        .query_row(
+                            "SELECT MAX(date) FROM briefing_days WHERE date <= ?1",
+                            params![requested],
+                            |r| r.get(0),
+                        )
+                        .optional()?
+                        .flatten();
+                    match prev_or_eq {
+                        Some(found) => Some(found),
+                        None => conn
+                            .query_row("SELECT MAX(date) FROM briefing_days", [], |r| r.get(0))
+                            .optional()?
+                            .flatten(),
+                    }
+                }
+            }
+        }
         _ => conn
             .query_row("SELECT MAX(date) FROM briefing_days", [], |r| r.get(0))
             .optional()?
@@ -764,5 +795,39 @@ mod tests {
             .unwrap();
         assert!(ov.all_tags.len() >= 80);
         assert!(ov.counts.active_day_tags >= 40);
+    }
+
+    #[test]
+    fn requesting_today_prefers_today_over_staged_tomorrow() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        let docs = tempdir().unwrap();
+
+        seed_demo(
+            &conn,
+            docs.path(),
+            &SeedDemoOpts {
+                days: 3, // 2026-12-01, 2026-12-02, 2026-12-03
+                tags: 40,
+                write_sample_docs: false,
+                reset: true,
+                anchor_date: Some("2026-12-03".into()),
+            },
+        )
+        .unwrap();
+
+        // Requesting today (2026-12-02) returns today even though tomorrow (2026-12-03) exists
+        let today = get_day_overview(&conn, Some("2026-12-02"), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(today.day.date, "2026-12-02");
+
+        // Deleting today and still requesting 2026-12-02 falls back to yesterday (2026-12-01), NOT tomorrow
+        conn.execute("DELETE FROM briefing_days WHERE date = '2026-12-02'", [])
+            .unwrap();
+        let fallback = get_day_overview(&conn, Some("2026-12-02"), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(fallback.day.date, "2026-12-01");
     }
 }

@@ -4,7 +4,7 @@
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { isTauri, openUrl } from '$lib/services/tauri';
-	import { resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import { resolveDisplayTimeZone, todayDateInZone } from '$lib/dashboard/timezone';
 	import type { SearchHitV2 } from '$lib/types/dashboardV2';
 	import MarkdownViewer from '$lib/components/dashboard/MarkdownViewer.svelte';
 	import V2Header from '$lib/components/dashboard/v2/V2Header.svelte';
@@ -26,6 +26,8 @@
 	const displayTz = $derived(
 		resolveDisplayTimeZone(settings.current.timezone_mode, settings.current.pinned_timezone)
 	);
+	const todayStr = $derived(todayDateInZone(displayTz.zone));
+	const isTodayDate = $derived(store.selectedDate === todayStr);
 
 	const latestRun = $derived(store.overview?.runs[0] ?? null);
 
@@ -63,7 +65,7 @@
 		if (dbPath === watchedPath) return;
 		watchedPath = dbPath;
 
-		void store.load(dbPath, null, docsDir);
+		void store.load(dbPath, todayStr, docsDir);
 		stopWatch?.();
 		void store.startWatching(dbPath).then((unsub) => {
 			stopWatch = unsub;
@@ -153,7 +155,7 @@
 			selectedDate={store.selectedDate}
 			canGoPrev={store.canGoPrev}
 			canGoNext={store.canGoNext}
-			isLatestDate={store.isLatestDate}
+			{isTodayDate}
 			{latestRun}
 			status={store.status}
 			{displayTz}
@@ -163,7 +165,7 @@
 			rightRailOpen={store.rightRailOpen}
 			onPrevDate={() => void store.prevDate()}
 			onNextDate={() => void store.nextDate()}
-			onGoToLatest={() => void store.goToLatest()}
+			onGoToToday={() => void store.goToToday(todayStr)}
 			onToggleTimezoneMode={() => void toggleTimezoneMode()}
 			onOpenSearch={() => (paletteOpen = true)}
 			onRefresh={() => void handleRefresh()}

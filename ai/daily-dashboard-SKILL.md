@@ -1,7 +1,7 @@
 ---
 name: daily-dashboard
-version: 2.5.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via the `yarvis mcp` server (typed domain tools, live SQLite configuration via `get_harness_config`, and embedded `yarvis://docs/*` workflow docs). Invoked ONLY by the explicit slash command /daily-dashboard — never auto-triggered. Supports optional arguments: force=morning|update (override automatic run-type detection), date=YYYY-MM-DD (default: today UTC). Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.6.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via the `yarvis mcp` server (typed domain tools, live SQLite configuration via `get_harness_config`, and embedded `yarvis://docs/*` workflow docs). Invoked ONLY by the explicit slash command /daily-dashboard — never auto-triggered. Supports optional arguments: force=morning|update (override automatic run-type detection), date=YYYY-MM-DD (default: today in user's current local timezone), tz=IANA_TZ (override active local timezone when traveling). Scans both today AND tomorrow in the active timezone so cross-timezone meetings are never missed. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
 # daily-dashboard Skill (v2 — `yarvis mcp`)
@@ -19,7 +19,8 @@ Synthesizes and updates your daily briefing directly into Yarvis’s local **SQL
 | Argument | Default | Description |
 |---|---|---|
 | `force={type}` | *(auto-detect)* | Override run type: `morning` (full daily synthesis) or `update` (midday/incremental delta). |
-| `date={YYYY-MM-DD}` | *(today UTC)* | Logical briefing date to populate. |
+| `date={YYYY-MM-DD}` | *(today in active local TZ)* | Logical briefing date to populate (determined in the user’s current local timezone, **not** UTC). |
+| `tz={IANA_TZ}` | *(detected local TZ / `user_profile.timezone`)* | Optional timezone override when traveling (e.g. `America/Los_Angeles`, `Europe/Berlin`). |
 
 Example invocations:
 ```
@@ -90,8 +91,13 @@ For each question returned by `list_answered_questions(include_processed: false)
 
 Gather external signals (in parallel subagents when available, otherwise sequential waves). **All timestamps extracted from external tools must retain their timezone offset (RFC 3339)** — `yarvis mcp` normalizes them to canonical UTC (`Z`) and rejects naive datetimes.
 
-### 1. Calendar (Morning & Update)
-- Fetch all events for `date` via Google Calendar MCP: `id` (use as `external_id`), `summary`, `start`/`end` (offset-bearing ISO-8601), `location`, `hangoutLink`/Zoom URL, `htmlLink`, attached doc URLs, and **full `attendees[]`** (`displayName`, `email`, `responseStatus` → `accepted | tentative | declined | needs_action`, `organizer`, external vs internal domain, role/company from memory or context).
+### 1. Calendar (Morning & Update — Always Active Local TZ + 2-Day Window!)
+- **Timezone & 2-day scan rule (CRITICAL — prevents missed meetings when traveling):**
+  1. Determine the user’s **active local timezone** (`tz=` override if supplied, else current OS/travel timezone, falling back to `get_harness_config().user_profile.timezone`). Derive logical `today` (`YYYY-MM-DD`) and `tomorrow` (`today + 1d`) in that **active local timezone** — NEVER in UTC.
+  2. Query Google Calendar across **BOTH today AND tomorrow** in the active local timezone (`timeMin = <today>T00:00:00<local_offset>` through `timeMax = <tomorrow>T23:59:59<local_offset>`, a full 48-hour window so evening US / early EU meetings never fall off a UTC date boundary).
+  3. Bucket each event’s logical **`date`** field (`YYYY-MM-DD`) by converting its `start_at` into the **active local timezone** (e.g. a `19:00 PST` dinner on Dec 3 gets `date = "2026-12-03"` even though its normalized UTC `start_at` is `"2026-12-04T03:00:00Z"`).
+  4. Upsert **today’s events under `today`** AND **tomorrow’s events under `tomorrow`** (including conflicts and relinked deep briefs for both days) so late-evening meetings are never dropped and tomorrow is already staged in the Yarvis Date Picker!
+- Extract for every event: `id` (use as `external_id`), `summary`, `start`/`end` (offset-bearing RFC 3339 — `yarvis mcp` normalizes to UTC `Z`), `location`, `hangoutLink`/Zoom URL, `htmlLink`, attached doc URLs, and **full `attendees[]`** (`displayName`, `email`, `responseStatus` → `accepted | tentative | declined | needs_action`, `organizer`, external vs internal domain, role/company from memory or context).
 - Detect overlapping events → record via `upsert_conflict`.
 - **Meeting Preps & Deep Briefs (Company / Candidate Meetings):**
   1. **Meeting Preps:** Check `~/claude-chats/briefings/` (matching today’s date) and `~/.yarvis/docs/` for prep `.md` files. Register any match via `register_document(kind: "prep", ownership: "external" | "managed", path: "<full-path>")` and pass `prep_doc_id` on `upsert_calendar_event`.
@@ -107,7 +113,8 @@ Gather external signals (in parallel subagents when available, otherwise sequent
      - If an interview candidate has no file in `~/claude-chats/people-brief/` on a `morning` run, synthesize a concise brief into `~/.yarvis/docs/briefs/YYYY-MM-DD-candidate-<slug>.md`, register with `ownership: "managed"`, and link via `upsert_deep_brief`.
 
 ### 2. Email (Morning & Update)
-- Morning: `is:unread to:me`, `is:important is:unread`, `is:starred is:unread` (lookback window from config, default 24h).
+- Anchor lookback windows strictly to the current instant (`now - email_lookback_hours`, never midnight UTC) so timezone shifts never clip messages.
+- Morning: `is:unread to:me`, `is:important is:unread`, `is:starred is:unread` (lookback window from `get_harness_config().briefing_schedule.email_lookback_hours`, default 24h).
 - Update: fetch only messages newer than the latest run’s `completed_at`.
 - Classify each deduplicated thread into `bucket: "act_today" | "fyi"` with a direct Gmail deep link (`https://mail.google.com/mail/u/0/#all/<message_id>`).
 

@@ -560,6 +560,11 @@ export function getDashboardV2Store() {
 			await this.selectDate(availableDates[0]);
 		},
 
+		async goToToday(todayStr: string) {
+			if (!activeDbPath) return;
+			await this.load(activeDbPath, todayStr, activeDocsDir);
+		},
+
 		async seedDemo(dbPath: string, managedDocsDir: string, reset = false) {
 			if (!isTauri()) return;
 			seeding = true;

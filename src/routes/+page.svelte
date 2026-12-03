@@ -22,7 +22,7 @@
 	import * as v2Service from '$lib/services/dashboardV2';
 	import { isTauri } from '$lib/services/tauri';
 	import { fmtMinutesAway, liveMinutesAway, staleness } from '$lib/dashboard/format';
-	import { formatUtcTime, resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import { formatUtcTime, resolveDisplayTimeZone, todayDateInZone } from '$lib/dashboard/timezone';
 	import type { ActionItemPreviewV2, DayOverviewV2 } from '$lib/types/dashboardV2';
 
 	const settings = getSettingsStore();
@@ -83,7 +83,12 @@
 
 	async function loadHome() {
 		try {
-			const res = await v2Service.getDayOverview(dbPath, null, [], docsDir);
+			const res = await v2Service.getDayOverview(
+				dbPath,
+				todayDateInZone(displayTz.zone),
+				[],
+				docsDir
+			);
 			overview = res.overview;
 			loadError = null;
 		} catch (e) {
@@ -96,7 +101,12 @@
 	async function softRefreshHome() {
 		if (!isTauri() || !settings.loaded) return;
 		try {
-			const res = await v2Service.getDayOverview(dbPath, null, [], docsDir);
+			const res = await v2Service.getDayOverview(
+				dbPath,
+				todayDateInZone(displayTz.zone),
+				[],
+				docsDir
+			);
 			overview = res.overview;
 			loadError = null;
 		} catch {
