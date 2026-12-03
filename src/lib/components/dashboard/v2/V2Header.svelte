@@ -23,7 +23,7 @@
 		selectedDate: string | null;
 		canGoPrev: boolean;
 		canGoNext: boolean;
-		isLatestDate: boolean;
+		isTodayDate: boolean;
 		latestRun: BriefingRunV2 | null;
 		status: DbStatus | null;
 		displayTz: ResolvedDisplayTimeZone;
@@ -33,7 +33,7 @@
 		rightRailOpen: boolean;
 		onPrevDate: () => void;
 		onNextDate: () => void;
-		onGoToLatest: () => void;
+		onGoToToday: () => void;
 		onToggleTimezoneMode: () => void;
 		onOpenSearch: () => void;
 		onRefresh: () => void;
@@ -44,7 +44,7 @@
 		selectedDate,
 		canGoPrev,
 		canGoNext,
-		isLatestDate,
+		isTodayDate,
 		latestRun,
 		status,
 		displayTz,
@@ -54,7 +54,7 @@
 		rightRailOpen,
 		onPrevDate,
 		onNextDate,
-		onGoToLatest,
+		onGoToToday,
 		onToggleTimezoneMode,
 		onOpenSearch,
 		onRefresh,
@@ -106,14 +106,14 @@
 			</button>
 		</div>
 
-		{#if selectedDate && !isLatestDate}
+		{#if selectedDate && !isTodayDate}
 			<button
 				type="button"
 				class="btn btn-xs btn-primary btn-outline"
-				onclick={onGoToLatest}
-				title="Jump to latest briefing day"
+				onclick={onGoToToday}
+				title="Jump to today ({displayTz.shortName})"
 			>
-				Latest
+				Today
 			</button>
 		{/if}
 	</div>

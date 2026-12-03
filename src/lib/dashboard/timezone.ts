@@ -106,3 +106,17 @@ export function formatLogicalDate(dateStr: string | null | undefined): string {
 		timeZone: 'UTC'
 	}).format(utcMidday);
 }
+
+/** Return today's YYYY-MM-DD logical date in the active display timezone. */
+export function todayDateInZone(zone: string, refDate: Date = new Date()): string {
+	try {
+		return new Intl.DateTimeFormat('en-CA', {
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+			timeZone: zone
+		}).format(refDate);
+	} catch {
+		return refDate.toISOString().slice(0, 10);
+	}
+}
