@@ -1,26 +1,16 @@
--- Migration 0004: Harness Configuration (Projects/Deals, VIP Slack Channels, Rules & Lookbacks)
+-- Migration 0004: Unify Watchlist (Deals, Projects & Topics) on tracked_topics + VIP Slack & Harness Rules
 
-CREATE TABLE IF NOT EXISTS harness_projects (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    slug TEXT NOT NULL UNIQUE,
-    name TEXT NOT NULL,
-    kind TEXT NOT NULL DEFAULT 'project'
-        CHECK (kind IN ('deal', 'project', 'initiative')),
-    stage TEXT,
-    keywords_json TEXT NOT NULL DEFAULT '[]',
-    slack_channels_json TEXT NOT NULL DEFAULT '[]',
-    key_contacts_json TEXT NOT NULL DEFAULT '[]',
-    internal_leads_json TEXT NOT NULL DEFAULT '[]',
-    tag_id INTEGER REFERENCES tags(id) ON DELETE SET NULL,
-    show_in_lens INTEGER NOT NULL DEFAULT 1,
-    active INTEGER NOT NULL DEFAULT 1,
-    sort_order INTEGER NOT NULL DEFAULT 0,
-    notes TEXT NOT NULL DEFAULT '',
-    created_at TEXT NOT NULL,           -- Canonical UTC RFC3339 (Z)
-    updated_at TEXT NOT NULL            -- Canonical UTC RFC3339 (Z)
-);
-CREATE INDEX IF NOT EXISTS idx_harness_projects_active_kind
-    ON harness_projects(active DESC, kind ASC, sort_order ASC, name ASC);
+ALTER TABLE tracked_topics ADD COLUMN kind TEXT NOT NULL DEFAULT 'topic';
+ALTER TABLE tracked_topics ADD COLUMN stage TEXT;
+ALTER TABLE tracked_topics ADD COLUMN keywords_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tracked_topics ADD COLUMN slack_channels_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tracked_topics ADD COLUMN key_contacts_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tracked_topics ADD COLUMN internal_leads_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE tracked_topics ADD COLUMN show_in_lens INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE tracked_topics ADD COLUMN generate_brief INTEGER NOT NULL DEFAULT 1;
+
+CREATE INDEX IF NOT EXISTS idx_tracked_topics_brief_active
+    ON tracked_topics(active DESC, generate_brief DESC, sort_order ASC, id ASC);
 
 CREATE TABLE IF NOT EXISTS vip_slack_channels (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

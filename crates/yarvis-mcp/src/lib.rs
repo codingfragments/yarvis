@@ -592,11 +592,12 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "list_tracked_topics",
-            "description": "List user-configured Tracked Topics with tracking_prompt, watched sources, cadence, doc_ownership, resolved_doc_path, and latest_update.",
+            "description": "List unified Watchlist items (Deals, Projects & Topics) with keywords, Slack matchers, tracking_prompt, cadence, doc_ownership, resolved_doc_path, and latest_update. Defaults to briefs_only=true (items with living brief generation enabled).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "active_only": { "type": "boolean", "default": true },
+                    "briefs_only": { "type": "boolean", "default": true },
                     "cadence": { "type": "string", "enum": ["every_run", "daily", "weekly", "on_demand"] }
                 },
                 "additionalProperties": false
@@ -685,7 +686,7 @@ pub fn handle_request_with_docs(
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     open_and_migrate(db_path)
-                        .and_then(|c| get_harness_config(&c, !include_inactive))
+                        .and_then(|c| get_harness_config(&c, managed_docs_dir, !include_inactive))
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|cfg| text_result(&cfg))
                 }
@@ -881,10 +882,21 @@ pub fn handle_request_with_docs(
                         .get("active_only")
                         .and_then(Value::as_bool)
                         .unwrap_or(true);
+                    let briefs_only = args
+                        .get("briefs_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
                     let cadence = args.get("cadence").and_then(Value::as_str);
                     open_and_migrate(db_path)
                         .and_then(|c| {
-                            list_tracked_topics(&c, managed_docs_dir, active_only, cadence, &[])
+                            list_tracked_topics(
+                                &c,
+                                managed_docs_dir,
+                                active_only,
+                                briefs_only,
+                                cadence,
+                                &[],
+                            )
                         })
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|items| text_result(&items))
@@ -1287,18 +1299,16 @@ mod tests {
             &conn,
             &docs_dir,
             &yarvis_core::topics::UpsertTrackedTopicInput {
-                id: None,
                 slug: Some("ai-policy".into()),
                 title: "AI Policy".into(),
+                kind: Some("topic".into()),
                 description: Some("Watch regulatory updates".into()),
-                tag_id: None,
                 tracking_prompt: Some("Track AI policy shifts".into()),
-                sources_json: None,
                 cadence: Some("daily".into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some("managed".into()),
-                doc_path_override: None,
+                ..Default::default()
             },
         )
         .unwrap();

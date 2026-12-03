@@ -286,6 +286,11 @@ export interface IntelPreviewV2 {
 	tags: TagBadgeV2[];
 }
 
+export interface SlackMatcherV2 {
+	matcher_type: 'name' | 'pattern' | 'id' | string;
+	value: string;
+}
+
 export interface TopicSourceLinkV2 {
 	label: string;
 	url: string;
@@ -308,7 +313,15 @@ export interface TrackedTopicRecordV2 {
 	id: number;
 	slug: string;
 	title: string;
+	kind: 'deal' | 'project' | 'topic' | string;
+	stage: string | null;
 	description: string;
+	keywords: string[];
+	slack_channels: SlackMatcherV2[];
+	key_contacts: string[];
+	internal_leads: string[];
+	show_in_lens: boolean;
+	generate_brief: boolean;
 	tag_id: number | null;
 	tag: TagBadgeV2 | null;
 	tracking_prompt: string;
@@ -336,7 +349,15 @@ export interface UpsertTrackedTopicInputV2 {
 	id?: number | null;
 	slug?: string | null;
 	title: string;
+	kind?: string | null;
+	stage?: string | null;
 	description?: string | null;
+	keywords?: string[] | null;
+	slack_channels?: SlackMatcherV2[] | null;
+	key_contacts?: string[] | null;
+	internal_leads?: string[] | null;
+	show_in_lens?: boolean | null;
+	generate_brief?: boolean | null;
 	tag_id?: number | null;
 	tracking_prompt?: string | null;
 	sources_json?: string | null;
@@ -413,46 +434,6 @@ export interface DbUpdatedPayload {
 	detected_at: string;
 }
 
-export interface SlackMatcherV2 {
-	matcher_type: 'name' | 'pattern' | 'id' | string;
-	value: string;
-}
-
-export interface HarnessProjectV2 {
-	id: number;
-	slug: string;
-	name: string;
-	kind: 'deal' | 'project' | 'initiative' | string;
-	stage: string | null;
-	keywords: string[];
-	slack_channels: SlackMatcherV2[];
-	key_contacts: string[];
-	internal_leads: string[];
-	tag_id: number | null;
-	show_in_lens: boolean;
-	active: boolean;
-	sort_order: number;
-	notes: string;
-	created_at: string;
-	updated_at: string;
-}
-
-export interface UpsertProjectInputV2 {
-	id?: number | null;
-	slug?: string | null;
-	name: string;
-	kind?: string | null;
-	stage?: string | null;
-	keywords?: string[] | null;
-	slack_channels?: SlackMatcherV2[] | null;
-	key_contacts?: string[] | null;
-	internal_leads?: string[] | null;
-	show_in_lens?: boolean | null;
-	active?: boolean | null;
-	sort_order?: number | null;
-	notes?: string | null;
-}
-
 export interface VipSlackChannelV2 {
 	id: number;
 	matcher_type: 'name' | 'pattern' | 'id' | string;
@@ -521,7 +502,7 @@ export interface HarnessRulesInputV2 {
 export interface HarnessConfigV2 {
 	user_profile: UserProfileConfigV2;
 	briefing_schedule: BriefingScheduleConfigV2;
-	projects: HarnessProjectV2[];
+	watchlist: TrackedTopicRecordV2[];
 	vip_slack_channels: VipSlackChannelV2[];
 	email_auto_file_patterns: EmailAutoFilePatternV2[];
 	calendar_classification: CalendarClassificationConfigV2;
@@ -530,7 +511,7 @@ export interface HarnessConfigV2 {
 
 export interface YamlImportReportV2 {
 	source_path: string;
-	projects_imported: number;
+	watchlist_imported: number;
 	vip_channels_imported: number;
 	intel_categories_imported: number;
 	email_patterns_imported: number;

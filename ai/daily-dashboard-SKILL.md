@@ -1,6 +1,6 @@
 ---
 name: daily-dashboard
-version: 2.4.0
+version: 2.5.0
 description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via the `yarvis mcp` server (typed domain tools, live SQLite configuration via `get_harness_config`, and embedded `yarvis://docs/*` workflow docs). Invoked ONLY by the explicit slash command /daily-dashboard — never auto-triggered. Supports optional arguments: force=morning|update (override automatic run-type detection), date=YYYY-MM-DD (default: today UTC). Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
@@ -52,7 +52,7 @@ Before gathering external data, read the live contract and state from **`yarvis 
    - `yarvis://docs/workflows/morning-run` *(or `yarvis://docs/workflows/update-run` for updates)*
    - `yarvis://docs/workflows/topic-updates`
 2. **Read live DB state & configuration from `yarvis mcp`:**
-   - `get_harness_config()` → user profile, lookback windows (`email_lookback_hours`, `slack_lookback_hours`, `intelligence_lookback_days`), active **Deals / Projects / Initiatives** (with keywords, stages, linked Slack channel matchers, contacts), **VIP Slack channels**, email auto-file patterns, calendar classification rules, and research search categories (**replaces `briefing_config.yaml`** — configured directly in Yarvis at `/dashboard/config`!)
+   - `get_harness_config()` → user profile, lookback windows (`email_lookback_hours`, `slack_lookback_hours`, `intelligence_lookback_days`), the unified **`watchlist[]`** (all active Deals, Projects & Topics with `keywords[]`, `slack_channels[]`, `contacts`, `stage`, and optional `generate_brief: true` items with `tracking_prompt`, `cadence`, `doc_ownership`, `resolved_doc_path`, `latest_update`), **VIP Slack channels**, email auto-file patterns, calendar classification rules, and research search categories (**replaces `briefing_config.yaml`** — configured directly in Yarvis at `/dashboard/config`!)
    - `get_day_state(date)` → checks existing runs & last update timestamp for today
    - `list_tags(date)` → existing `deal:`, `topic:`, `person:`, `category:`, `custom:` slugs (reuse them!)
    - `list_open_actions()` → open durable actions across days (avoid duplicates)
@@ -112,7 +112,7 @@ Gather external signals (in parallel subagents when available, otherwise sequent
 - Classify each deduplicated thread into `bucket: "act_today" | "fyi"` with a direct Gmail deep link (`https://mail.google.com/mail/u/0/#all/<message_id>`).
 
 ### 3. Slack (Morning & Update)
-- **Channel Resolution Algorithm:** Resolve channels from `get_harness_config()` (`vip_slack_channels[]` + `projects[].slack_channels[]`) supporting `pattern` (glob via `slack_search_channels`), `name` (exact), and explicit `id`. Deduplicate by `channel_id`; project/deal channels inherit their `deal:<slug>` or `topic:<slug>` tag, and project `keywords[]` drive dynamic tagging across Email, Calendar, and Slack!
+- **Channel Resolution Algorithm:** Resolve channels from `get_harness_config()` (`vip_slack_channels[]` + `watchlist[].slack_channels[]`) supporting `pattern` (glob via `slack_search_channels`), `name` (exact), and explicit `id`. Deduplicate by `channel_id`; watchlist channels inherit their `deal:<slug>` or `topic:<slug>` tag, and `watchlist[].keywords[]` drive dynamic tagging across Email, Calendar, and Slack!
 - Read resolved channels (cap 4 concurrent reads; on `update` runs use `oldest = latest_run.completed_at` and skip quiet non-critical channels) plus relevant DMs.
 - **High-value Update Rule:** Whenever a Slack message or thread directly affects an upcoming meeting today (e.g. customer feedback, InfoSec clearance, agenda shift), attach it straight to that meeting with `add_event_update(date, event_external_id, source: "slack", title: "#channel", summary, link_url, run_id)`!
 

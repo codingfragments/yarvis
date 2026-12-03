@@ -5,9 +5,8 @@ use tauri::{AppHandle, State};
 use yarvis_core::actions::{answer_question, set_action_status, set_action_things_key};
 use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::config::{
-    delete_project, delete_vip_channel, get_harness_config, import_briefing_config_yaml,
-    save_harness_rules, set_project_active, set_vip_channel_active, upsert_project,
-    upsert_vip_channel, HarnessConfig, HarnessProject, HarnessRulesInput, UpsertProjectInput,
+    delete_vip_channel, get_harness_config, import_briefing_config_yaml, save_harness_rules,
+    set_vip_channel_active, upsert_vip_channel, HarnessConfig, HarnessRulesInput,
     UpsertVipChannelInput, VipSlackChannel, YamlImportReport,
 };
 use yarvis_core::db::{
@@ -71,12 +70,20 @@ pub fn dashboard_v2_list_topics(
     db_path: String,
     managed_docs_dir: Option<String>,
     active_only: Option<bool>,
+    briefs_only: Option<bool>,
 ) -> Result<Vec<TrackedTopicRecord>, String> {
     let path = resolve_db(&db_path);
     let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    list_tracked_topics(&conn, &docs, active_only.unwrap_or(false), None, &[])
-        .map_err(|e| e.to_string())
+    list_tracked_topics(
+        &conn,
+        &docs,
+        active_only.unwrap_or(false),
+        briefs_only.unwrap_or(false),
+        None,
+        &[],
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -133,39 +140,13 @@ pub fn dashboard_v2_delete_topic(db_path: String, topic_id: i64) -> Result<(), S
 #[tauri::command]
 pub fn dashboard_v2_get_harness_config(
     db_path: String,
+    managed_docs_dir: Option<String>,
     active_only: Option<bool>,
 ) -> Result<HarnessConfig, String> {
     let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    get_harness_config(&conn, active_only.unwrap_or(false)).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn dashboard_v2_upsert_project(
-    db_path: String,
-    input: UpsertProjectInput,
-) -> Result<HarnessProject, String> {
-    let path = resolve_db(&db_path);
-    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    upsert_project(&conn, &input).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn dashboard_v2_set_project_active(
-    db_path: String,
-    id: i64,
-    active: bool,
-) -> Result<HarnessProject, String> {
-    let path = resolve_db(&db_path);
-    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    set_project_active(&conn, id, active).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn dashboard_v2_delete_project(db_path: String, id: i64) -> Result<(), String> {
-    let path = resolve_db(&db_path);
-    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    delete_project(&conn, id).map_err(|e| e.to_string())
+    get_harness_config(&conn, &docs, active_only.unwrap_or(false)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -199,21 +180,25 @@ pub fn dashboard_v2_delete_vip_channel(db_path: String, id: i64) -> Result<(), S
 #[tauri::command]
 pub fn dashboard_v2_save_harness_rules(
     db_path: String,
+    managed_docs_dir: Option<String>,
     input: HarnessRulesInput,
 ) -> Result<HarnessConfig, String> {
     let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    save_harness_rules(&conn, &input).map_err(|e| e.to_string())
+    save_harness_rules(&conn, &docs, &input).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn dashboard_v2_import_config_yaml(
     db_path: String,
+    managed_docs_dir: Option<String>,
     yaml_path: String,
 ) -> Result<YamlImportReport, String> {
     let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    import_briefing_config_yaml(&conn, &yaml_path).map_err(|e| e.to_string())
+    import_briefing_config_yaml(&conn, Some(&docs), &yaml_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

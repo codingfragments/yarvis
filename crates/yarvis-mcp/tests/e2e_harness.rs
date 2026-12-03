@@ -57,18 +57,16 @@ fn full_morning_user_interaction_and_midday_update_e2e_via_mcp() {
             &conn,
             &docs_dir,
             &UpsertTrackedTopicInput {
-                id: None,
                 slug: Some("eu-ai-act".into()),
                 title: "EU AI Act".into(),
+                kind: Some("topic".into()),
                 description: Some("Track enforcement dates".into()),
-                tag_id: None,
                 tracking_prompt: Some("Watch GPAI updates".into()),
-                sources_json: None,
                 cadence: Some("daily".into()),
                 active: Some(true),
-                sort_order: None,
+                generate_brief: Some(true),
                 doc_ownership: Some("managed".into()),
-                doc_path_override: None,
+                ..Default::default()
             },
         )
         .unwrap();

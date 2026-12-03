@@ -108,33 +108,18 @@
 		onChange={(v) => settings.update({ action_done_grace_seconds: v })}
 	/>
 
-	<div class="pt-2 border-t border-base-content/10 flex flex-col gap-2.5">
-		<div class="flex items-center justify-between gap-3">
-			<div>
-				<div class="text-xs font-medium text-base-content/90">
-					Briefing Setup (Projects, Deals, Slack Channels & Rules)
-				</div>
-				<div class="text-xs text-base-content/50">
-					Configure projects & keywords, VIP Slack patterns, lookback windows, and import legacy
-					<code>briefing_config.yaml</code>.
-				</div>
+	<div class="pt-2 border-t border-base-content/10 flex items-center justify-between gap-3">
+		<div>
+			<div class="text-xs font-medium text-base-content/90">
+				Briefing Setup (Watchlist, Living Briefs, VIP Slack &amp; Rules)
 			</div>
-			<a href="/dashboard/config" class="btn btn-xs btn-primary btn-outline shrink-0">
-				Open Setup →
-			</a>
-		</div>
-
-		<div class="flex items-center justify-between gap-3">
-			<div>
-				<div class="text-xs font-medium text-base-content/90">Tracked Topics Watchlist</div>
-				<div class="text-xs text-base-content/50">
-					Configure topics, LLM tracking prompts, update cadences, and managed vs external Markdown
-					brief paths.
-				</div>
+			<div class="text-xs text-base-content/50">
+				Manage deals, projects, tracked topics, keywords, Slack matchers, lookback windows, and
+				import legacy <code>briefing_config.yaml</code>.
 			</div>
-			<a href="/dashboard/topics" class="btn btn-xs btn-ghost border border-base-content/15 shrink-0">
-				Manage Topics →
-			</a>
 		</div>
+		<a href="/dashboard/config" class="btn btn-xs btn-primary btn-outline shrink-0">
+			Open Setup →
+		</a>
 	</div>
 </SettingsSection>

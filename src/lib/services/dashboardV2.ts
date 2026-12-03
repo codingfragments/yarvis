@@ -9,7 +9,6 @@ import type {
 	DbUpdatedPayload,
 	DocumentContentV2,
 	HarnessConfigV2,
-	HarnessProjectV2,
 	HarnessRulesInputV2,
 	QuestionPreviewV2,
 	SearchHitV2,
@@ -17,7 +16,6 @@ import type {
 	TagRecordV2,
 	TrackedTopicDetailV2,
 	TrackedTopicRecordV2,
-	UpsertProjectInputV2,
 	UpsertTrackedTopicInputV2,
 	UpsertVipChannelInputV2,
 	VipSlackChannelV2,
@@ -102,31 +100,14 @@ export async function deleteTopic(dbPath: string, topicId: number): Promise<void
 
 export async function getHarnessConfig(
 	dbPath: string,
+	managedDocsDir?: string | null,
 	activeOnly = false
 ): Promise<HarnessConfigV2> {
 	return invoke<HarnessConfigV2>('dashboard_v2_get_harness_config', {
 		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
 		activeOnly
 	});
-}
-
-export async function upsertProject(
-	dbPath: string,
-	input: UpsertProjectInputV2
-): Promise<HarnessProjectV2> {
-	return invoke<HarnessProjectV2>('dashboard_v2_upsert_project', { dbPath, input });
-}
-
-export async function setProjectActive(
-	dbPath: string,
-	id: number,
-	active: boolean
-): Promise<HarnessProjectV2> {
-	return invoke<HarnessProjectV2>('dashboard_v2_set_project_active', { dbPath, id, active });
-}
-
-export async function deleteProject(dbPath: string, id: number): Promise<void> {
-	return invoke<void>('dashboard_v2_delete_project', { dbPath, id });
 }
 
 export async function upsertVipChannel(
@@ -150,16 +131,26 @@ export async function deleteVipChannel(dbPath: string, id: number): Promise<void
 
 export async function saveHarnessRules(
 	dbPath: string,
+	managedDocsDir: string | null | undefined,
 	input: HarnessRulesInputV2
 ): Promise<HarnessConfigV2> {
-	return invoke<HarnessConfigV2>('dashboard_v2_save_harness_rules', { dbPath, input });
+	return invoke<HarnessConfigV2>('dashboard_v2_save_harness_rules', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		input
+	});
 }
 
 export async function importConfigYaml(
 	dbPath: string,
+	managedDocsDir: string | null | undefined,
 	yamlPath: string
 ): Promise<YamlImportReportV2> {
-	return invoke<YamlImportReportV2>('dashboard_v2_import_config_yaml', { dbPath, yamlPath });
+	return invoke<YamlImportReportV2>('dashboard_v2_import_config_yaml', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		yamlPath
+	});
 }
 
 export async function getEventDetail(

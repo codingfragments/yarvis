@@ -425,14 +425,14 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let conn = open_and_migrate(&db_path)?;
             match action {
                 ConfigAction::ImportYaml { path, json } => {
-                    let rep = import_briefing_config_yaml(&conn, &path)?;
+                    let rep = import_briefing_config_yaml(&conn, None, &path)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!(
-                            "Imported {} -> projects/deals={}, vip_channels={}, intel_categories={}, email_patterns={}",
+                            "Imported {} -> watchlist={}, vip_channels={}, intel_categories={}, email_patterns={}",
                             rep.source_path,
-                            rep.projects_imported,
+                            rep.watchlist_imported,
                             rep.vip_channels_imported,
                             rep.intel_categories_imported,
                             rep.email_patterns_imported,
@@ -443,7 +443,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     include_inactive,
                     json,
                 } => {
-                    let cfg = get_harness_config(&conn, !include_inactive)?;
+                    let docs = default_managed_docs_dir();
+                    let cfg = get_harness_config(&conn, &docs, !include_inactive)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&cfg)?);
                     } else {
@@ -461,10 +462,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             cfg.briefing_schedule.intelligence_lookback_days
                         );
                         println!(
-                            "Projects:  {} ({} deals, {} initiatives/projects)",
-                            cfg.projects.len(),
-                            cfg.projects.iter().filter(|p| p.kind == "deal").count(),
-                            cfg.projects.iter().filter(|p| p.kind != "deal").count()
+                            "Watchlist: {} total ({} deals, {} projects/topics, {} with living briefs)",
+                            cfg.watchlist.len(),
+                            cfg.watchlist.iter().filter(|w| w.kind == "deal").count(),
+                            cfg.watchlist.iter().filter(|w| w.kind != "deal").count(),
+                            cfg.watchlist.iter().filter(|w| w.generate_brief).count(),
                         );
                         println!("VIP Slack: {} channel/pattern rules", cfg.vip_slack_channels.len());
                         println!("Intel cat: {} categories", cfg.intel_search_categories.len());
@@ -482,22 +484,27 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     json,
                 } => {
                     let docs = resolve_docs_dir(docs_dir);
-                    let items = list_tracked_topics(&conn, &docs, !all, None, &[])?;
+                    let items = list_tracked_topics(&conn, &docs, !all, false, None, &[])?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&items)?);
                     } else if items.is_empty() {
-                        println!("No tracked topics configured.");
+                        println!("No watchlist items configured.");
                     } else {
                         for t in &items {
                             let state = if t.active { "active" } else { "paused" };
-                            let doc_st = if t.doc_exists { "md:ok" } else { "md:new" };
+                            let brief = if t.generate_brief {
+                                if t.doc_exists { "brief:ok" } else { "brief:new" }
+                            } else {
+                                "routing-only"
+                            };
                             println!(
-                                "{:>3}  [{:<6}] {:<10} {:<28} ({:<7} {doc_st}, {} upd)  {}",
+                                "{:>3}  [{:<6}] {:<7} {:<28} ({:<12}, {} kw, {} upd)  {}",
                                 t.id,
                                 state,
-                                t.cadence,
+                                t.kind,
                                 t.slug,
-                                t.doc_ownership,
+                                brief,
+                                t.keywords.len(),
                                 t.update_count,
                                 t.title
                             );
@@ -519,18 +526,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         &conn,
                         &docs,
                         &UpsertTrackedTopicInput {
-                            id: None,
                             slug,
                             title,
+                            kind: Some("topic".into()),
                             description,
-                            tag_id: None,
                             tracking_prompt: prompt,
-                            sources_json: None,
                             cadence: Some(cadence),
                             active: Some(true),
-                            sort_order: None,
+                            generate_brief: Some(true),
                             doc_ownership: Some(ownership),
                             doc_path_override: doc_path,
+                            ..Default::default()
                         },
                     )?;
                     println!(
