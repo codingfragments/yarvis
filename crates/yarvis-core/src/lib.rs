@@ -6,6 +6,7 @@ pub mod docs;
 pub mod maintenance;
 pub mod models;
 pub mod queries;
+pub mod review;
 pub mod search;
 pub mod seed;
 pub mod streams;

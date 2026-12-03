@@ -15,9 +15,11 @@ use yarvis_core::db::{
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
-    DocumentContent, QuestionPreview, SearchHit, TagRecord, TrackedTopicDetail, TrackedTopicRecord,
+    DocumentContent, PeriodSummary, QuestionPreview, SearchHit, TagRecord, TrackedTopicDetail,
+    TrackedTopicRecord,
 };
 use yarvis_core::queries::get_day_overview_response;
+use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
 use yarvis_core::tags::{list_tags, set_tag_pinned};
@@ -63,6 +65,21 @@ pub fn dashboard_v2_overview(
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     let ids = tag_ids.unwrap_or_default();
     get_day_overview_response(&conn, &path, &docs, date.as_deref(), &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_period_summary(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    from_date: String,
+    to_date: String,
+    tag_ids: Option<Vec<i64>>,
+) -> Result<PeriodSummary, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    let ids = tag_ids.unwrap_or_default();
+    get_period_summary(&conn, &docs, &from_date, &to_date, &ids).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

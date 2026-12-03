@@ -19,6 +19,7 @@ pub fn run() {
             commands::briefings::toggle_checkbox,
             commands::dashboard_v2::dashboard_v2_status,
             commands::dashboard_v2::dashboard_v2_overview,
+            commands::dashboard_v2::dashboard_v2_period_summary,
             commands::dashboard_v2::dashboard_v2_list_topics,
             commands::dashboard_v2::dashboard_v2_topic_detail,
             commands::dashboard_v2::dashboard_v2_upsert_topic,

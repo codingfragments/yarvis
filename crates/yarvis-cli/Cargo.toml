@@ -9,6 +9,7 @@ name = "yarvis"
 path = "src/main.rs"
 
 [dependencies]
+chrono.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 yarvis-core.workspace = true
