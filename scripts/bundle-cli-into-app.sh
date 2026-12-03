@@ -12,6 +12,9 @@ if [ ! -d "$APP_BUNDLE/Contents/MacOS" ]; then
   exit 1
 fi
 
-cp target/release/yarvis "$APP_BUNDLE/Contents/MacOS/yarvis"
-chmod +x "$APP_BUNDLE/Contents/MacOS/yarvis"
+# Atomic rename ensures a fresh inode for macOS arm64 code-signature validation
+TMP_BIN="$APP_BUNDLE/Contents/MacOS/.yarvis.tmp.$$"
+cp target/release/yarvis "$TMP_BIN"
+chmod +x "$TMP_BIN"
+mv -f "$TMP_BIN" "$APP_BUNDLE/Contents/MacOS/yarvis"
 echo "Bundled headless yarvis CLI/MCP binary into $APP_BUNDLE/Contents/MacOS/yarvis"

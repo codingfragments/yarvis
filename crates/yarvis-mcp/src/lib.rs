@@ -102,10 +102,11 @@ Follow this canonical sequence for a full daily morning briefing into SQLite via
 2. **Start the run & populate day shell:**
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
    - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
-3. **Populate Calendar & Linked Docs:**
-   - Register any meeting prep or deep brief `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
+3. **Populate Calendar, Meeting Preps & Deep Briefs:**
+   - Register any meeting prep `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
    - Call `upsert_calendar_event` for each meeting (all times offset-bearing RFC 3339 → normalized to UTC), including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
-   - Call `upsert_conflict` for overlapping slots and `upsert_deep_brief` for any company or candidate on today's schedule.
+   - Call `upsert_conflict` for overlapping slots.
+   - For every external company or interview candidate on today's schedule: first check `~/claude-chats/company-brief/` and `~/claude-chats/people-brief/` for an existing `.md` brief (register as `ownership: "external"`, read & summarize); if none exists yet, generate a concise structured `.md` brief into `~/.yarvis/docs/briefs/YYYY-MM-DD-deep-brief-<slug>.md` (register as `ownership: "managed"`), then call `upsert_deep_brief(..., doc_id, event_id)` so the Calendar Event Inspector always has both an inline summary and a readable brief.
 4. **Populate Streams & Durable Entities:**
    - Call `upsert_email_item` (`act_today` / `fyi`), `upsert_slack_channel` (with message-level `tags[]`), `upsert_slack_dm`, and `upsert_intel_item`.
    - Call `upsert_action_item` and `upsert_question` using stable `external_key` values (user `done` / `answer` state is automatically preserved).
