@@ -103,6 +103,7 @@ fn clear_all_data(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "DELETE FROM search_fts;
          DELETE FROM entity_tags;
+         DELETE FROM deep_brief_docs;
          DELETE FROM event_deep_briefs;
          DELETE FROM event_updates;
          DELETE FROM event_conflicts;
@@ -366,6 +367,10 @@ pub fn seed_demo(
         [],
         |r| r.get(0),
     )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO deep_brief_docs (deep_brief_id, doc_id, sort_order) VALUES (?1, ?2, 0)",
+        params![acme_db_id, acme_brief_doc_id],
+    )?;
 
     tx.execute(
         "INSERT INTO deep_briefs (subject_type, subject_name, summary, doc_id, external_url, updated_at)
@@ -381,6 +386,10 @@ pub fn seed_demo(
         "SELECT id FROM deep_briefs WHERE subject_type = 'candidate' AND subject_name = 'Maya Lin'",
         [],
         |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT OR IGNORE INTO deep_brief_docs (deep_brief_id, doc_id, sort_order) VALUES (?1, ?2, 0)",
+        params![maya_db_id, maya_brief_doc_id],
     )?;
 
     let mut dates_seeded = Vec::new();

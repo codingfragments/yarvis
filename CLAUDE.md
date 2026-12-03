@@ -74,6 +74,6 @@ bun run tauri:build        # Production macOS .app/.dmg bundle
 - **Homebrew tap:** `codingfragments/homebrew-tap` repo at `../homebrew-tap`
   - Cask file: `Casks/yarvis.rb`
   - Install: `brew tap codingfragments/tap && brew install --cask yarvis`
-  - Cask strips macOS quarantine (`xattr -cr`) and can expose the bundled headless CLI/MCP binary on `PATH` via `binary "#{appdir}/Yarvis.app/Contents/MacOS/yarvis"`
+  - Cask strips macOS quarantine (`xattr -cr`) and exposes the bundled headless CLI/MCP binary on `PATH` as `yarvis` via `binary "#{appdir}/Yarvis.app/Contents/MacOS/yarvis-cli", target: "yarvis"`
 - **Release checklist:** bump version in `package.json`, root `Cargo.toml`, and `src-tauri/tauri.conf.json` → `bun run tauri:build` → `bash scripts/bundle-cli-into-app.sh` → rebuild/attach `.dmg` to GitHub release `vX.Y.Z` → update `../homebrew-tap/Casks/yarvis.rb` version & sha256.
 - Currently arm64 (Apple Silicon) only.

@@ -141,6 +141,7 @@ pub struct DeepBriefRecord {
     pub doc_path: Option<String>,
     pub doc_ownership: Option<String>,
     pub doc_exists: bool,
+    pub docs: Vec<DocumentRecord>,
     pub external_url: Option<String>,
     pub updated_at: String,
 }

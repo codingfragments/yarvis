@@ -2,7 +2,7 @@ use crate::db::expand_tilde;
 use crate::docs::get_document;
 use crate::models::{
     ActionItemPreview, AttendeeRecord, CalendarEventDetail, ConflictRecord, DeepBriefRecord,
-    EmailPreview, EventUpdateRecord, SlackChannelPreview,
+    DocumentRecord, EmailPreview, EventUpdateRecord, SlackChannelPreview,
 };
 use crate::tags::{fetch_tags_for_entities, upsert_tag, UpsertTagInput};
 use crate::time::{normalize_utc, now_utc, validate_date};
@@ -73,6 +73,8 @@ pub struct UpsertDeepBriefInput {
     pub subject_name: String,
     pub summary: String,
     pub doc_id: Option<i64>,
+    /// Optional list of registered document IDs (all linked to this brief; first is primary).
+    pub doc_ids: Option<Vec<i64>>,
     pub external_url: Option<String>,
     /// Optional event ID to immediately link this deep brief to.
     pub event_id: Option<i64>,
@@ -304,7 +306,7 @@ pub fn get_event_detail(conn: &Connection, event_id: i64) -> Result<Option<Calen
     single_set.insert(event_id);
     let conflicts = list_conflicts_for_date(conn, &base.date, Some(&single_set))?;
 
-    // Linked deep briefs (company / candidate / person)
+    // Linked deep briefs (company / candidate / person) with all attached .md documents
     let mut stmt = conn.prepare(
         "SELECT
             db.id, db.subject_type, db.subject_name, db.summary,
@@ -315,7 +317,7 @@ pub fn get_event_detail(conn: &Connection, event_id: i64) -> Result<Option<Calen
          WHERE edb.event_id = ?1
          ORDER BY db.subject_type ASC, db.subject_name ASC",
     )?;
-    let deep_briefs = stmt
+    let mut deep_briefs = stmt
         .query_map(params![event_id], |r| {
             let doc_path: Option<String> = r.get(5)?;
             let doc_exists = doc_path
@@ -331,11 +333,23 @@ pub fn get_event_detail(conn: &Connection, event_id: i64) -> Result<Option<Calen
                 doc_path,
                 doc_ownership: r.get(6)?,
                 doc_exists,
+                docs: Vec::new(),
                 external_url: r.get(7)?,
                 updated_at: r.get(8)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
+    for brief in &mut deep_briefs {
+        brief.docs = fetch_deep_brief_docs(conn, brief.id)?;
+        if brief.doc_id.is_none() {
+            if let Some(first) = brief.docs.first() {
+                brief.doc_id = Some(first.id);
+                brief.doc_path = Some(first.path.clone());
+                brief.doc_ownership = Some(first.ownership.clone());
+                brief.doc_exists = first.exists;
+            }
+        }
+    }
 
     // Incremental event updates (e.g. midday Slack message summaries) — newest first
     let mut stmt = conn.prepare(
@@ -856,6 +870,33 @@ pub fn set_conflict_resolved(
         .ok_or_else(|| CoreError::Message(format!("Conflict id {conflict_id} not found")))
 }
 
+fn fetch_deep_brief_docs(conn: &Connection, deep_brief_id: i64) -> Result<Vec<DocumentRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT d.id, d.kind, d.title, d.path, d.ownership, d.summary, d.updated_at
+         FROM deep_brief_docs dbd
+         JOIN documents d ON d.id = dbd.doc_id
+         WHERE dbd.deep_brief_id = ?1
+         ORDER BY dbd.sort_order ASC, d.updated_at DESC, d.id DESC",
+    )?;
+    let rows = stmt
+        .query_map(params![deep_brief_id], |r| {
+            let path: String = r.get(3)?;
+            let exists = expand_tilde(&path).is_file();
+            Ok(DocumentRecord {
+                id: r.get(0)?,
+                kind: r.get(1)?,
+                title: r.get(2)?,
+                path,
+                ownership: r.get(4)?,
+                summary: r.get(5)?,
+                exists,
+                updated_at: r.get(6)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
 pub fn upsert_deep_brief(
     conn: &Connection,
     input: &UpsertDeepBriefInput,
@@ -877,6 +918,20 @@ pub fn upsert_deep_brief(
     }
     let now = now_utc();
 
+    // Combine doc_id + doc_ids in order (deduplicated), preserving earlier links in deep_brief_docs
+    let mut incoming_doc_ids: Vec<i64> = Vec::new();
+    if let Some(id) = input.doc_id {
+        incoming_doc_ids.push(id);
+    }
+    if let Some(ref ids) = input.doc_ids {
+        for &id in ids {
+            if !incoming_doc_ids.contains(&id) {
+                incoming_doc_ids.push(id);
+            }
+        }
+    }
+    let primary_doc_id = incoming_doc_ids.first().copied();
+
     conn.execute(
         "INSERT INTO deep_briefs (subject_type, subject_name, summary, doc_id, external_url, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -889,7 +944,7 @@ pub fn upsert_deep_brief(
             subject_type,
             subject_name,
             summary,
-            input.doc_id,
+            primary_doc_id,
             input.external_url,
             now
         ],
@@ -900,6 +955,15 @@ pub fn upsert_deep_brief(
         params![subject_type, subject_name],
         |r| r.get(0),
     )?;
+
+    for (idx, doc_id) in incoming_doc_ids.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO deep_brief_docs (deep_brief_id, doc_id, sort_order)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(deep_brief_id, doc_id) DO UPDATE SET sort_order = excluded.sort_order",
+            params![id, doc_id, idx as i64],
+        )?;
+    }
 
     if let Some(ev_id) = input.event_id {
         conn.execute(
@@ -918,7 +982,8 @@ pub fn upsert_deep_brief(
         params![id, subject_name, summary, subject_type],
     )?;
 
-    conn.query_row(
+    let docs = fetch_deep_brief_docs(conn, id)?;
+    let mut rec = conn.query_row(
         "SELECT
             db.id, db.subject_type, db.subject_name, db.summary,
             db.doc_id, d.path, d.ownership, db.external_url, db.updated_at
@@ -941,12 +1006,14 @@ pub fn upsert_deep_brief(
                 doc_path,
                 doc_ownership: r.get(6)?,
                 doc_exists,
+                docs: Vec::new(),
                 external_url: r.get(7)?,
                 updated_at: r.get(8)?,
             })
         },
-    )
-    .map_err(Into::into)
+    )?;
+    rec.docs = docs;
+    Ok(rec)
 }
 
 pub fn add_event_update(conn: &Connection, input: &AddEventUpdateInput) -> Result<EventUpdateRecord> {
@@ -1103,7 +1170,9 @@ mod tests {
 
         // Register external doc & upsert candidate deep brief
         let ext_file = docs.path().join("candidate-brief.md");
+        let ext_file_v2 = docs.path().join("candidate-brief-v2.md");
         std::fs::write(&ext_file, "# External Candidate Brief").unwrap();
+        std::fs::write(&ext_file_v2, "# External Candidate Brief v2").unwrap();
         let reg = register_document(
             &conn,
             &RegisterDocumentInput {
@@ -1115,6 +1184,17 @@ mod tests {
             },
         )
         .unwrap();
+        let reg2 = register_document(
+            &conn,
+            &RegisterDocumentInput {
+                kind: "deep_brief".into(),
+                title: "Candidate Brief v2".into(),
+                path: ext_file_v2.to_string_lossy().to_string(),
+                ownership: "external".into(),
+                summary: Some("Updated deep dive".into()),
+            },
+        )
+        .unwrap();
         assert!(reg.exists);
         let brief = upsert_deep_brief(
             &conn,
@@ -1123,11 +1203,13 @@ mod tests {
                 subject_name: "Alex Rivera".into(),
                 summary: "Principal engineer specializing in query engines.".into(),
                 doc_id: Some(reg.id),
+                doc_ids: Some(vec![reg2.id, reg.id]),
                 external_url: None,
                 event_id: Some(acme_id),
             },
         )
         .unwrap();
         assert!(brief.doc_exists);
+        assert_eq!(brief.docs.len(), 2);
     }
 }

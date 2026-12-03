@@ -232,8 +232,45 @@
 							</div>
 							<p class="text-xs text-base-content/80 leading-relaxed">{brief.summary}</p>
 
-							<div class="flex items-center gap-1.5 flex-wrap pt-0.5">
-								{#if brief.doc_id}
+							{#if brief.docs && brief.docs.length > 0}
+								<div class="flex flex-col gap-1.5 pt-1 border-t border-secondary/20">
+									{#each brief.docs as doc, i (doc.id)}
+										<div class="flex items-center justify-between gap-2">
+											<div class="min-w-0 flex-1">
+												<div class="text-xs font-medium text-base-content/90 truncate" title={doc.path}>
+													{doc.title}
+												</div>
+												<div class="text-[11px] font-mono text-base-content/45">
+													{i === 0 && brief.docs.length > 1 ? 'primary · ' : ''}{doc.ownership} · {doc.exists ? 'on disk' : 'missing'}
+												</div>
+											</div>
+											<div class="flex items-center gap-1 shrink-0">
+												<button
+													type="button"
+													class="btn btn-xs btn-secondary btn-soft gap-1"
+													disabled={!doc.exists}
+													onclick={() => onOpenDocument(doc.id, doc.title)}
+												>
+													<FileText class="w-3 h-3" />
+													<span>{doc.exists ? 'Read' : 'Missing'}</span>
+												</button>
+												{#if doc.exists}
+													<button
+														type="button"
+														class="btn btn-xs btn-ghost px-1.5 text-base-content/60"
+														onclick={() => onOpenDocumentExternal(doc.id, true)}
+														title="Reveal brief in Finder"
+														aria-label="Reveal brief in Finder"
+													>
+														<FolderOpen class="w-3 h-3" />
+													</button>
+												{/if}
+											</div>
+										</div>
+									{/each}
+								</div>
+							{:else if brief.doc_id}
+								<div class="flex items-center gap-1.5 flex-wrap pt-0.5">
 									<button
 										type="button"
 										class="btn btn-xs btn-secondary btn-soft gap-1"
@@ -257,18 +294,21 @@
 											<FolderOpen class="w-3 h-3" />
 										</button>
 									{/if}
-								{/if}
-								{#if brief.external_url}
+								</div>
+							{/if}
+
+							{#if brief.external_url}
+								<div class="flex items-center gap-1.5 pt-0.5">
 									<button
 										type="button"
 										class="btn btn-xs btn-ghost border border-base-content/15 gap-1"
 										onclick={() => void openUrl(brief.external_url)}
 									>
 										<ExternalLink class="w-3 h-3" />
-										<span>Link</span>
+										<span>External link</span>
 									</button>
-								{/if}
-							</div>
+								</div>
+							{/if}
 						</div>
 					{/each}
 				</div>
