@@ -1,6 +1,6 @@
 # Dashboard v2 — Architecture & Vertical Prototype Plan
 
-> **Status:** Draft plan for review before implementation  
+> **Status:** Complete (Slices 0–7 implemented)  
 > **Scope:** SQLite WAL data layer + Rust workspace (`yarvis-core`, `yarvis-cli`, `yarvis-mcp`) + modernized Dashboard UI (high-scale tagging, rich Calendar/Schedule + Detail Inspector, live updates)
 
 ---
@@ -283,7 +283,7 @@ Each slice produces a **compile-clean, runnable, testable vertical prototype** v
 
 ---
 
-## 7. Resolved Decisions (Status: Slice 0 Complete)
+## 7. Resolved Decisions (Status: All Slices Implemented)
 
 1. **Binary layout:** Single headless `yarvis` binary (`yarvis db|query|tags|topics|docs` + `yarvis mcp`) packaged alongside `Yarvis.app` and exposed on `PATH` via Homebrew Cask `binary` stanza.
 2. **Default paths:** `~/.yarvis/yarvis.db` and `~/.yarvis/docs/` (both configurable in Settings; external briefings/notes stay where they live and are referenced by full path).
