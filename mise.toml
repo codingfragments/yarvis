@@ -66,3 +66,7 @@ run = "cargo run -q -p yarvis-cli -- docs prune-broken --dry-run"
 [tasks.mcp]
 description = "Start the yarvis stdio MCP server"
 run = "cargo run -q -p yarvis-cli -- mcp"
+
+[tasks."skill:build"]
+description = "Build ai/dist/daily-dashboard.skill (Claude Desktop) and .zip bundles"
+run = "ai/build_skill.py"

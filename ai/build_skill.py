@@ -4,14 +4,17 @@
 # dependencies = []
 # ///
 """
-Build daily-dashboard.zip — the Dashboard v2 Claude Skill bundle (`yarvis mcp`).
+Build daily-dashboard.skill (Claude Desktop direct import) and daily-dashboard.zip
+(Claude Code / Cowork unzip bundle) for Dashboard v2 (`yarvis mcp`).
 
 Usage:
     build_skill.py [output_dir]
 
-Default output: ./dist/daily-dashboard.zip (relative to this script)
+Default output:
+    ./dist/daily-dashboard.skill
+    ./dist/daily-dashboard.zip
 
-The zip contains a single top-level directory `daily-dashboard/`:
+Both archives contain a single top-level directory `daily-dashboard/`:
     daily-dashboard/
         SKILL.md   (copied from daily-dashboard-SKILL.md)
 
@@ -21,6 +24,7 @@ All schema docs and validation now live inside `yarvis mcp` (`yarvis://docs/*`).
 from __future__ import annotations
 
 import re
+import shutil
 import sys
 import zipfile
 from pathlib import Path
@@ -54,6 +58,7 @@ def read_frontmatter(path: Path) -> dict[str, str]:
 def main() -> None:
     out_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "dist"
     out_dir.mkdir(parents=True, exist_ok=True)
+    skill_path = out_dir / f"{SKILL_NAME}.skill"
     zip_path = out_dir / f"{SKILL_NAME}.zip"
 
     missing = [src for src in BUNDLE_FILES if not (HERE / src).is_file()]
@@ -69,13 +74,17 @@ def main() -> None:
         )
         sys.exit(1)
 
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+    with zipfile.ZipFile(skill_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for src_name, dst_name in BUNDLE_FILES.items():
             src_path = HERE / src_name
             arcname = f"{SKILL_NAME}/{dst_name}"
             zf.write(src_path, arcname=arcname)
 
-    print(f"Built {zip_path} ({SKILL_NAME} v{fm['version']}, {zip_path.stat().st_size} bytes)")
+    shutil.copyfile(skill_path, zip_path)
+
+    size = skill_path.stat().st_size
+    print(f"Built {skill_path} ({SKILL_NAME} v{fm['version']}, {size} bytes)")
+    print(f"Built {zip_path} ({SKILL_NAME} v{fm['version']}, {size} bytes)")
 
 
 if __name__ == "__main__":

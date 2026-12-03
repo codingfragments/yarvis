@@ -54,12 +54,16 @@ Optional overrides:
 ## 3. Build & Install the Skill Bundle
 
 ```fish
-ai/build_skill.py
-# → ai/dist/daily-dashboard.zip
-
-# Install / update for Claude Code / Cowork:
-unzip -o ai/dist/daily-dashboard.zip -d ~/.claude/skills/
+mise run skill:build
+# → ai/dist/daily-dashboard.skill  (Claude Desktop direct import)
+# → ai/dist/daily-dashboard.zip    (Claude Code / Cowork unzip)
 ```
+
+- **Claude Desktop:** Open **Customize → Skills → `+`** and import `ai/dist/daily-dashboard.skill` directly.
+- **Claude Code / Cowork:**
+  ```fish
+  unzip -o ai/dist/daily-dashboard.zip -d ~/.claude/skills/
+  ```
 
 ## 4. Cutover Checklist (Exiting Mockup Data)
 
