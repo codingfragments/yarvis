@@ -12,6 +12,10 @@ run = "bun run dev"
 description = "Build production macOS .app/.dmg bundle"
 run = "bun run tauri:build"
 
+[tasks."release:dmg"]
+description = "Build release Yarvis.app + embedded yarvis-cli + arm64 .dmg and print SHA-256"
+run = "bash scripts/build-release-dmg.sh"
+
 [tasks.check]
 description = "Run TypeScript/Svelte checks and Rust workspace tests"
 run = [
