@@ -412,3 +412,126 @@ export interface DbUpdatedPayload {
 	db_path: string;
 	detected_at: string;
 }
+
+export interface SlackMatcherV2 {
+	matcher_type: 'name' | 'pattern' | 'id' | string;
+	value: string;
+}
+
+export interface HarnessProjectV2 {
+	id: number;
+	slug: string;
+	name: string;
+	kind: 'deal' | 'project' | 'initiative' | string;
+	stage: string | null;
+	keywords: string[];
+	slack_channels: SlackMatcherV2[];
+	key_contacts: string[];
+	internal_leads: string[];
+	tag_id: number | null;
+	show_in_lens: boolean;
+	active: boolean;
+	sort_order: number;
+	notes: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface UpsertProjectInputV2 {
+	id?: number | null;
+	slug?: string | null;
+	name: string;
+	kind?: string | null;
+	stage?: string | null;
+	keywords?: string[] | null;
+	slack_channels?: SlackMatcherV2[] | null;
+	key_contacts?: string[] | null;
+	internal_leads?: string[] | null;
+	show_in_lens?: boolean | null;
+	active?: boolean | null;
+	sort_order?: number | null;
+	notes?: string | null;
+}
+
+export interface VipSlackChannelV2 {
+	id: number;
+	matcher_type: 'name' | 'pattern' | 'id' | string;
+	matcher_value: string;
+	priority: 'critical' | 'high' | 'normal' | 'low' | string;
+	description: string;
+	project_slug: string | null;
+	active: boolean;
+	sort_order: number;
+	updated_at: string;
+}
+
+export interface UpsertVipChannelInputV2 {
+	id?: number | null;
+	matcher_type: string;
+	matcher_value: string;
+	priority?: string | null;
+	description?: string | null;
+	project_slug?: string | null;
+	active?: boolean | null;
+	sort_order?: number | null;
+}
+
+export interface UserProfileConfigV2 {
+	name: string;
+	email: string;
+	role: string;
+	company: string;
+	timezone: string;
+}
+
+export interface BriefingScheduleConfigV2 {
+	morning_generation_time: string;
+	intraday_updates: boolean;
+	email_lookback_hours: number;
+	slack_lookback_hours: number;
+	intelligence_lookback_days: number;
+}
+
+export interface EmailAutoFilePatternV2 {
+	pattern: string;
+	category: string;
+}
+
+export interface CalendarClassificationConfigV2 {
+	personal_block_keywords: string[];
+	external_indicator_domains: string[];
+	high_priority_attendees: string[];
+}
+
+export interface IntelSearchCategoryConfigV2 {
+	slug: string;
+	label: string;
+	sort_order: number;
+	search_terms: string[];
+}
+
+export interface HarnessRulesInputV2 {
+	user_profile?: UserProfileConfigV2 | null;
+	briefing_schedule?: BriefingScheduleConfigV2 | null;
+	email_auto_file_patterns?: EmailAutoFilePatternV2[] | null;
+	calendar_classification?: CalendarClassificationConfigV2 | null;
+	intel_search_categories?: IntelSearchCategoryConfigV2[] | null;
+}
+
+export interface HarnessConfigV2 {
+	user_profile: UserProfileConfigV2;
+	briefing_schedule: BriefingScheduleConfigV2;
+	projects: HarnessProjectV2[];
+	vip_slack_channels: VipSlackChannelV2[];
+	email_auto_file_patterns: EmailAutoFilePatternV2[];
+	calendar_classification: CalendarClassificationConfigV2;
+	intel_search_categories: IntelSearchCategoryConfigV2[];
+}
+
+export interface YamlImportReportV2 {
+	source_path: string;
+	projects_imported: number;
+	vip_channels_imported: number;
+	intel_categories_imported: number;
+	email_patterns_imported: number;
+}

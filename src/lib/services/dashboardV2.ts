@@ -8,13 +8,20 @@ import type {
 	DbStatus,
 	DbUpdatedPayload,
 	DocumentContentV2,
+	HarnessConfigV2,
+	HarnessProjectV2,
+	HarnessRulesInputV2,
 	QuestionPreviewV2,
 	SearchHitV2,
 	SeedReportV2,
 	TagRecordV2,
 	TrackedTopicDetailV2,
 	TrackedTopicRecordV2,
-	UpsertTrackedTopicInputV2
+	UpsertProjectInputV2,
+	UpsertTrackedTopicInputV2,
+	UpsertVipChannelInputV2,
+	VipSlackChannelV2,
+	YamlImportReportV2
 } from '$lib/types/dashboardV2';
 
 export async function getDbStatus(dbPath: string): Promise<DbStatus> {
@@ -91,6 +98,68 @@ export async function reorderTopics(dbPath: string, orderedIds: number[]): Promi
 
 export async function deleteTopic(dbPath: string, topicId: number): Promise<void> {
 	return invoke<void>('dashboard_v2_delete_topic', { dbPath, topicId });
+}
+
+export async function getHarnessConfig(
+	dbPath: string,
+	activeOnly = false
+): Promise<HarnessConfigV2> {
+	return invoke<HarnessConfigV2>('dashboard_v2_get_harness_config', {
+		dbPath,
+		activeOnly
+	});
+}
+
+export async function upsertProject(
+	dbPath: string,
+	input: UpsertProjectInputV2
+): Promise<HarnessProjectV2> {
+	return invoke<HarnessProjectV2>('dashboard_v2_upsert_project', { dbPath, input });
+}
+
+export async function setProjectActive(
+	dbPath: string,
+	id: number,
+	active: boolean
+): Promise<HarnessProjectV2> {
+	return invoke<HarnessProjectV2>('dashboard_v2_set_project_active', { dbPath, id, active });
+}
+
+export async function deleteProject(dbPath: string, id: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_project', { dbPath, id });
+}
+
+export async function upsertVipChannel(
+	dbPath: string,
+	input: UpsertVipChannelInputV2
+): Promise<VipSlackChannelV2> {
+	return invoke<VipSlackChannelV2>('dashboard_v2_upsert_vip_channel', { dbPath, input });
+}
+
+export async function setVipChannelActive(
+	dbPath: string,
+	id: number,
+	active: boolean
+): Promise<VipSlackChannelV2> {
+	return invoke<VipSlackChannelV2>('dashboard_v2_set_vip_channel_active', { dbPath, id, active });
+}
+
+export async function deleteVipChannel(dbPath: string, id: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_vip_channel', { dbPath, id });
+}
+
+export async function saveHarnessRules(
+	dbPath: string,
+	input: HarnessRulesInputV2
+): Promise<HarnessConfigV2> {
+	return invoke<HarnessConfigV2>('dashboard_v2_save_harness_rules', { dbPath, input });
+}
+
+export async function importConfigYaml(
+	dbPath: string,
+	yamlPath: string
+): Promise<YamlImportReportV2> {
+	return invoke<YamlImportReportV2>('dashboard_v2_import_config_yaml', { dbPath, yamlPath });
 }
 
 export async function getEventDetail(

@@ -255,10 +255,18 @@
 			</div>
 		</div>
 
-		<button type="button" class="btn btn-xs btn-primary gap-1" onclick={resetForm}>
-			<Plus class="w-3.5 h-3.5" />
-			<span>New Topic</span>
-		</button>
+		<div class="flex items-center gap-2">
+			<a
+				href="/dashboard/config"
+				class="btn btn-xs btn-ghost border border-base-content/15 text-base-content/75"
+			>
+				Projects &amp; Slack Setup →
+			</a>
+			<button type="button" class="btn btn-xs btn-primary gap-1" onclick={resetForm}>
+				<Plus class="w-3.5 h-3.5" />
+				<span>New Topic</span>
+			</button>
+		</div>
 	</header>
 
 	{#if !inTauri}
