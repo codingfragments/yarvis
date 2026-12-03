@@ -787,6 +787,11 @@ active_deals:
     key_contacts:
       - "Elena Rostova"
 initiatives:
+  acme-corp:
+    label: "Acme Corp"
+    keywords: ["acme", "vpc peering"]
+    deal_tag: "acme-corp"
+    show_in_lens: true
   reinvent:
     label: "AWS re:Invent"
     keywords: ["reinvent", "re:invent", "las vegas"]
@@ -815,7 +820,7 @@ calendar_classification:
         .unwrap();
 
         let rep = import_briefing_config_yaml(&conn, Some(dir.path()), &yaml_file).unwrap();
-        assert_eq!(rep.watchlist_imported, 2);
+        assert_eq!(rep.watchlist_imported, 3);
         assert_eq!(rep.vip_channels_imported, 2);
 
         let cfg = get_harness_config(&conn, dir.path(), true).unwrap();
@@ -825,7 +830,19 @@ calendar_classification:
         assert_eq!(acme.kind, "deal");
         assert!(acme.generate_brief); // Preserved!
         assert_eq!(acme.slack_channels.len(), 2);
+        assert_eq!(acme.keywords.len(), 2); // Keywords merged from initiative!
         assert_eq!(acme.stage.as_deref(), Some("Diligence"));
+
+        // Regression: importing an initiative with the same slug as a deal MUST NOT create a duplicate topic:<slug> tag
+        let dup_topic_cnt: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tags WHERE namespace = 'topic' AND slug = 'acme-corp'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(dup_topic_cnt, 0);
+        assert_eq!(acme.tag.as_ref().unwrap().namespace, "deal");
 
         let reinvent = cfg.watchlist.iter().find(|w| w.slug == "reinvent").unwrap();
         assert_eq!(reinvent.kind, "project");
