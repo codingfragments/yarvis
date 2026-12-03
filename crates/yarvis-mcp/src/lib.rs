@@ -105,9 +105,11 @@ Follow this canonical sequence for a full daily morning briefing into SQLite via
 2. **Start the run & populate day shell:**
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
    - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
-3. **Populate Calendar, Meeting Preps & Deep Briefs:**
+3. **Populate Calendar (Today + Tomorrow in Active Local TZ), Meeting Preps & Deep Briefs:**
+   - Determine `today` and `tomorrow` (`YYYY-MM-DD`) in the user's **active local timezone** (never UTC) and query Google Calendar across the full 48-hour window (`today 00:00` .. `tomorrow 23:59` local time) so cross-timezone meetings are never dropped.
+   - Assign each event's logical `date` from its start time in the user's active local timezone, while passing offset-bearing RFC 3339 `start_at`/`end_at` (which `yarvis mcp` normalizes to canonical UTC `Z`). Upsert events for both `today` and `tomorrow`.
    - Register any meeting prep `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
-   - Call `upsert_calendar_event` for each meeting (all times offset-bearing RFC 3339 → normalized to UTC), including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
+   - Call `upsert_calendar_event` for each meeting, including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
    - Call `upsert_conflict` for overlapping slots.
    - For every external company or interview candidate on today's schedule: first scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** matching `.md` briefs (including `-v2`, `-v3`, `-update`, `-deep-dive` variants), register each as `ownership: "external"`, layer fresh Slack/Email context into the inline summary, and pass all `doc_ids` (newest/highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
 4. **Populate Streams & Durable Entities:**
@@ -128,7 +130,8 @@ Use this contract for midday / pre-meeting update runs so live context lands dir
 2. **Relink ALL existing Company / Candidate Deep Briefs (do NOT create new brief files on update runs):**
    - Scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** existing `.md` briefs matching today's external calendar events (including `-v2`, `-v3`, `-update`, and `-deep-dive` companion files created manually or since the morning run).
    - Register every matching file with `register_document` (`kind: "deep_brief"`, `ownership: "external"`) and pass all their IDs in `doc_ids` (newest / highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)` so every version is linked to the company and calendar event(s). Do **not** generate new deep brief files during the update/relink phase.
-3. **Patch schedule changes safely:**
+3. **Patch schedule changes safely (Today + Tomorrow in Active Local TZ):**
+   - Re-scan Google Calendar across both `today` and `tomorrow` in the user's active local timezone (so newly added late-evening or early-morning cross-timezone meetings are never missed).
    - Call `upsert_calendar_event` with the same `(date, external_id)` to update times, RSVP attendees, or talking points; omit fields you didn't change so existing metadata is preserved.
    - Call `upsert_conflict` if a new overlap appeared — already-resolved conflicts stay resolved.
 "#;
