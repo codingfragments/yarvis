@@ -211,11 +211,11 @@
 											onOpenDocument(topic.doc_id!, topic.title);
 										}}
 										title={topic.doc_exists
-											? `Open living brief (${topic.resolved_doc_path})`
-											: `Living brief not written yet (${topic.resolved_doc_path})`}
+											? `Open rolling summary (${topic.resolved_doc_path})`
+											: `Rolling summary not written yet (${topic.resolved_doc_path})`}
 									>
 										<FileText class="w-3 h-3" />
-										<span>{topic.doc_exists ? 'Open living brief' : 'No brief yet'}</span>
+										<span>{topic.doc_exists ? 'Open rolling summary' : 'No summary yet'}</span>
 									</button>
 								{/if}
 

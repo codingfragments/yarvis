@@ -30,7 +30,7 @@
 	} from '$lib/types/dashboardV2';
 
 	type SetupTab = 'watchlist' | 'slack' | 'rules';
-	type WatchlistFilter = 'all' | 'deal' | 'project' | 'topic' | 'briefs';
+	type KindFilter = 'all' | 'deal' | 'project' | 'topic';
 
 	const settings = getSettingsStore();
 	const inTauri = isTauri();
@@ -50,7 +50,8 @@
 	let importing = $state(false);
 
 	// ── Tab 1: Unified Watchlist (Deals, Projects & Topics) ──────────────────
-	let watchFilter = $state<WatchlistFilter>('all');
+	let kindFilter = $state<KindFilter>('all');
+	let summarizedOnly = $state(false);
 	let watchSearch = $state('');
 	let editId = $state<number | null>(null);
 	let title = $state('');
@@ -155,8 +156,10 @@
 				urlHandled = true;
 				const params = new URLSearchParams(window.location.search);
 				const f = params.get('filter');
-				if (f === 'briefs' || f === 'deal' || f === 'project' || f === 'topic') {
-					watchFilter = f;
+				if (f === 'briefs' || f === 'summarized') {
+					summarizedOnly = true;
+				} else if (f === 'deal' || f === 'project' || f === 'topic') {
+					kindFilter = f;
 				}
 				const editParam = Number(params.get('edit'));
 				if (Number.isFinite(editParam) && editParam > 0) {
@@ -290,7 +293,7 @@
 			});
 			await loadConfig();
 			loadItemIntoForm(saved);
-			statusMsg = `Saved ${saved.kind} “${saved.title}”${saved.generate_brief ? ' (Living Brief enabled)' : ' (routing & tagging)'}.`;
+			statusMsg = `Saved ${saved.kind} “${saved.title}”${saved.generate_brief ? ' (scheduled summary enabled)' : ' (tags & Slack routing only)'}.`;
 		} catch (err) {
 			error = String(err);
 		} finally {
@@ -323,11 +326,8 @@
 		const list = cfg?.watchlist ?? [];
 		const q = watchSearch.trim().toLowerCase();
 		return list.filter((w) => {
-			if (watchFilter === 'briefs' && !w.generate_brief) return false;
-			if (
-				(watchFilter === 'deal' || watchFilter === 'project' || watchFilter === 'topic') &&
-				w.kind !== watchFilter
-			) {
+			if (summarizedOnly && !w.generate_brief) return false;
+			if (kindFilter !== 'all' && w.kind !== kindFilter) {
 				return false;
 			}
 			if (!q) return true;
@@ -339,7 +339,7 @@
 		});
 	});
 
-	const livingBriefCount = $derived(
+	const summarizedCount = $derived(
 		(cfg?.watchlist ?? []).filter((w) => w.generate_brief && w.active).length
 	);
 
@@ -560,7 +560,7 @@
 			onclick={() => (activeTab = 'watchlist')}
 		>
 			<Radar class="w-3.5 h-3.5" />
-			<span>Watchlist ({cfg?.watchlist.length ?? 0} · {livingBriefCount} briefs)</span>
+			<span>Watchlist ({cfg?.watchlist.length ?? 0} · {summarizedCount} summarized)</span>
 		</button>
 		<button
 			type="button"
@@ -598,36 +598,29 @@
 						<div class="join">
 							<button
 								type="button"
-								class="btn btn-xs join-item {watchFilter === 'all' ? 'btn-neutral' : 'btn-ghost'}"
-								onclick={() => (watchFilter = 'all')}
+								class="btn btn-xs join-item {kindFilter === 'all' ? 'btn-neutral' : 'btn-ghost'}"
+								onclick={() => (kindFilter = 'all')}
 							>
 								All
 							</button>
 							<button
 								type="button"
-								class="btn btn-xs join-item {watchFilter === 'briefs' ? 'btn-primary btn-soft' : 'btn-ghost'}"
-								onclick={() => (watchFilter = 'briefs')}
-							>
-								Briefs ({livingBriefCount})
-							</button>
-							<button
-								type="button"
-								class="btn btn-xs join-item {watchFilter === 'deal' ? 'btn-neutral' : 'btn-ghost'}"
-								onclick={() => (watchFilter = 'deal')}
+								class="btn btn-xs join-item {kindFilter === 'deal' ? 'btn-neutral' : 'btn-ghost'}"
+								onclick={() => (kindFilter = 'deal')}
 							>
 								Deals
 							</button>
 							<button
 								type="button"
-								class="btn btn-xs join-item {watchFilter === 'project' ? 'btn-neutral' : 'btn-ghost'}"
-								onclick={() => (watchFilter = 'project')}
+								class="btn btn-xs join-item {kindFilter === 'project' ? 'btn-neutral' : 'btn-ghost'}"
+								onclick={() => (kindFilter = 'project')}
 							>
 								Projects
 							</button>
 							<button
 								type="button"
-								class="btn btn-xs join-item {watchFilter === 'topic' ? 'btn-neutral' : 'btn-ghost'}"
-								onclick={() => (watchFilter = 'topic')}
+								class="btn btn-xs join-item {kindFilter === 'topic' ? 'btn-neutral' : 'btn-ghost'}"
+								onclick={() => (kindFilter = 'topic')}
 							>
 								Topics
 							</button>
@@ -636,18 +629,31 @@
 						<button
 							type="button"
 							class="btn btn-xs btn-primary gap-1"
-							onclick={() => resetItemForm(watchFilter === 'briefs' || watchFilter === 'topic')}
+							onclick={() => resetItemForm(summarizedOnly || kindFilter === 'topic')}
 						>
 							<Plus class="w-3 h-3" />
 							<span>New</span>
 						</button>
 					</div>
-					<input
-						type="text"
-						class="input input-xs input-bordered w-full text-xs"
-						bind:value={watchSearch}
-						placeholder="Filter watchlist by name, slug, or keyword…"
-					/>
+					<div class="flex items-center gap-2">
+						<input
+							type="text"
+							class="input input-xs input-bordered flex-1 text-xs"
+							bind:value={watchSearch}
+							placeholder="Filter by name, slug, or keyword…"
+						/>
+						<label
+							class="flex items-center gap-1.5 text-[11px] text-base-content/70 cursor-pointer select-none shrink-0"
+							title="Show only items with scheduled LLM summary & rolling .md enabled"
+						>
+							<input
+								type="checkbox"
+								class="checkbox checkbox-xs checkbox-primary"
+								bind:checked={summarizedOnly}
+							/>
+							<span>Summarized ({summarizedCount})</span>
+						</label>
+					</div>
 				</div>
 
 				<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-2.5 flex flex-col gap-1.5">
@@ -693,9 +699,9 @@
 											{#if w.generate_brief}
 												<span
 													class="badge badge-xs badge-primary badge-soft font-mono shrink-0"
-													title="Generates Executive Delta card + living .md brief"
+													title="Scheduled LLM summary & rolling .md enabled"
 												>
-													brief
+													summary
 												</span>
 											{/if}
 										</div>
@@ -729,7 +735,7 @@
 									{#if w.generate_brief}
 										<span>{w.cadence} · {w.update_count} upd</span>
 									{:else}
-										<span class="opacity-65">routing only</span>
+										<span class="opacity-65">tags only</span>
 									{/if}
 								</div>
 							</div>
@@ -927,11 +933,11 @@
 							<div>
 								<div class="text-xs font-semibold text-base-content/95 flex items-center gap-1.5">
 									<FileText class="w-3.5 h-3.5 text-primary" />
-									<span>Generate Living Brief &amp; Delta Updates</span>
+									<span>Scheduled LLM Summary &amp; Rolling .md</span>
 								</div>
 								<div class="text-[11px] text-base-content/55">
-									When enabled, scheduled LLM runs publish Executive Delta cards on the Research tab
-									and maintain a living Markdown brief.
+									When enabled, scheduled runs publish Executive Delta summary cards on the Research
+									tab and maintain a rolling Markdown summary file.
 								</div>
 							</div>
 							<input
@@ -955,7 +961,7 @@
 									</label>
 
 									<div class="flex flex-col gap-1">
-										<span class="text-xs font-medium text-base-content/80">Brief Storage</span>
+										<span class="text-xs font-medium text-base-content/80">Rolling .md Storage</span>
 										<div class="join">
 											<button
 												type="button"

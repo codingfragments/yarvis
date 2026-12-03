@@ -227,7 +227,7 @@
 				<span>Actions ({openActions.length})</span>
 			</button>
 			<span class="text-xs font-mono uppercase tracking-wider text-base-content/45">
-				Topic Brief
+				Topic Summary
 			</span>
 		</div>
 
