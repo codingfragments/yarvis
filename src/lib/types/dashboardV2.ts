@@ -586,3 +586,47 @@ export interface PeriodSummaryV2 {
 	answered_questions: QuestionPreviewV2[];
 	meetings: ReviewMeetingRowV2[];
 }
+
+export interface ResetDataReportV2 {
+	days_deleted: number;
+	actions_deleted: number;
+	questions_deleted: number;
+	topic_updates_deleted: number;
+	deep_briefs_deleted: number;
+	unlinked_tags_deleted: number;
+	watchlist_preserved: number;
+	vip_channels_preserved: number;
+}
+
+export interface BackupEntryV2 {
+	filename: string;
+	path: string;
+	size_bytes: number;
+	modified_at: string;
+}
+
+export interface BackupReportV2 {
+	backup_path: string;
+	size_bytes: number;
+	created_at: string;
+}
+
+export interface RestoreReportV2 {
+	restored_from: string;
+	safety_backup_path: string | null;
+	schema_version: number;
+}
+
+export interface ConfigExportReportV2 {
+	export_path: string;
+	watchlist_count: number;
+	vip_channels_count: number;
+	tags_count: number;
+}
+
+export interface ConfigImportReportV2 {
+	source_path: string;
+	watchlist_imported: number;
+	vip_channels_imported: number;
+	tags_imported: number;
+}
