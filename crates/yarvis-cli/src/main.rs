@@ -6,19 +6,25 @@ use yarvis_core::actions::{
     set_action_status,
 };
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
-use yarvis_core::config::{get_harness_config, import_briefing_config_yaml};
+use yarvis_core::config::{
+    export_config_json, get_harness_config, import_briefing_config_yaml, import_config_json,
+};
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
-use yarvis_core::maintenance::{prune_broken_docs, purge_old_data, vacuum_db, PurgeOptions};
+use yarvis_core::maintenance::{
+    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, restore_db,
+    vacuum_db, PurgeOptions,
+};
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
 use yarvis_core::time::today_utc_date;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts};
 use yarvis_core::tags::{
-    list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput,
+    delete_tag, list_tags, resolve_tag_spec, set_tag_archived, set_tag_pinned, upsert_tag,
+    UpsertTagInput,
 };
 use yarvis_core::topics::{
     list_tracked_topics, set_topic_active, upsert_topic_update, upsert_tracked_topic,
@@ -188,6 +194,36 @@ enum DbAction {
         #[arg(long)]
         json: bool,
     },
+    /// Delete ALL briefing data while keeping Watchlist, VIP Slack, Rules & linked tags intact
+    ResetData {
+        /// Required safety confirmation flag
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create an online WAL-safe SQLite backup (defaults to ~/.yarvis/backups/yarvis-<ts>.db)
+    Backup {
+        /// Optional destination path
+        path: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// List saved SQLite backups in ~/.yarvis/backups/
+    Backups {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore SQLite from a backup file (takes an automatic pre-restore safety snapshot first)
+    Restore {
+        /// Path to backup .db file
+        path: String,
+        /// Required safety confirmation flag
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -229,10 +265,12 @@ enum TagsAction {
     Pin { spec: String },
     /// Unpin a tag
     Unpin { spec: String },
-    /// Archive a tag
+    /// Archive (hide) a tag
     Archive { spec: String },
-    /// Unarchive a tag
+    /// Unarchive (show) a tag
     Unarchive { spec: String },
+    /// Permanently delete a tag (e.g. topic:old-tag or numeric id)
+    Delete { spec: String },
 }
 
 #[derive(Subcommand, Debug)]
@@ -391,6 +429,20 @@ enum TopicsAction {
 
 #[derive(Subcommand, Debug)]
 enum ConfigAction {
+    /// Export full SQLite config (Watchlist, VIP Slack, Rules & Tags) to portable JSON
+    Export {
+        /// Destination JSON path (e.g. ~/.yarvis/config-backup.json)
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import a portable yarvis-config-v1 JSON file into SQLite
+    Import {
+        /// Source JSON path
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Import a legacy briefing_config.yaml into SQLite (idempotent)
     ImportYaml {
         /// Path to briefing_config.yaml (e.g. ~/claude-chats/src/daily/briefing_config.yaml)
@@ -494,7 +546,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         Commands::Config { action } => {
             let conn = open_and_migrate(&db_path)?;
+            let docs = default_managed_docs_dir();
             match action {
+                ConfigAction::Export { path, json } => {
+                    let rep = export_config_json(&conn, &docs, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Exported config to {} (watchlist={}, vip_channels={}, tags={})",
+                            rep.export_path, rep.watchlist_count, rep.vip_channels_count, rep.tags_count
+                        );
+                    }
+                }
+                ConfigAction::Import { path, json } => {
+                    let rep = import_config_json(&conn, &docs, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Imported config from {} (watchlist={}, vip_channels={}, tags={})",
+                            rep.source_path, rep.watchlist_imported, rep.vip_channels_imported, rep.tags_imported
+                        );
+                    }
+                }
                 ConfigAction::ImportYaml { path, json } => {
                     let rep = import_briefing_config_yaml(&conn, None, &path)?;
                     if json {
@@ -937,6 +1012,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     let updated = set_tag_archived(&conn, t.id, false)?;
                     println!("Unarchived {}:{}", updated.namespace, updated.slug);
                 }
+                TagsAction::Delete { spec } => {
+                    let t = resolve_tag_spec(&conn, &spec)?;
+                    delete_tag(&conn, t.id)?;
+                    println!("Deleted tag #{} {}:{}", t.id, t.namespace, t.slug);
+                }
             }
         }
         Commands::Db { action } => match action {
@@ -1090,6 +1170,66 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!(
                         "Vacuumed {}: {} -> {} bytes (reclaimed {} bytes)",
                         rep.db_path, rep.size_before_bytes, rep.size_after_bytes, rep.bytes_reclaimed
+                    );
+                }
+            }
+            DbAction::ResetData { yes, json } => {
+                if !yes {
+                    return Err("Refusing to wipe briefing data without --yes".into());
+                }
+                let conn = open_and_migrate(&db_path)?;
+                let rep = reset_briefing_data(&conn)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "Cleared briefing data (days={}, actions={}, questions={}, deltas={}, deep_briefs={}, unlinked_tags={}). Preserved watchlist={} & vip_channels={}.",
+                        rep.days_deleted,
+                        rep.actions_deleted,
+                        rep.questions_deleted,
+                        rep.topic_updates_deleted,
+                        rep.deep_briefs_deleted,
+                        rep.unlinked_tags_deleted,
+                        rep.watchlist_preserved,
+                        rep.vip_channels_preserved
+                    );
+                }
+            }
+            DbAction::Backup { path, json } => {
+                let conn = open_and_migrate(&db_path)?;
+                let target = path.map(|p| expand_tilde(&p));
+                let rep = backup_db(&conn, &db_path, target.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!("Backed up to {} ({} bytes)", rep.backup_path, rep.size_bytes);
+                }
+            }
+            DbAction::Backups { json } => {
+                let items = list_backups(&db_path)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&items)?);
+                } else if items.is_empty() {
+                    println!("No backups found.");
+                } else {
+                    for b in &items {
+                        println!("{}  {:>9} B  {}", b.modified_at, b.size_bytes, b.path);
+                    }
+                }
+            }
+            DbAction::Restore { path, yes, json } => {
+                if !yes {
+                    return Err("Refusing to overwrite live DB without --yes".into());
+                }
+                let rep = restore_db(&db_path, &path)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    println!(
+                        "Restored {} (schema v{}; safety snapshot: {})",
+                        rep.restored_from,
+                        rep.schema_version,
+                        rep.safety_backup_path.as_deref().unwrap_or("none")
                     );
                 }
             }

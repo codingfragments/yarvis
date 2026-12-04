@@ -63,7 +63,8 @@ fn namespace_sort_case() -> &'static str {
      END"
 }
 
-/// Upsert a tag while respecting user-owned fields (`pinned`, custom `color`, `archived`).
+/// Upsert a tag while respecting user-owned fields (`pinned`, custom `color`, `archived`)
+/// AND preventing duplicate `topic:<slug>` creation when `deal:<slug>` already exists.
 pub fn upsert_tag(conn: &Connection, input: &UpsertTagInput) -> Result<TagRecord> {
     let ns = validate_namespace(&input.namespace)?;
     let slug = normalize_slug(&input.slug)?;
@@ -71,6 +72,25 @@ pub fn upsert_tag(conn: &Connection, input: &UpsertTagInput) -> Result<TagRecord
     if label.is_empty() {
         return Err(CoreError::Message("Tag label cannot be empty".into()));
     }
+
+    // Cross-namespace guard: never create `topic:<slug>` when `deal:<slug>` already exists
+    // (the #1 source of duplicate tags like deal:meticulous + topic:meticulous).
+    if ns == "topic" {
+        let deal_exists: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tags WHERE namespace = 'deal' AND slug = ?1)",
+                params![slug],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            != 0;
+        if deal_exists {
+            return Err(CoreError::Message(format!(
+                "Slug '{slug}' already exists as 'deal:{slug}'. Reuse 'deal:{slug}' instead of creating duplicate 'topic:{slug}'."
+            )));
+        }
+    }
+
     let metadata_json = match &input.metadata_json {
         Some(m) if !m.trim().is_empty() => {
             // Validate JSON
@@ -166,6 +186,140 @@ pub fn set_tag_archived(conn: &Connection, tag_id: i64, archived: bool) -> Resul
     }
     get_tag_by_id(conn, tag_id, None)?
         .ok_or_else(|| CoreError::Message(format!("Tag id {tag_id} not found")))
+}
+
+/// Update a tag's display label and/or color (user-initiated management).
+pub fn update_tag(
+    conn: &Connection,
+    tag_id: i64,
+    label: Option<&str>,
+    color: Option<Option<&str>>,
+) -> Result<TagRecord> {
+    let cur = get_tag_by_id(conn, tag_id, None)?
+        .ok_or_else(|| CoreError::Message(format!("Tag id {tag_id} not found")))?;
+    let next_label = match label {
+        Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+        _ => cur.label,
+    };
+    let next_color: Option<String> = match color {
+        Some(Some(c)) if !c.trim().is_empty() => Some(c.trim().to_string()),
+        Some(_) => None,
+        None => cur.color,
+    };
+    conn.execute(
+        "UPDATE tags SET label = ?1, color = ?2, updated_at = ?3 WHERE id = ?4",
+        params![next_label, next_color, now_utc(), tag_id],
+    )?;
+    get_tag_by_id(conn, tag_id, None)?
+        .ok_or_else(|| CoreError::Message(format!("Tag id {tag_id} not found")))
+}
+
+/// Permanently delete a tag (cascades `entity_tags` and nulls `tracked_topics.tag_id`).
+pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<()> {
+    let deleted = conn.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
+    if deleted == 0 {
+        return Err(CoreError::Message(format!("Tag id {tag_id} not found")));
+    }
+    Ok(())
+}
+
+/// Centralized tag attachment helper used by all entity writers (Calendar, Actions, Questions, Email, Slack, Intel).
+///
+/// Guardrails:
+/// 1. If `topic:<slug>` is passed while `deal:<slug>` already exists, resolves silently to `deal:<slug>`
+///    so MCP writes can NEVER duplicate a configured deal into a topic tag.
+/// 2. If `deal:<slug>` is passed while only `topic:<slug>` exists (and not a deal), reuses existing `topic:<slug>`
+///    unless it's explicitly a configured deal.
+/// 3. Respects user-archived tags: if a matching tag is archived, skips attaching without resurrecting it.
+pub fn attach_tag_specs(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: i64,
+    specs: &[String],
+) -> Result<Vec<String>> {
+    let mut labels = Vec::new();
+    for spec in specs {
+        let Some((raw_ns, raw_slug)) = spec.split_once(':') else {
+            return Err(CoreError::Message(format!(
+                "Invalid tag spec '{spec}': expected 'namespace:slug'"
+            )));
+        };
+        let ns = validate_namespace(raw_ns)?;
+        let slug = normalize_slug(raw_slug)?;
+
+        // Check if canonical deal:<slug> exists when caller asks for topic:<slug>
+        let effective_ns = if ns == "topic" {
+            let deal_exists: bool = conn
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM tags WHERE namespace = 'deal' AND slug = ?1)",
+                    params![slug],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != 0;
+            if deal_exists {
+                "deal".to_string()
+            } else {
+                ns
+            }
+        } else {
+            ns
+        };
+
+        // Check existing row (including archived)
+        let existing: Option<(i64, String, i64)> = conn
+            .query_row(
+                "SELECT id, label, archived FROM tags WHERE namespace = ?1 AND slug = ?2",
+                params![effective_ns, slug],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+
+        let (tag_id, tag_label) = match existing {
+            Some((_id, _lbl, archived)) if archived != 0 => {
+                // Respect user hiding/archiving this tag
+                continue;
+            }
+            Some((id, lbl, _)) => (id, lbl),
+            None => {
+                let derived_label = slug
+                    .split(['-', '_'])
+                    .filter(|p| !p.is_empty())
+                    .map(|w| {
+                        let mut c = w.chars();
+                        match c.next() {
+                            None => String::new(),
+                            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                let created = upsert_tag(
+                    conn,
+                    &UpsertTagInput {
+                        namespace: effective_ns.clone(),
+                        slug: slug.clone(),
+                        label: if derived_label.is_empty() {
+                            slug.clone()
+                        } else {
+                            derived_label
+                        },
+                        color: None,
+                        metadata_json: None,
+                        pinned: None,
+                    },
+                )?;
+                (created.id, created.label)
+            }
+        };
+
+        conn.execute(
+            "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES (?1, ?2, ?3)",
+            params![entity_type, entity_id, tag_id],
+        )?;
+        labels.push(format!("{effective_ns}:{slug} {tag_label}"));
+    }
+    Ok(labels)
 }
 
 /// List tags with per-day item counts (for `date`, or latest briefing day if omitted) and total counts.
@@ -402,5 +556,72 @@ mod tests {
         assert!(updated.pinned);
         assert_eq!(updated.color.as_deref(), Some("#8aadf4"));
         assert_eq!(updated.metadata_json, r#"{"stage":"Pilot"}"#);
+    }
+
+    #[test]
+    fn guard_blocks_duplicate_topic_for_existing_deal_and_resolves_attach_silently() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        let deal = upsert_tag(
+            &conn,
+            &UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "meticulous".into(),
+                label: "Meticulous".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .unwrap();
+
+        // Direct upsert_tag("topic", "meticulous") must be refused
+        assert!(upsert_tag(
+            &conn,
+            &UpsertTagInput {
+                namespace: "topic".into(),
+                slug: "meticulous".into(),
+                label: "Meticulous".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .is_err());
+
+        // attach_tag_specs with ["deal:meticulous", "topic:meticulous"] must resolve both to deal:meticulous
+        let attached = attach_tag_specs(
+            &conn,
+            "action_item",
+            99,
+            &["deal:meticulous".into(), "topic:meticulous".into()],
+        )
+        .unwrap();
+        assert_eq!(attached.len(), 2);
+        let topic_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM tags WHERE namespace = 'topic' AND slug = 'meticulous'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(topic_count, 0);
+
+        let et_ids: Vec<i64> = {
+            let mut st = conn
+                .prepare("SELECT tag_id FROM entity_tags WHERE entity_type = 'action_item' AND entity_id = 99")
+                .unwrap();
+            st.query_map([], |r| r.get(0))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+        assert_eq!(et_ids, vec![deal.id]);
+
+        // Archived tag must not be attached or resurrected
+        set_tag_archived(&conn, deal.id, true).unwrap();
+        let skipped = attach_tag_specs(&conn, "action_item", 100, &["deal:meticulous".into()]).unwrap();
+        assert!(skipped.is_empty());
     }
 }
