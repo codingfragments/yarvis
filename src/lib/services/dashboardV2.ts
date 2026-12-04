@@ -284,6 +284,26 @@ export async function answerQuestion(
 	});
 }
 
+export async function listAllQuestions(dbPath: string): Promise<QuestionPreviewV2[]> {
+	return invoke<QuestionPreviewV2[]>('dashboard_v2_list_all_questions', { dbPath });
+}
+
+export async function deleteQuestion(dbPath: string, questionId: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_question', { dbPath, questionId });
+}
+
+export async function purgeQuestions(
+	dbPath: string,
+	olderThan: string,
+	includePending = false
+): Promise<number> {
+	return invoke<number>('dashboard_v2_purge_questions', {
+		dbPath,
+		olderThan,
+		includePending
+	});
+}
+
 export async function searchFts(
 	dbPath: string,
 	query: string,

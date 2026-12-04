@@ -97,7 +97,7 @@
 			</h2>
 
 			<a
-				href="/dashboard/config?filter=briefs"
+				href="/dashboard/config?filter=briefs&from=research"
 				class="btn btn-xs btn-ghost border border-base-content/15 gap-1.5 text-base-content/75 hover:text-primary"
 			>
 				<SlidersHorizontal class="w-3 h-3" />
@@ -119,7 +119,7 @@
 						Clear filters
 					</button>
 				{:else}
-					<a href="/dashboard/config?filter=briefs" class="btn btn-xs btn-primary">Add topic</a>
+					<a href="/dashboard/config?filter=briefs&from=research" class="btn btn-xs btn-primary">Add topic</a>
 				{/if}
 			</div>
 		{:else}

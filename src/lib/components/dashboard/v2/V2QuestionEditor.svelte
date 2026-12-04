@@ -17,8 +17,6 @@
 	let draft = $state('');
 	let textareaEl: HTMLTextAreaElement | undefined = $state();
 
-	const isProcessed = $derived(question?.status === 'processed');
-
 	$effect(() => {
 		if (open && question) {
 			draft = question.answer ?? '';
@@ -27,7 +25,7 @@
 	});
 
 	function handleSave() {
-		if (saving || isProcessed) return;
+		if (saving) return;
 		onSave(draft);
 	}
 
@@ -83,14 +81,11 @@
 					bind:value={draft}
 					class="textarea textarea-bordered w-full font-sans text-sm leading-relaxed min-h-[8rem] resize-y"
 					placeholder="Type your answer for the next briefing run…"
-					disabled={saving || isProcessed}
+					disabled={saving}
 				></textarea>
 				<span class="text-xs text-base-content/45">
-					{#if isProcessed}
-						This question has already been processed by the briefing harness and is read-only.
-					{:else}
-						⌘/Ctrl + Enter to save · Esc to cancel · Save empty text to revert to pending
-					{/if}
+					⌘/Ctrl + Enter to save · Esc to cancel · Save empty text to revert to pending · Live
+					source of truth for every run
 				</span>
 			</div>
 
@@ -104,18 +99,16 @@
 		{#snippet footer()}
 			<footer class="px-5 py-3 border-t border-base-content/10 shrink-0 flex items-center justify-end gap-2">
 				<button type="button" class="btn btn-ghost btn-sm text-xs" onclick={onClose} disabled={saving}>
-					{isProcessed ? 'Close' : 'Cancel'}
+					Cancel
 				</button>
-				{#if !isProcessed}
-					<button
-						type="button"
-						class="btn btn-primary btn-sm text-xs"
-						onclick={handleSave}
-						disabled={saving}
-					>
-						{saving ? 'Saving…' : 'Save Answer'}
-					</button>
-				{/if}
+				<button
+					type="button"
+					class="btn btn-primary btn-sm text-xs"
+					onclick={handleSave}
+					disabled={saving}
+				>
+					{saving ? 'Saving…' : 'Save Answer'}
+				</button>
 			</footer>
 		{/snippet}
 	</Overlay>

@@ -1,4 +1,6 @@
+use crate::maintenance::parse_cutoff_date;
 use crate::models::{ActionItemPreview, QuestionPreview};
+use crate::search::upsert_fts_entry;
 use crate::tags::{attach_tag_specs, fetch_tags_for_entities};
 use crate::time::{now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
@@ -433,7 +435,9 @@ pub fn upsert_question(
     get_question_by_id(conn, id)?.ok_or_else(|| CoreError::Message("Upserted question missing".into()))
 }
 
-/// Save or clear a user's answer to a question. Refuses edits on already-processed questions.
+/// Save or update a user's answer to any question (pending, answered, OR processed — because
+/// SQLite `questions` is the live authoritative Decisions Log, never locked out after processing!).
+/// Saving empty text reverts the question to `pending`.
 pub fn answer_question(
     conn: &Connection,
     question_id: i64,
@@ -442,18 +446,11 @@ pub fn answer_question(
     let current = get_question_by_id(conn, question_id)?
         .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))?;
 
-    if current.status == "processed" {
-        return Err(CoreError::Message(
-            "Cannot modify a question that has already been processed by the briefing harness"
-                .into(),
-        ));
-    }
-
     let trimmed = answer.trim();
     let now = now_utc();
     if trimmed.is_empty() {
         conn.execute(
-            "UPDATE questions SET status = 'pending', answer = NULL, answered_at = NULL, updated_at = ?1 WHERE id = ?2",
+            "UPDATE questions SET status = 'pending', answer = NULL, answered_at = NULL, processed_at = NULL, updated_at = ?1 WHERE id = ?2",
             params![now, question_id],
         )?;
     } else {
@@ -463,8 +460,97 @@ pub fn answer_question(
         )?;
     }
 
+    // Keep search_fts immediately synchronized with edited/cleared answers
+    let body = format!("{} {}", current.context, trimmed);
+    upsert_fts_entry(
+        conn,
+        "question",
+        question_id,
+        &current.asked_date,
+        &current.title,
+        body.trim(),
+        "",
+    )?;
+
     get_question_by_id(conn, question_id)?
         .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))
+}
+
+/// List all questions (pending, answered, and processed) newest first for the Answers Manager UI.
+pub fn list_all_questions(conn: &Connection) -> Result<Vec<QuestionPreview>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+         FROM questions
+         ORDER BY
+            CASE status WHEN 'answered' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+            COALESCE(answered_at, updated_at) DESC,
+            id DESC",
+    )?;
+    let mut items = stmt
+        .query_map([], row_to_question)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let ids: Vec<i64> = items.iter().map(|q| q.id).collect();
+    let mut tmap = fetch_tags_for_entities(conn, "question", &ids)?;
+    for item in &mut items {
+        if let Some(t) = tmap.remove(&item.id) {
+            item.tags = t;
+        }
+    }
+    Ok(items)
+}
+
+/// Permanently delete a question/answer (removes entity_tags and search_fts entry).
+pub fn delete_question(conn: &Connection, question_id: i64) -> Result<()> {
+    let deleted = conn.execute("DELETE FROM questions WHERE id = ?1", params![question_id])?;
+    if deleted == 0 {
+        return Err(CoreError::Message(format!(
+            "Question id {question_id} not found"
+        )));
+    }
+    conn.execute(
+        "DELETE FROM entity_tags WHERE entity_type = 'question' AND entity_id = ?1",
+        params![question_id],
+    )?;
+    conn.execute(
+        "DELETE FROM search_fts WHERE entity_type = 'question' AND entity_id = ?1",
+        params![question_id],
+    )?;
+    Ok(())
+}
+
+/// Purge old answered/processed (or all) questions older than `older_than` (e.g. `"30d"` or `"YYYY-MM-DD"`).
+pub fn purge_old_questions(
+    conn: &Connection,
+    older_than: &str,
+    include_pending: bool,
+) -> Result<i64> {
+    let cutoff = parse_cutoff_date(older_than)?;
+    let where_sql = if include_pending {
+        "asked_date < ?1"
+    } else {
+        "status IN ('answered', 'processed') AND COALESCE(SUBSTR(answered_at, 1, 10), asked_date) < ?1"
+    };
+
+    let mut stmt = conn.prepare(&format!("SELECT id FROM questions WHERE {where_sql}"))?;
+    let ids: Vec<i64> = stmt
+        .query_map(params![cutoff], |r| r.get(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(stmt);
+
+    let tx = conn.unchecked_transaction()?;
+    for id in &ids {
+        tx.execute("DELETE FROM questions WHERE id = ?1", params![id])?;
+        tx.execute(
+            "DELETE FROM entity_tags WHERE entity_type = 'question' AND entity_id = ?1",
+            params![id],
+        )?;
+        tx.execute(
+            "DELETE FROM search_fts WHERE entity_type = 'question' AND entity_id = ?1",
+            params![id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(ids.len() as i64)
 }
 
 /// Mark an answered question as processed by the agent harness.
@@ -651,7 +737,16 @@ mod tests {
         assert!(list_answered_questions(&conn, false).unwrap().is_empty());
         assert_eq!(list_answered_questions(&conn, true).unwrap().len(), 1);
 
-        // Refuses editing a processed question
-        assert!(answer_question(&conn, q.id, "Too late").is_err());
+        // Editing a processed question IS allowed (live source of truth!) and transitions back to answered
+        let revised = answer_question(&conn, q.id, "Updated: Elena will cover instead.").unwrap();
+        assert_eq!(revised.status, "answered");
+        assert_eq!(
+            revised.answer.as_deref(),
+            Some("Updated: Elena will cover instead.")
+        );
+
+        // Delete question removes it cleanly
+        delete_question(&conn, q.id).unwrap();
+        assert!(list_all_questions(&conn).unwrap().is_empty());
     }
 }

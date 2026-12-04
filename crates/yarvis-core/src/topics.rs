@@ -28,6 +28,8 @@ pub struct UpsertTrackedTopicInput {
     pub kind: Option<String>,
     pub stage: Option<String>,
     pub description: Option<String>,
+    /// Free-form search / classification instructions used by the briefing agent for this deal/project/topic.
+    pub search_guidance: Option<String>,
     pub keywords: Option<Vec<String>>,
     pub slack_channels: Option<Vec<SlackMatcher>>,
     pub key_contacts: Option<Vec<String>>,
@@ -194,6 +196,7 @@ fn load_topic_record(
         kind: String,
         stage: Option<String>,
         description: String,
+        search_guidance: String,
         keywords_json: String,
         slack_channels_json: String,
         key_contacts_json: String,
@@ -215,7 +218,7 @@ fn load_topic_record(
 
     let raw: Option<RawTopic> = conn
         .query_row(
-            "SELECT id, slug, title, kind, stage, description,
+            "SELECT id, slug, title, kind, stage, description, search_guidance,
                     keywords_json, slack_channels_json, key_contacts_json, internal_leads_json,
                     show_in_lens, generate_brief, tag_id, tracking_prompt, sources_json,
                     cadence, active, sort_order, doc_ownership, doc_path_override, doc_id,
@@ -230,23 +233,24 @@ fn load_topic_record(
                     kind: r.get(3)?,
                     stage: r.get(4)?,
                     description: r.get(5)?,
-                    keywords_json: r.get(6)?,
-                    slack_channels_json: r.get(7)?,
-                    key_contacts_json: r.get(8)?,
-                    internal_leads_json: r.get(9)?,
-                    show_in_lens: r.get::<_, i64>(10)? != 0,
-                    generate_brief: r.get::<_, i64>(11)? != 0,
-                    tag_id: r.get(12)?,
-                    tracking_prompt: r.get(13)?,
-                    sources_json: r.get(14)?,
-                    cadence: r.get(15)?,
-                    active: r.get::<_, i64>(16)? != 0,
-                    sort_order: r.get(17)?,
-                    doc_ownership: r.get(18)?,
-                    doc_path_override: r.get(19)?,
-                    doc_id: r.get(20)?,
-                    created_at: r.get(21)?,
-                    updated_at: r.get(22)?,
+                    search_guidance: r.get(6)?,
+                    keywords_json: r.get(7)?,
+                    slack_channels_json: r.get(8)?,
+                    key_contacts_json: r.get(9)?,
+                    internal_leads_json: r.get(10)?,
+                    show_in_lens: r.get::<_, i64>(11)? != 0,
+                    generate_brief: r.get::<_, i64>(12)? != 0,
+                    tag_id: r.get(13)?,
+                    tracking_prompt: r.get(14)?,
+                    sources_json: r.get(15)?,
+                    cadence: r.get(16)?,
+                    active: r.get::<_, i64>(17)? != 0,
+                    sort_order: r.get(18)?,
+                    doc_ownership: r.get(19)?,
+                    doc_path_override: r.get(20)?,
+                    doc_id: r.get(21)?,
+                    created_at: r.get(22)?,
+                    updated_at: r.get(23)?,
                 })
             },
         )
@@ -309,6 +313,7 @@ fn load_topic_record(
         kind: raw.kind,
         stage: raw.stage,
         description: raw.description,
+        search_guidance: raw.search_guidance,
         keywords: serde_json::from_str(&raw.keywords_json).unwrap_or_default(),
         slack_channels: serde_json::from_str(&raw.slack_channels_json).unwrap_or_default(),
         key_contacts: serde_json::from_str(&raw.key_contacts_json).unwrap_or_default(),
@@ -436,6 +441,7 @@ pub fn upsert_tracked_topic(
     let cadence = validate_cadence(input.cadence.as_deref())?;
     let ownership = validate_ownership(input.doc_ownership.as_deref())?;
     let description = input.description.as_deref().unwrap_or("").trim();
+    let search_guidance = input.search_guidance.as_deref().unwrap_or("").trim();
     let tracking_prompt = input.tracking_prompt.as_deref().unwrap_or("").trim();
     let keywords = clean_strings(input.keywords.clone().unwrap_or_default());
     let slack_channels = clean_matchers(input.slack_channels.clone().unwrap_or_default())?;
@@ -582,18 +588,19 @@ pub fn upsert_tracked_topic(
         conn.execute(
             "UPDATE tracked_topics
              SET slug = ?1, title = ?2, kind = ?3, stage = ?4, description = ?5,
-                 keywords_json = ?6, slack_channels_json = ?7, key_contacts_json = ?8,
-                 internal_leads_json = ?9, show_in_lens = ?10, generate_brief = ?11,
-                 tag_id = ?12, tracking_prompt = ?13, sources_json = ?14, cadence = ?15,
-                 active = ?16, sort_order = ?17, doc_ownership = ?18, doc_path_override = ?19,
-                 doc_id = COALESCE(?20, doc_id), updated_at = ?21
-             WHERE id = ?22",
+                 search_guidance = ?6, keywords_json = ?7, slack_channels_json = ?8,
+                 key_contacts_json = ?9, internal_leads_json = ?10, show_in_lens = ?11,
+                 generate_brief = ?12, tag_id = ?13, tracking_prompt = ?14, sources_json = ?15,
+                 cadence = ?16, active = ?17, sort_order = ?18, doc_ownership = ?19,
+                 doc_path_override = ?20, doc_id = COALESCE(?21, doc_id), updated_at = ?22
+             WHERE id = ?23",
             params![
                 slug,
                 title,
                 effective_kind,
                 stage,
                 description,
+                search_guidance,
                 kw_json,
                 sc_json,
                 kc_json,
@@ -625,26 +632,26 @@ pub fn upsert_tracked_topic(
                 )
                 .unwrap_or(0),
         };
-        // Note: on slug conflict, preserve user-enabled `generate_brief = 1` if an import sends `false`
         let preserve_brief: Option<i64> = input.generate_brief.map(|b| if b { 1 } else { 0 });
         conn.execute(
             "INSERT INTO tracked_topics (
-                slug, title, kind, stage, description, keywords_json, slack_channels_json,
-                key_contacts_json, internal_leads_json, show_in_lens, generate_brief,
-                tag_id, tracking_prompt, sources_json, cadence, active, sort_order,
-                doc_ownership, doc_path_override, doc_id, created_at, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)
+                slug, title, kind, stage, description, search_guidance, keywords_json,
+                slack_channels_json, key_contacts_json, internal_leads_json, show_in_lens,
+                generate_brief, tag_id, tracking_prompt, sources_json, cadence, active,
+                sort_order, doc_ownership, doc_path_override, doc_id, created_at, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?22)
              ON CONFLICT(slug) DO UPDATE SET
                 title = excluded.title,
                 kind = CASE WHEN tracked_topics.kind = 'deal' THEN 'deal' ELSE excluded.kind END,
                 stage = COALESCE(excluded.stage, tracked_topics.stage),
                 description = CASE WHEN excluded.description = '' THEN tracked_topics.description ELSE excluded.description END,
+                search_guidance = CASE WHEN excluded.search_guidance = '' THEN tracked_topics.search_guidance ELSE excluded.search_guidance END,
                 keywords_json = CASE WHEN excluded.keywords_json = '[]' THEN tracked_topics.keywords_json ELSE excluded.keywords_json END,
                 slack_channels_json = CASE WHEN excluded.slack_channels_json = '[]' THEN tracked_topics.slack_channels_json ELSE excluded.slack_channels_json END,
                 key_contacts_json = CASE WHEN excluded.key_contacts_json = '[]' THEN tracked_topics.key_contacts_json ELSE excluded.key_contacts_json END,
                 internal_leads_json = CASE WHEN excluded.internal_leads_json = '[]' THEN tracked_topics.internal_leads_json ELSE excluded.internal_leads_json END,
                 show_in_lens = excluded.show_in_lens,
-                generate_brief = CASE WHEN tracked_topics.generate_brief = 1 AND ?22 = 0 THEN 1 ELSE COALESCE(?22, tracked_topics.generate_brief) END,
+                generate_brief = CASE WHEN tracked_topics.generate_brief = 1 AND ?23 = 0 THEN 1 ELSE COALESCE(?23, tracked_topics.generate_brief) END,
                 tag_id = COALESCE(excluded.tag_id, tracked_topics.tag_id),
                 tracking_prompt = CASE WHEN excluded.tracking_prompt = '' THEN tracked_topics.tracking_prompt ELSE excluded.tracking_prompt END,
                 sources_json = excluded.sources_json,
@@ -660,6 +667,7 @@ pub fn upsert_tracked_topic(
                 effective_kind,
                 stage,
                 description,
+                search_guidance,
                 kw_json,
                 sc_json,
                 kc_json,
@@ -692,7 +700,13 @@ pub fn upsert_tracked_topic(
         id,
         "",
         title,
-        &format!("{} {} {}", description, tracking_prompt, keywords.join(" ")),
+        &format!(
+            "{} {} {} {}",
+            description,
+            search_guidance,
+            tracking_prompt,
+            keywords.join(" ")
+        ),
         &format!("{effective_kind}:{slug} {cadence}"),
     )?;
 

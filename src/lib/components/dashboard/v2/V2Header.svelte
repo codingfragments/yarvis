@@ -196,7 +196,7 @@
 
 		<!-- Briefing Setup link -->
 		<a
-			href="/dashboard/config"
+			href="/dashboard/config?from=dashboard"
 			class="btn btn-ghost btn-xs border border-base-content/10 gap-1 text-base-content/70 hover:text-primary"
 			title="Configure Projects, Deals, VIP Slack Channels, Rules & Tracked Topics"
 		>

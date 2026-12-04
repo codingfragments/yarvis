@@ -351,6 +351,7 @@ pub struct TrackedTopicRecord {
     pub kind: String, // "deal" | "project" | "topic"
     pub stage: Option<String>,
     pub description: String,
+    pub search_guidance: String,
     pub keywords: Vec<String>,
     pub slack_channels: Vec<SlackMatcher>,
     pub key_contacts: Vec<String>,

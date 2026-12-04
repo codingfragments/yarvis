@@ -268,7 +268,7 @@
 								onclick={() => onOpenQuestion(q)}
 							>
 								<Pencil class="w-3 h-3" />
-								<span>{isPending ? 'Answer' : isProcessed ? 'View' : 'Edit'}</span>
+								<span>{isPending ? 'Answer' : 'Edit'}</span>
 							</button>
 						</div>
 
