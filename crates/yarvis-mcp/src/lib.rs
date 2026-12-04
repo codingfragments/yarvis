@@ -87,7 +87,7 @@ Register Markdown files via `register_document` before linking their `id` to eve
 
 ## 4. Durable User-Interactive Entities (`action_items` & `questions`)
 - **`action_items`**: Durable cross-day tasks keyed by optional `external_key`. Routine `upsert_action_item` updates title/details/urgency/due_date but **never overwrites** user-owned `status` (`done` / `dismissed`), `completed_at`, or `things_dedup_key`. Call `list_open_actions` to inspect what is still open before generating new tasks.
-- **`questions`**: Durable briefing Q&A (`pending` → `answered` → `processed`) keyed by optional `external_key`. Routine `upsert_question` **never overwrites** user `answer` or `status`. At the start of each run, call `list_answered_questions` (with `include_processed: false`), incorporate the user's answers into memory/planning, and call `mark_question_processed(question_id)` once consumed.
+- **`questions`**: Durable briefing Q&A (`pending` → `answered` → `processed`) keyed by optional `external_key`. SQLite `questions` is the **live, authoritative source of truth** for user answers/decisions — do NOT copy answers into `memory.md` (the user can edit, delete, or purge any answer at any time in Yarvis). Routine `upsert_question` **never overwrites** user `answer` or `status`. At the start of each run, call `list_answered_questions(include_processed: true)` so both new and past live answers inform your decisions, and call `mark_question_processed(question_id)` on newly seen answers as a lightweight seen-marker.
 
 ## 5. Daily Streams (`email_items`, `slack_*`, `intel_items`) & Runs
 - **`briefing_days` & `briefing_runs`**: Every run brackets its writes with `start_briefing_run` and `finish_briefing_run` and writes day-level narrative (`greeting`, `focus_text`, `calendar_summary`, `fun_fact`, `fun_joke`) via `upsert_briefing_day`.
@@ -100,9 +100,9 @@ const MORNING_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Morning Brie
 
 Follow this canonical sequence for a full daily morning briefing into SQLite via `yarvis mcp`:
 
-1. **Read current state, configuration & user decisions first:**
-   - Call `get_harness_config()` to load your live SQLite configuration: active Deals/Projects/Topics (`watchlist[]` with keywords, stages, linked Slack channel matchers, contacts), VIP Slack channels, lookback hours, email auto-file patterns, calendar classification rules, and research search categories. No `briefing_config.yaml` needed!
-   - Call `list_answered_questions(include_processed: true)` to read BOTH newly answered questions (which you incorporate into `memory.md` and mark via `mark_question_processed`) AND past answered decisions so you never re-ask resolved questions or contradict prior user decisions. You can also call `search_briefings(query)` anytime to search historical decisions, meetings, and deep briefs!
+1. **Read current state, configuration & live user decisions first:**
+   - Call `get_harness_config()` to load your live SQLite configuration: active Deals/Projects/Topics (`watchlist[]` with `keywords`, free-form `search_guidance`, stages, linked Slack channel matchers, contacts), VIP Slack channels, lookback hours, email auto-file patterns, calendar classification rules, and research search categories. Follow every item's `search_guidance` when querying Email, Slack, Calendar, and Web!
+   - Call `list_answered_questions(include_processed: true)` to read ALL live answers directly from SQLite. **Do NOT copy answers into `memory.md`** — SQLite `questions` is the live source of truth so any edits or deletions the user makes in Yarvis take effect immediately. Call `mark_question_processed(question_id)` on newly answered (`status == "answered"`) items as a lightweight seen-marker, and call `search_briefings(query)` whenever you want deeper historical lookup.
    - Call `list_open_actions`, `list_tags`, and `list_tracked_topics(active_only: true)` so you ONLY use configured `deal:`/`topic:` tags and avoid duplicating still-open tasks. If any write returns a `Tag warning` suggesting an alternative tag, retry immediately with the suggested configured tag.
 2. **Start the run & populate day shell:**
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.

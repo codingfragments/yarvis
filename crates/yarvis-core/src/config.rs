@@ -869,6 +869,7 @@ pub fn import_config_json<P: AsRef<Path>>(
                 kind: Some(w.kind),
                 stage: w.stage,
                 description: Some(w.description),
+                search_guidance: Some(w.search_guidance),
                 keywords: Some(w.keywords),
                 slack_channels: Some(w.slack_channels),
                 key_contacts: Some(w.key_contacts),

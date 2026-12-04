@@ -1,6 +1,6 @@
 ---
 name: daily-dashboard
-version: 2.7.0
+version: 2.8.0
 description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via the `yarvis mcp` server (typed domain tools, live SQLite configuration via `get_harness_config`, and embedded `yarvis://docs/*` workflow docs). Invoked ONLY by the explicit slash command /daily-dashboard — never auto-triggered. Supports optional arguments: force=morning|update (override automatic run-type detection), date=YYYY-MM-DD (default: today in user's current local timezone), tz=IANA_TZ (override active local timezone when traveling). Scans both today AND tomorrow in the active timezone so cross-timezone meetings are never missed. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
@@ -53,12 +53,12 @@ Before gathering external data, read the live contract and state from **`yarvis 
    - `yarvis://docs/workflows/morning-run` *(or `yarvis://docs/workflows/update-run` for updates)*
    - `yarvis://docs/workflows/topic-updates`
 2. **Read live DB state & configuration from `yarvis mcp`:**
-   - `get_harness_config()` → user profile, lookback windows (`email_lookback_hours`, `slack_lookback_hours`, `intelligence_lookback_days`), the unified **`watchlist[]`** (all active Deals, Projects & Topics with `keywords[]`, `slack_channels[]`, `contacts`, `stage`, and optional `generate_brief: true` items with `tracking_prompt`, `cadence`, `doc_ownership`, `resolved_doc_path`, `latest_update`), **VIP Slack channels**, email auto-file patterns, calendar classification rules, and research search categories (**replaces `briefing_config.yaml`** — configured directly in Yarvis at `/dashboard/config`!)
+   - `get_harness_config()` → user profile, lookback windows (`email_lookback_hours`, `slack_lookback_hours`, `intelligence_lookback_days`), the unified **`watchlist[]`** (all active Deals, Projects & Topics with `keywords[]`, free-form **`search_guidance`**, `slack_channels[]`, `contacts`, `stage`, and optional `generate_brief: true` items with `tracking_prompt`, `cadence`, `doc_ownership`, `resolved_doc_path`, `latest_update`), **VIP Slack channels**, email auto-file patterns, calendar classification rules, and research search categories (**replaces `briefing_config.yaml`** — configured directly in Yarvis at `/dashboard/config`!). Follow every item’s `search_guidance` when searching Email, Slack, Calendar, Drive, and Web!
    - `get_day_state(date)` → checks existing runs & last update timestamp for today
    - `list_tags(date)` → existing `deal:`, `topic:`, `person:`, `category:`, `custom:` slugs (reuse them!)
    - `list_open_actions()` → open durable actions across days (avoid duplicates)
-   - `list_answered_questions(include_processed: true)` → BOTH newly answered questions (unprocessed — consume in Phase 2 & call `mark_question_processed`) AND historical answered decisions so past user decisions directly inform today’s triage, delegation, and conflict resolution!
-   - `search_briefings(query)` → SQLite FTS5 search across past answered questions/decisions, meetings, deep briefs, actions, and Watchlist summaries whenever you need prior context before making a decision or asking a new question.
+   - `list_answered_questions(include_processed: true)` → **live authoritative Decisions & Answers** directly from SQLite (never copy answers into `memory.md`; always reflect the current answers in Yarvis!)
+   - `search_briefings(query)` → SQLite FTS5 search across past answered questions/decisions, meetings, deep briefs, actions, and Watchlist summaries whenever you need deeper context before making a decision or asking a new question.
    - `list_tracked_topics(active_only: true)` → user-configured watchlist, tracking prompts, sources, cadences, and `latest_update` timestamps
 3. **Read optional persistent `memory.md`** (if present; register via `register_document(kind: "memory", ownership: "external")` if not yet registered).
 
@@ -79,14 +79,14 @@ Keep the returned `run_id` for `finish_briefing_run` and any `add_event_update` 
 
 ---
 
-## Phase 2 — Process User Answers & Apply Past Decisions
+## Phase 2 — Use Live User Answers Directly (Never Copy to `memory.md`)
 
-1. **Consume newly answered questions (`status == "answered"`):**
-   - Extract durable facts, preferences, or standing decisions and record them in `memory.md`.
-   - Apply any immediate impact to today’s gathering/prioritization (e.g. delegating a conflicting meeting, deprioritizing a noisy thread).
-   - Call `mark_question_processed(question_id)` once consumed.
-2. **Use historical answered decisions (`status == "processed"`) + `search_briefings(query)`:**
-   - Treat answered questions as an authoritative **Decisions Log** alongside `memory.md`. Before asking a new question or making a non-obvious judgment call (conflict resolution, deal priority, recurring policy), check the loaded answered questions and/or call `search_briefings(query)` so you apply the user’s established decisions instead of re-asking!
+**SQLite `questions` is the single live source of truth for user answers and decisions:**
+1. **Do NOT copy answers into `memory.md`.** The user edits, deletes, and purges past answers directly in Yarvis (`/dashboard/config` → Answers). Reading them fresh from SQLite on every run guarantees your decisions always reflect the user’s *current* answers with zero stale duplicates.
+2. **Apply all live answers returned by `list_answered_questions(include_processed: true)`:**
+   - Apply every active answer to today’s gathering, triage, prioritization, conflict resolution, and deal/project context.
+   - For newly answered items (`status == "answered"`), call `mark_question_processed(question_id)` strictly as a lightweight "seen by harness" marker (the user can still edit or delete them anytime).
+3. **Check `search_briefings(query)` before asking a new question:** If you encounter an ambiguous deal, conflict, or recurring policy, search past answers first so you never re-ask something the user already decided.
 
 ---
 

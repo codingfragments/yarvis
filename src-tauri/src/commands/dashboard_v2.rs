@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, State};
 use yarvis_core::actions::{
-    answer_question, create_manual_action, set_action_status, set_action_things_key,
-    CreateManualActionInput,
+    answer_question, create_manual_action, delete_question, list_all_questions,
+    purge_old_questions, set_action_status, set_action_things_key, CreateManualActionInput,
 };
 use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::config::{
@@ -316,6 +316,32 @@ pub fn dashboard_v2_answer_question(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     answer_question(&conn, question_id, &answer).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_list_all_questions(db_path: String) -> Result<Vec<QuestionPreview>, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    list_all_questions(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_question(db_path: String, question_id: i64) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    delete_question(&conn, question_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_purge_questions(
+    db_path: String,
+    older_than: String,
+    include_pending: Option<bool>,
+) -> Result<i64, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    purge_old_questions(&conn, &older_than, include_pending.unwrap_or(false))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

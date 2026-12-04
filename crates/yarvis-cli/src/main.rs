@@ -2,8 +2,8 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 use std::process::ExitCode;
 use yarvis_core::actions::{
-    answer_question, list_answered_questions, list_open_actions, mark_question_processed,
-    set_action_status,
+    answer_question, delete_question, list_answered_questions, list_open_actions,
+    mark_question_processed, purge_old_questions, set_action_status,
 };
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
 use yarvis_core::config::{
@@ -373,6 +373,15 @@ enum QuestionsAction {
     Answer { id: i64, text: String },
     /// Mark an answered question processed by id
     Process { id: i64 },
+    /// Permanently delete a question/answer by id
+    Delete { id: i64 },
+    /// Purge answered/processed questions older than Nd (e.g. 30d) or YYYY-MM-DD
+    Purge {
+        #[arg(long)]
+        older_than: String,
+        #[arg(long)]
+        include_pending: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -817,6 +826,17 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 QuestionsAction::Process { id } => {
                     let q = mark_question_processed(&conn, id)?;
                     println!("Marked question #{} processed: {}", q.id, q.title);
+                }
+                QuestionsAction::Delete { id } => {
+                    delete_question(&conn, id)?;
+                    println!("Deleted question #{id}");
+                }
+                QuestionsAction::Purge {
+                    older_than,
+                    include_pending,
+                } => {
+                    let removed = purge_old_questions(&conn, &older_than, include_pending)?;
+                    println!("Purged {removed} question(s) older than {older_than}");
                 }
             }
         }
