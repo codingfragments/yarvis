@@ -4,6 +4,7 @@ import { isTauri } from '$lib/services/tauri';
 import type {
 	ActionItemPreviewV2,
 	CalendarEventDetailV2,
+	CreateManualActionInputV2,
 	DayOverviewV2,
 	DbStatus,
 	DbUpdatedPayload,
@@ -278,6 +279,46 @@ export function getDashboardV2Store() {
 			if (!activeDbPath || !isTauri()) return;
 			try {
 				await v2Service.setConflictResolved(activeDbPath, conflictId, !currentResolved);
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async createManualAction(input: CreateManualActionInputV2) {
+			if (!activeDbPath || !isTauri()) return null;
+			try {
+				const created = await v2Service.createAction(activeDbPath, {
+					...input,
+					first_seen_date: input.first_seen_date ?? selectedDate
+				});
+				await this.silentRefresh();
+				return created;
+			} catch (e) {
+				error = String(e);
+				return null;
+			}
+		},
+
+		async applyTagPreset(tagIds: number[]) {
+			selectedTagIds = [...tagIds];
+			await this.silentRefresh();
+		},
+
+		async saveFilterPreset(name: string) {
+			if (!activeDbPath || !isTauri() || selectedTagIds.length === 0) return;
+			try {
+				await v2Service.saveFilterPreset(activeDbPath, name, selectedTagIds);
+				await this.silentRefresh();
+			} catch (e) {
+				error = String(e);
+			}
+		},
+
+		async deleteFilterPreset(id: number) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.deleteFilterPreset(activeDbPath, id);
 				await this.silentRefresh();
 			} catch (e) {
 				error = String(e);

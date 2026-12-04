@@ -231,12 +231,16 @@
 
 			<V2TagFilterBar
 				allTags={ov.all_tags}
+				presets={ov.filter_presets}
 				selectedTagIds={store.selectedTagIds}
 				activeDayTags={ov.counts.active_day_tags}
 				totalTags={ov.counts.total_tags}
 				onToggleTag={(id) => void store.toggleTag(id)}
 				onClearTags={() => void store.clearTags()}
 				onTogglePin={(id, cur) => void store.togglePinTag(id, cur)}
+				onApplyPreset={(ids) => void store.applyTagPreset(ids)}
+				onSavePreset={(name) => void store.saveFilterPreset(name)}
+				onDeletePreset={(id) => void store.deleteFilterPreset(id)}
 			/>
 		</div>
 
@@ -337,6 +341,7 @@
 					onToggleTag={(id) => void store.toggleTag(id)}
 					onClearTags={() => void store.clearTags()}
 					onToggleConflictResolved={(id, cur) => void store.toggleConflictResolved(id, cur)}
+					onCreateAction={(input) => store.createManualAction(input)}
 					onToggleActionDone={(id, cur) => void store.toggleActionDone(id, cur)}
 					onDismissAction={(id) => void store.dismissAction(id)}
 					onSendActionToThings={(action) => store.sendActionToThings(action)}

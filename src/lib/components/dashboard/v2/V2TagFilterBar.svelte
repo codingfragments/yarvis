@@ -1,27 +1,52 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
-	import { Check, Filter, Pin, Search, Tag, X } from 'lucide-svelte';
-	import type { TagRecordV2 } from '$lib/types/dashboardV2';
+	import { Bookmark, BookmarkPlus, Check, Filter, Pin, Search, Tag, X } from 'lucide-svelte';
+	import type { FilterPresetRecordV2, TagRecordV2 } from '$lib/types/dashboardV2';
 
 	interface Props {
 		allTags: TagRecordV2[];
+		presets?: FilterPresetRecordV2[];
 		selectedTagIds: number[];
 		activeDayTags: number;
 		totalTags: number;
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 		onTogglePin: (id: number, currentPinned: boolean) => void;
+		onApplyPreset?: (tagIds: number[]) => void;
+		onSavePreset?: (name: string) => void;
+		onDeletePreset?: (id: number) => void;
 	}
 
 	let {
 		allTags,
+		presets = [],
 		selectedTagIds,
 		activeDayTags,
 		totalTags,
 		onToggleTag,
 		onClearTags,
-		onTogglePin
+		onTogglePin,
+		onApplyPreset,
+		onSavePreset,
+		onDeletePreset
 	}: Props = $props();
+
+	let savingPreset = $state(false);
+	let presetName = $state('');
+
+	function submitPreset(e: SubmitEvent) {
+		e.preventDefault();
+		const clean = presetName.trim();
+		if (!clean || !onSavePreset) return;
+		onSavePreset(clean);
+		presetName = '';
+		savingPreset = false;
+	}
+
+	function isPresetActive(p: FilterPresetRecordV2): boolean {
+		if (p.tag_ids.length !== selectedTagIds.length) return false;
+		return p.tag_ids.every((id) => selectedSet.has(id));
+	}
 
 	const NAMESPACE_META: Record<string, { label: string; dotClass: string }> = {
 		deal: { label: 'Deals', dotClass: 'bg-primary' },
@@ -250,6 +275,73 @@
 				Clear
 			</button>
 
+			{#if onSavePreset}
+				{#if savingPreset}
+					<form class="inline-flex items-center gap-1 shrink-0" onsubmit={submitPreset}>
+						<input
+							type="text"
+							class="input input-xs input-bordered h-5 min-h-0 w-28 text-[11px]"
+							bind:value={presetName}
+							placeholder="Preset name…"
+						/>
+						<button type="submit" class="btn btn-xs btn-primary h-5 min-h-0 px-1.5 text-[11px]">
+							Save
+						</button>
+						<button
+							type="button"
+							class="btn btn-ghost btn-xs h-5 min-h-0 px-1"
+							onclick={() => {
+								savingPreset = false;
+								presetName = '';
+							}}
+						>
+							<X class="w-3 h-3" />
+						</button>
+					</form>
+				{:else}
+					<button
+						type="button"
+						class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 gap-1 text-base-content/60 hover:text-primary shrink-0"
+						onclick={() => (savingPreset = true)}
+						title="Save active tag combination as a 1-click preset"
+					>
+						<BookmarkPlus class="w-3 h-3" />
+						<span class="text-[11px]">Save</span>
+					</button>
+				{/if}
+			{/if}
+
+			{#if quickTags.length > 0}
+				<div class="h-3.5 w-px bg-base-content/10 shrink-0 mx-0.5"></div>
+			{/if}
+		{:else if presets.length > 0 && onApplyPreset}
+			<!-- Quick 1-click saved presets strip when no tags active -->
+			{#each presets.slice(0, 4) as preset (preset.id)}
+				<span
+					class="group inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-secondary/12 border border-secondary/30 text-xs text-base-content/85 shrink-0"
+				>
+					<button
+						type="button"
+						class="inline-flex items-center gap-1 hover:text-secondary cursor-pointer"
+						onclick={() => onApplyPreset(preset.tag_ids)}
+						title="Apply preset ({preset.tag_ids.length} tags)"
+					>
+						<Bookmark class="w-2.5 h-2.5 text-secondary" />
+						<span class="font-medium">{preset.name}</span>
+					</button>
+					{#if onDeletePreset}
+						<button
+							type="button"
+							class="text-base-content/35 hover:text-error opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+							onclick={() => onDeletePreset(preset.id)}
+							title="Delete preset"
+							aria-label="Delete preset {preset.name}"
+						>
+							<X class="w-2.5 h-2.5" />
+						</button>
+					{/if}
+				</span>
+			{/each}
 			{#if quickTags.length > 0}
 				<div class="h-3.5 w-px bg-base-content/10 shrink-0 mx-0.5"></div>
 			{/if}
@@ -340,6 +432,47 @@
 
 			<!-- Grouped scrollable tag list -->
 			<div class="max-h-80 overflow-y-auto p-1.5 flex flex-col gap-2">
+				{#if presets.length > 0 && onApplyPreset && !query}
+					<div class="flex flex-col gap-1 pb-1.5 border-b border-base-content/10">
+						<div class="px-2 py-0.5 text-[11px] uppercase tracking-wider font-semibold text-base-content/45">
+							Saved Presets
+						</div>
+						<div class="flex flex-wrap gap-1 px-1.5">
+							{#each presets as p (p.id)}
+								{@const activePreset = isPresetActive(p)}
+								<span
+									class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-xs border {activePreset
+										? 'bg-secondary/20 border-secondary/50 text-secondary font-medium'
+										: 'bg-base-300/50 border-base-content/10 text-base-content/80'}"
+								>
+									<button
+										type="button"
+										class="inline-flex items-center gap-1 cursor-pointer"
+										onclick={() => {
+											onApplyPreset(p.tag_ids);
+											closePopover();
+										}}
+									>
+										<Bookmark class="w-2.5 h-2.5 text-secondary" />
+										<span>{p.name}</span>
+										<span class="font-mono text-[10px] opacity-60">({p.tag_ids.length})</span>
+									</button>
+									{#if onDeletePreset}
+										<button
+											type="button"
+											class="text-base-content/40 hover:text-error cursor-pointer"
+											onclick={() => onDeletePreset(p.id)}
+											aria-label="Delete preset {p.name}"
+										>
+											<X class="w-2.5 h-2.5" />
+										</button>
+									{/if}
+								</span>
+							{/each}
+						</div>
+					</div>
+				{/if}
+
 				{#if groupedTags.length === 0}
 					<div class="py-6 text-center text-xs text-base-content/50">
 						No matching tags{todayOnly ? ' active today' : ''}.

@@ -8,10 +8,12 @@ import type {
 	ConfigExportReportV2,
 	ConfigImportReportV2,
 	ConflictRecordV2,
+	CreateManualActionInputV2,
 	DayOverviewResponseV2,
 	DbStatus,
 	DbUpdatedPayload,
 	DocumentContentV2,
+	FilterPresetRecordV2,
 	HarnessConfigV2,
 	HarnessRulesInputV2,
 	PeriodSummaryV2,
@@ -196,6 +198,33 @@ export async function setConflictResolved(
 		conflictId,
 		resolved
 	});
+}
+
+export async function createAction(
+	dbPath: string,
+	input: CreateManualActionInputV2
+): Promise<ActionItemPreviewV2> {
+	return invoke<ActionItemPreviewV2>('dashboard_v2_create_action', { dbPath, input });
+}
+
+export async function listFilterPresets(dbPath: string): Promise<FilterPresetRecordV2[]> {
+	return invoke<FilterPresetRecordV2[]>('dashboard_v2_list_filter_presets', { dbPath });
+}
+
+export async function saveFilterPreset(
+	dbPath: string,
+	name: string,
+	tagIds: number[]
+): Promise<FilterPresetRecordV2> {
+	return invoke<FilterPresetRecordV2>('dashboard_v2_save_filter_preset', {
+		dbPath,
+		name,
+		tagIds
+	});
+}
+
+export async function deleteFilterPreset(dbPath: string, id: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_filter_preset', { dbPath, id });
 }
 
 export async function setActionStatus(
