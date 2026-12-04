@@ -600,24 +600,29 @@ pub fn upsert_calendar_event(
     if title.is_empty() {
         return Err(CoreError::Message("title cannot be empty".into()));
     }
-    let urgency = input
-        .urgency
-        .as_deref()
-        .unwrap_or("normal")
-        .trim()
-        .to_lowercase();
-    if !VALID_URGENCY.contains(&urgency.as_str()) {
-        return Err(CoreError::Message(format!(
-            "Invalid urgency '{urgency}': expected one of {}",
-            VALID_URGENCY.join(", ")
-        )));
-    }
-    let event_type = input
+    let explicit_urgency: Option<String> = match &input.urgency {
+        Some(raw) if !raw.trim().is_empty() => {
+            let u = raw.trim().to_lowercase();
+            if !VALID_URGENCY.contains(&u.as_str()) {
+                return Err(CoreError::Message(format!(
+                    "Invalid urgency '{u}': expected one of {}",
+                    VALID_URGENCY.join(", ")
+                )));
+            }
+            Some(u)
+        }
+        _ => None,
+    };
+    let insert_urgency = explicit_urgency.as_deref().unwrap_or("normal");
+
+    let explicit_event_type: Option<String> = input
         .event_type
         .as_deref()
-        .unwrap_or("meeting")
-        .trim()
-        .to_lowercase();
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let insert_event_type = explicit_event_type.as_deref().unwrap_or("meeting");
+
     let talking_points_json = match &input.talking_points {
         Some(tp) => serde_json::to_string(tp)?,
         None => "[]".to_string(),
@@ -638,8 +643,8 @@ pub fn upsert_calendar_event(
             title = excluded.title,
             start_at = excluded.start_at,
             end_at = excluded.end_at,
-            event_type = excluded.event_type,
-            urgency = excluded.urgency,
+            event_type = COALESCE(?19, calendar_events.event_type),
+            urgency = COALESCE(?20, calendar_events.urgency),
             location = COALESCE(excluded.location, calendar_events.location),
             meeting_url = COALESCE(excluded.meeting_url, calendar_events.meeting_url),
             doc_url = COALESCE(excluded.doc_url, calendar_events.doc_url),
@@ -657,8 +662,8 @@ pub fn upsert_calendar_event(
             title,
             start_at,
             end_at,
-            event_type,
-            urgency,
+            insert_event_type,
+            insert_urgency,
             input.location,
             input.meeting_url,
             input.doc_url,
@@ -668,7 +673,9 @@ pub fn upsert_calendar_event(
             input.prior_recap,
             input.prep_doc_id,
             input.notes,
-            now
+            now,
+            explicit_event_type,
+            explicit_urgency
         ],
     )?;
 
@@ -1174,5 +1181,66 @@ mod tests {
         .unwrap();
         assert!(brief.doc_exists);
         assert_eq!(brief.docs.len(), 2);
+
+        // Regression: partial upsert_calendar_event omitting event_type & urgency preserves existing values
+        let initial = upsert_calendar_event(
+            &conn,
+            &UpsertCalendarEventInput {
+                date: "2026-12-01".into(),
+                external_id: "ev-yasp-demo".into(),
+                series_id: None,
+                title: "Yasp Demo".into(),
+                start_at: "2026-12-01T15:00:00Z".into(),
+                end_at: "2026-12-01T15:45:00Z".into(),
+                event_type: Some("customer".into()),
+                urgency: Some("high".into()),
+                location: None,
+                meeting_url: None,
+                doc_url: None,
+                calendar_url: None,
+                objective: Some("Evaluate Yasp".into()),
+                talking_points: None,
+                prior_recap: None,
+                prep_doc_id: None,
+                notes: None,
+                attendees: None,
+                tags: None,
+                deep_brief_ids: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(initial.event_type, "customer");
+        assert_eq!(initial.urgency, "high");
+
+        let patched = upsert_calendar_event(
+            &conn,
+            &UpsertCalendarEventInput {
+                date: "2026-12-01".into(),
+                external_id: "ev-yasp-demo".into(),
+                series_id: None,
+                title: "Yasp Demo (rescheduled)".into(),
+                start_at: "2026-12-01T16:00:00Z".into(),
+                end_at: "2026-12-01T16:45:00Z".into(),
+                event_type: None,
+                urgency: None,
+                location: Some("Zoom".into()),
+                meeting_url: None,
+                doc_url: None,
+                calendar_url: None,
+                objective: None,
+                talking_points: None,
+                prior_recap: None,
+                prep_doc_id: None,
+                notes: None,
+                attendees: None,
+                tags: None,
+                deep_brief_ids: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(patched.event_type, "customer");
+        assert_eq!(patched.urgency, "high");
+        assert_eq!(patched.location.as_deref(), Some("Zoom"));
+        assert_eq!(patched.objective.as_deref(), Some("Evaluate Yasp"));
     }
 }
