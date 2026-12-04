@@ -1,4 +1,4 @@
-use crate::models::{TagBadge, TagRecord};
+use crate::models::{FilterPresetRecord, TagBadge, TagRecord};
 use crate::time::now_utc;
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -219,6 +219,94 @@ pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<()> {
     let deleted = conn.execute("DELETE FROM tags WHERE id = ?1", params![tag_id])?;
     if deleted == 0 {
         return Err(CoreError::Message(format!("Tag id {tag_id} not found")));
+    }
+    Ok(())
+}
+
+// ── Saved Filter Presets ─────────────────────────────────────────────────────
+
+pub fn list_filter_presets(conn: &Connection) -> Result<Vec<FilterPresetRecord>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, tag_ids_json, sort_order, created_at
+         FROM filter_presets
+         ORDER BY sort_order ASC, name ASC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            let raw: String = r.get(2)?;
+            let tag_ids: Vec<i64> = serde_json::from_str(&raw).unwrap_or_default();
+            Ok(FilterPresetRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                tag_ids,
+                sort_order: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn save_filter_preset(
+    conn: &Connection,
+    name: &str,
+    tag_ids: &[i64],
+) -> Result<FilterPresetRecord> {
+    let clean_name = name.trim();
+    if clean_name.is_empty() {
+        return Err(CoreError::Message("Filter preset name cannot be empty".into()));
+    }
+    let mut deduped: Vec<i64> = Vec::new();
+    for &id in tag_ids {
+        if !deduped.contains(&id) {
+            deduped.push(id);
+        }
+    }
+    if deduped.is_empty() {
+        return Err(CoreError::Message(
+            "Select at least one tag before saving a preset".into(),
+        ));
+    }
+    let json = serde_json::to_string(&deduped)?;
+    let now = now_utc();
+    let next_order: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM filter_presets",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    conn.execute(
+        "INSERT INTO filter_presets (name, tag_ids_json, sort_order, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(name) DO UPDATE SET tag_ids_json = excluded.tag_ids_json",
+        params![clean_name, json, next_order, now],
+    )?;
+
+    conn.query_row(
+        "SELECT id, name, tag_ids_json, sort_order, created_at
+         FROM filter_presets WHERE name = ?1",
+        params![clean_name],
+        |r| {
+            let raw: String = r.get(2)?;
+            let ids: Vec<i64> = serde_json::from_str(&raw).unwrap_or_default();
+            Ok(FilterPresetRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                tag_ids: ids,
+                sort_order: r.get(3)?,
+                created_at: r.get(4)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+pub fn delete_filter_preset(conn: &Connection, id: i64) -> Result<()> {
+    let deleted = conn.execute("DELETE FROM filter_presets WHERE id = ?1", params![id])?;
+    if deleted == 0 {
+        return Err(CoreError::Message(format!("Filter preset id {id} not found")));
     }
     Ok(())
 }
@@ -672,5 +760,12 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(archived_err.contains("hidden/archived"));
+
+        // Filter presets CRUD
+        let preset = save_filter_preset(&conn, "CorpDev Deals", &[deal.id, deal.id]).unwrap();
+        assert_eq!(preset.tag_ids, vec![deal.id]);
+        assert_eq!(list_filter_presets(&conn).unwrap().len(), 1);
+        delete_filter_preset(&conn, preset.id).unwrap();
+        assert!(list_filter_presets(&conn).unwrap().is_empty());
     }
 }

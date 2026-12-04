@@ -2,7 +2,10 @@ use crate::watcher::DbWatcherState;
 use std::path::PathBuf;
 use std::process::Command;
 use tauri::{AppHandle, State};
-use yarvis_core::actions::{answer_question, set_action_status, set_action_things_key};
+use yarvis_core::actions::{
+    answer_question, create_manual_action, set_action_status, set_action_things_key,
+    CreateManualActionInput,
+};
 use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::config::{
     delete_vip_channel, export_config_json, get_harness_config, import_briefing_config_yaml,
@@ -20,14 +23,17 @@ use yarvis_core::maintenance::{
 };
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
-    DocumentContent, PeriodSummary, QuestionPreview, SearchHit, TagRecord, TrackedTopicDetail,
-    TrackedTopicRecord,
+    DocumentContent, FilterPresetRecord, PeriodSummary, QuestionPreview, SearchHit, TagRecord,
+    TrackedTopicDetail, TrackedTopicRecord,
 };
 use yarvis_core::queries::get_day_overview_response;
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
-use yarvis_core::tags::{delete_tag, list_tags, set_tag_archived, set_tag_pinned, update_tag};
+use yarvis_core::tags::{
+    delete_filter_preset, delete_tag, list_filter_presets, list_tags, save_filter_preset,
+    set_tag_archived, set_tag_pinned, update_tag,
+};
 use yarvis_core::topics::{
     delete_tracked_topic, get_tracked_topic_detail, list_tracked_topics, reorder_tracked_topics,
     set_topic_active, upsert_tracked_topic, UpsertTrackedTopicInput,
@@ -242,6 +248,41 @@ pub fn dashboard_v2_set_conflict_resolved(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     set_conflict_resolved(&conn, conflict_id, resolved).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_create_action(
+    db_path: String,
+    input: CreateManualActionInput,
+) -> Result<ActionItemPreview, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    create_manual_action(&conn, &input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_list_filter_presets(db_path: String) -> Result<Vec<FilterPresetRecord>, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    list_filter_presets(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_save_filter_preset(
+    db_path: String,
+    name: String,
+    tag_ids: Vec<i64>,
+) -> Result<FilterPresetRecord, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    save_filter_preset(&conn, &name, &tag_ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_filter_preset(db_path: String, id: i64) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    delete_filter_preset(&conn, id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

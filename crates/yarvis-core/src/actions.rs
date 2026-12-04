@@ -22,6 +22,17 @@ pub struct UpsertActionItemInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreateManualActionInput {
+    pub title: String,
+    pub details: Option<String>,
+    pub urgency: Option<String>,
+    pub due_date: Option<String>,
+    pub event_id: Option<i64>,
+    pub first_seen_date: Option<String>,
+    pub tag_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertQuestionInput {
     pub external_key: Option<String>,
     pub title: String,
@@ -208,6 +219,73 @@ pub fn upsert_action_item(
     tx.commit()?;
 
     get_action_by_id(conn, id)?.ok_or_else(|| CoreError::Message("Upserted action missing".into()))
+}
+
+/// Create a manual ad-hoc action item directly from the Yarvis UI (Actions rail or Event Inspector).
+pub fn create_manual_action(
+    conn: &Connection,
+    input: &CreateManualActionInput,
+) -> Result<ActionItemPreview> {
+    let title = input.title.trim();
+    if title.is_empty() {
+        return Err(CoreError::Message("Action title cannot be empty".into()));
+    }
+    let urgency = input
+        .urgency
+        .as_deref()
+        .unwrap_or("normal")
+        .trim()
+        .to_lowercase();
+    if !VALID_URGENCY.contains(&urgency.as_str()) {
+        return Err(CoreError::Message(format!(
+            "Invalid urgency '{urgency}': expected one of {}",
+            VALID_URGENCY.join(", ")
+        )));
+    }
+    let due_date = match &input.due_date {
+        Some(d) if !d.trim().is_empty() => Some(validate_date(d)?),
+        _ => None,
+    };
+    let first_seen = match &input.first_seen_date {
+        Some(d) if !d.trim().is_empty() => validate_date(d)?,
+        _ => today_utc_date(),
+    };
+    let now = now_utc();
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
+        "INSERT INTO action_items (
+            title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
+         ) VALUES (?1, ?2, 'manual', ?3, 'open', ?4, ?5, ?6, ?7)",
+        params![
+            title,
+            input.details.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            urgency,
+            due_date,
+            input.event_id,
+            first_seen,
+            now
+        ],
+    )?;
+    let id = tx.last_insert_rowid();
+
+    if let Some(ref tag_ids) = input.tag_ids {
+        for &tid in tag_ids {
+            tx.execute(
+                "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES ('action_item', ?1, ?2)",
+                params![id, tid],
+            )?;
+        }
+    }
+
+    tx.execute(
+        "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+         VALUES ('action_item', ?1, ?2, ?3, ?4, 'manual')",
+        params![id, first_seen, title, input.details.as_deref().unwrap_or("")],
+    )?;
+
+    tx.commit()?;
+    get_action_by_id(conn, id)?.ok_or_else(|| CoreError::Message("Created action missing".into()))
 }
 
 pub fn list_open_actions(conn: &Connection) -> Result<Vec<ActionItemPreview>> {
