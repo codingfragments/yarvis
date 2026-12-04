@@ -4,11 +4,15 @@
 		Calendar,
 		Check,
 		CheckSquare,
+		Plus,
 		Send,
 		Square,
 		SquareCheck
 	} from 'lucide-svelte';
-	import type { ActionItemPreviewV2 } from '$lib/types/dashboardV2';
+	import type {
+		ActionItemPreviewV2,
+		CreateManualActionInputV2
+	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
@@ -17,6 +21,7 @@
 		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
+		onCreateAction?: (input: CreateManualActionInputV2) => Promise<unknown>;
 		onToggleDone: (id: number, currentStatus: string) => void;
 		onDismiss: (id: number) => void;
 		onSendToThings: (action: ActionItemPreviewV2) => Promise<{ status: 'created' | 'exists' } | null>;
@@ -31,6 +36,7 @@
 		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
+		onCreateAction,
 		onToggleDone,
 		onDismiss,
 		onSendToThings,
@@ -41,6 +47,32 @@
 
 	let showDone = $state(false);
 	let sendingId = $state<number | null>(null);
+	let adding = $state(false);
+	let newTitle = $state('');
+	let newUrgency = $state<'normal' | 'high' | 'critical'>('normal');
+	let newDueDate = $state('');
+	let submitting = $state(false);
+
+	async function handleAddAction(e: SubmitEvent) {
+		e.preventDefault();
+		const title = newTitle.trim();
+		if (!title || !onCreateAction || submitting) return;
+		submitting = true;
+		try {
+			await onCreateAction({
+				title,
+				urgency: newUrgency,
+				due_date: newDueDate.trim() || null,
+				tag_ids: selectedTagIds.length > 0 ? [...selectedTagIds] : null
+			});
+			newTitle = '';
+			newDueDate = '';
+			newUrgency = 'normal';
+			adding = false;
+		} finally {
+			submitting = false;
+		}
+	}
 
 	$effect(() => {
 		if (
@@ -84,18 +116,82 @@
 		<span class="font-mono text-base-content/45 font-normal">{openActions.length}</span>
 	</div>
 
-	{#if completedActions.length > 0}
-		<button
-			type="button"
-			class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px] {showDone
-				? 'text-primary'
-				: 'text-base-content/50'}"
-			onclick={() => (showDone = !showDone)}
-		>
-			{showDone ? 'Hide done' : `Show done (${completedActions.length})`}
-		</button>
-	{/if}
+	<div class="flex items-center gap-1">
+		{#if onCreateAction}
+			<button
+				type="button"
+				class="btn btn-xs h-5 min-h-0 px-1.5 gap-0.5 text-[11px] {adding
+					? 'btn-primary'
+					: 'btn-ghost text-base-content/65 hover:text-primary'}"
+				onclick={() => (adding = !adding)}
+				title="Quick-add manual action"
+			>
+				<Plus class="w-3 h-3" />
+				<span>Add</span>
+			</button>
+		{/if}
+		{#if completedActions.length > 0}
+			<button
+				type="button"
+				class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px] {showDone
+					? 'text-primary'
+					: 'text-base-content/50'}"
+				onclick={() => (showDone = !showDone)}
+			>
+				{showDone ? 'Hide done' : `Done (${completedActions.length})`}
+			</button>
+		{/if}
+	</div>
 </div>
+
+{#if adding && onCreateAction}
+	<form
+		class="shrink-0 px-3 py-2.5 border-b border-base-content/10 bg-base-200/50 flex flex-col gap-2"
+		onsubmit={handleAddAction}
+	>
+		<input
+			type="text"
+			required
+			class="input input-xs input-bordered w-full text-xs"
+			bind:value={newTitle}
+			placeholder="Add manual action… (Enter to save)"
+			disabled={submitting}
+		/>
+		<div class="flex items-center justify-between gap-1.5 flex-wrap">
+			<div class="flex items-center gap-1">
+				<select
+					class="select select-xs select-bordered text-[11px] h-6 min-h-0"
+					bind:value={newUrgency}
+					disabled={submitting}
+				>
+					<option value="normal">Normal</option>
+					<option value="high">High</option>
+					<option value="critical">Critical</option>
+				</select>
+				<input
+					type="date"
+					class="input input-xs input-bordered font-mono text-[11px] h-6 min-h-0 w-28"
+					bind:value={newDueDate}
+					disabled={submitting}
+					title="Optional due date"
+				/>
+			</div>
+			<div class="flex items-center gap-1">
+				{#if selectedTagIds.length > 0}
+					<span
+						class="text-[10px] font-mono text-primary/80"
+						title="Will attach active filter tags"
+					>
+						+{selectedTagIds.length} tag{selectedTagIds.length === 1 ? '' : 's'}
+					</span>
+				{/if}
+				<button type="submit" class="btn btn-xs btn-primary h-6 min-h-0 px-2" disabled={submitting}>
+					{submitting ? '…' : 'Save'}
+				</button>
+			</div>
+		</div>
+	</form>
+{/if}
 
 <div class="p-3 flex flex-col gap-2 overflow-y-auto overscroll-contain flex-1 min-h-0">
 	{#if openActions.length === 0 && (!showDone || completedActions.length === 0)}

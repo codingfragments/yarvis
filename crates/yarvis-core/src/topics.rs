@@ -5,7 +5,7 @@ use crate::models::{
     TrackedTopicRecord,
 };
 use crate::search::upsert_fts_entry;
-use crate::tags::{normalize_slug, upsert_tag, UpsertTagInput};
+use crate::tags::{normalize_slug, update_tag, upsert_tag, UpsertTagInput};
 use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -35,6 +35,8 @@ pub struct UpsertTrackedTopicInput {
     pub show_in_lens: Option<bool>,
     /// When true, appears on Research tab as an Executive Delta card with a living `.md` brief.
     pub generate_brief: Option<bool>,
+    /// Optional custom hex color applied to the linked tag (e.g. `#8aadf4`; empty string clears color).
+    pub color: Option<String>,
     pub tag_id: Option<i64>,
     pub tracking_prompt: Option<String>,
     pub sources_json: Option<String>,
@@ -484,7 +486,18 @@ pub fn upsert_tracked_topic(
 
     // Resolve or auto-create matching tag (`deal:<slug>` for deals, `topic:<slug>` for projects/topics)
     let resolved_tag_id = match input.tag_id {
-        Some(tid) => Some(tid),
+        Some(tid) => {
+            if let Some(ref c) = input.color {
+                let c_trim = c.trim();
+                let _ = update_tag(
+                    conn,
+                    tid,
+                    None,
+                    Some(if c_trim.is_empty() { None } else { Some(c_trim) }),
+                );
+            }
+            Some(tid)
+        }
         None => {
             let tag_ns = if effective_kind == "deal" {
                 "deal"
@@ -500,11 +513,25 @@ pub fn upsert_tracked_topic(
                     namespace: tag_ns.to_string(),
                     slug: slug.clone(),
                     label: title.to_string(),
-                    color: None,
+                    color: input
+                        .color
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from),
                     metadata_json: tag_meta,
                     pinned: None,
                 },
             )?;
+            if let Some(ref c) = input.color {
+                let c_trim = c.trim();
+                let _ = update_tag(
+                    conn,
+                    tag.id,
+                    None,
+                    Some(if c_trim.is_empty() { None } else { Some(c_trim) }),
+                );
+            }
             Some(tag.id)
         }
     };

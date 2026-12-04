@@ -5,7 +5,9 @@ use crate::models::{
     DayOverviewResponse, EmailPreview, IntelPreview, QuestionPreview, SlackChannelPreview,
     SlackDmPreview, SlackMessagePreview, TagSummary,
 };
-use crate::tags::{fetch_tags_for_entities, group_tag_ids_by_namespace, list_tags};
+use crate::tags::{
+    fetch_tags_for_entities, group_tag_ids_by_namespace, list_filter_presets, list_tags,
+};
 use crate::topics::list_tracked_topics;
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
@@ -624,8 +626,9 @@ pub fn get_day_overview_with_docs_dir(
     };
     let conflicts = conflict_records.iter().filter(|c| !c.resolved).count() as i64;
 
-    // All non-archived tags with per-day item counts for the compact searchable picker
+    // All non-archived tags with per-day item counts + saved filter presets
     let all_tags = list_tags(conn, Some(&day.date), None, false)?;
+    let filter_presets = list_filter_presets(conn)?;
     let active_day_tags = all_tags.iter().filter(|t| t.day_item_count > 0).count() as i64;
     let total_tags = all_tags.len() as i64;
 
@@ -679,6 +682,7 @@ pub fn get_day_overview_with_docs_dir(
         counts,
         active_tag_ids,
         all_tags,
+        filter_presets,
         top_tags,
         calendar_events,
         conflicts: conflict_records,

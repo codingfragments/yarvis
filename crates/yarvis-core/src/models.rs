@@ -105,6 +105,15 @@ pub struct TagSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterPresetRecord {
+    pub id: i64,
+    pub name: String,
+    pub tag_ids: Vec<i64>,
+    pub sort_order: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AttendeeRecord {
     pub id: i64,
     pub name: String,
@@ -407,6 +416,7 @@ pub struct DayOverview {
     pub counts: DayCounts,
     pub active_tag_ids: Vec<i64>,
     pub all_tags: Vec<TagRecord>,
+    pub filter_presets: Vec<FilterPresetRecord>,
     pub top_tags: Vec<TagSummary>,
     pub calendar_events: Vec<CalendarEventPreview>,
     pub conflicts: Vec<ConflictRecord>,

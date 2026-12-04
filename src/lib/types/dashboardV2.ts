@@ -96,6 +96,24 @@ export interface TagSummaryV2 {
 	item_count: number;
 }
 
+export interface FilterPresetRecordV2 {
+	id: number;
+	name: string;
+	tag_ids: number[];
+	sort_order: number;
+	created_at: string;
+}
+
+export interface CreateManualActionInputV2 {
+	title: string;
+	details?: string | null;
+	urgency?: 'low' | 'normal' | 'high' | 'critical' | string | null;
+	due_date?: string | null;
+	event_id?: number | null;
+	first_seen_date?: string | null;
+	tag_ids?: number[] | null;
+}
+
 export interface AttendeeRecordV2 {
 	id: number;
 	name: string;
@@ -358,6 +376,7 @@ export interface UpsertTrackedTopicInputV2 {
 	internal_leads?: string[] | null;
 	show_in_lens?: boolean | null;
 	generate_brief?: boolean | null;
+	color?: string | null;
 	tag_id?: number | null;
 	tracking_prompt?: string | null;
 	sources_json?: string | null;
@@ -400,6 +419,7 @@ export interface DayOverviewV2 {
 	counts: DayCountsV2;
 	active_tag_ids: number[];
 	all_tags: TagRecordV2[];
+	filter_presets: FilterPresetRecordV2[];
 	top_tags: TagSummaryV2[];
 	calendar_events: CalendarEventPreviewV2[];
 	conflicts: ConflictRecordV2[];

@@ -875,6 +875,7 @@ pub fn import_config_json<P: AsRef<Path>>(
                 internal_leads: Some(w.internal_leads),
                 show_in_lens: Some(w.show_in_lens),
                 generate_brief: Some(w.generate_brief),
+                color: None,
                 tag_id: None,
                 tracking_prompt: Some(w.tracking_prompt),
                 sources_json: Some(w.sources_json),

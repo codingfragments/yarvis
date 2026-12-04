@@ -1,6 +1,8 @@
 <script lang="ts">
 	import {
+		ArrowDown,
 		ArrowLeft,
+		ArrowUp,
 		CheckCircle2,
 		Database,
 		FileText,
@@ -53,6 +55,18 @@
 	let yamlPath = $state('~/claude-chats/src/daily/briefing_config.yaml');
 	let importing = $state(false);
 
+	const CATPPUCCIN_SWATCHES = [
+		'#8aadf4',
+		'#a6da95',
+		'#eed49f',
+		'#f5a97f',
+		'#ed8796',
+		'#c6a0f6',
+		'#8bd5ca',
+		'#f5bde6',
+		'#91d7e3'
+	];
+
 	// ── Tab 1: Unified Watchlist (Deals, Projects & Topics) ──────────────────
 	let kindFilter = $state<KindFilter>('all');
 	let summarizedOnly = $state(false);
@@ -63,6 +77,7 @@
 	let slugTouched = $state(false);
 	let kind = $state<'deal' | 'project' | 'topic'>('project');
 	let stage = $state('');
+	let tagColor = $state('');
 	let description = $state('');
 	let keywordsText = $state('');
 	let slackChannels = $state<SlackMatcherV2[]>([]);
@@ -192,6 +207,7 @@
 		slugTouched = false;
 		kind = defaultBrief ? 'topic' : 'project';
 		stage = '';
+		tagColor = '';
 		description = '';
 		keywordsText = '';
 		slackChannels = [];
@@ -221,6 +237,7 @@
 		slugTouched = true;
 		kind = (item.kind as typeof kind) || 'topic';
 		stage = item.stage ?? '';
+		tagColor = item.tag?.color ?? '';
 		description = item.description;
 		keywordsText = item.keywords.join(', ');
 		slackChannels = item.slack_channels.map((c) => ({ ...c }));
@@ -288,6 +305,7 @@
 				internal_leads: splitList(leadsText),
 				show_in_lens: showInLens,
 				generate_brief: generateBrief,
+				color: tagColor,
 				tracking_prompt: trackingPrompt.trim(),
 				sources_json: sourcesJson,
 				cadence,
@@ -312,6 +330,27 @@
 			if (editId === item.id) active = !item.active;
 		} catch (err) {
 			error = String(err);
+		}
+	}
+
+	async function moveWatchlistItem(item: TrackedTopicRecordV2, delta: -1 | 1) {
+		const full = cfg?.watchlist;
+		if (!full) return;
+		const idx = full.findIndex((w) => w.id === item.id);
+		const target = idx + delta;
+		if (idx < 0 || target < 0 || target >= full.length) return;
+		const next = [...full];
+		const [moved] = next.splice(idx, 1);
+		next.splice(target, 0, moved);
+		cfg = { ...cfg!, watchlist: next };
+		try {
+			await v2Service.reorderTopics(
+				dbPath,
+				next.map((w) => w.id)
+			);
+		} catch (err) {
+			error = String(err);
+			await loadConfig();
 		}
 	}
 
@@ -717,6 +756,12 @@
 								<div class="flex items-start justify-between gap-2">
 									<div class="min-w-0">
 										<div class="flex items-center gap-1.5">
+											{#if w.tag?.color}
+												<span
+													class="w-2 h-2 rounded-full shrink-0"
+													style:background-color={w.tag.color}
+												></span>
+											{/if}
 											<span class="text-xs font-semibold text-base-content/95 truncate">
 												{w.title}
 											</span>
@@ -734,24 +779,50 @@
 										</div>
 									</div>
 
-									<button
-										type="button"
-										class="btn btn-ghost btn-xs h-5 min-h-0 px-1 shrink-0 {w.active
-											? 'text-success'
-											: 'text-base-content/40'}"
-										onclick={(e) => {
-											e.stopPropagation();
-											void toggleItemActive(w);
-										}}
-										title={w.active ? 'Pause' : 'Activate'}
-										aria-label={w.active ? 'Pause item' : 'Activate item'}
-									>
-										{#if w.active}
-											<Pause class="w-3 h-3" />
-										{:else}
-											<Play class="w-3 h-3" />
-										{/if}
-									</button>
+									<div class="flex items-center gap-0.5 shrink-0">
+										<button
+											type="button"
+											class="btn btn-ghost btn-xs h-5 min-h-0 px-1 text-base-content/45 hover:text-base-content"
+											onclick={(e) => {
+												e.stopPropagation();
+												void moveWatchlistItem(w, -1);
+											}}
+											title="Move up"
+											aria-label="Move item up"
+										>
+											<ArrowUp class="w-3 h-3" />
+										</button>
+										<button
+											type="button"
+											class="btn btn-ghost btn-xs h-5 min-h-0 px-1 text-base-content/45 hover:text-base-content"
+											onclick={(e) => {
+												e.stopPropagation();
+												void moveWatchlistItem(w, 1);
+											}}
+											title="Move down"
+											aria-label="Move item down"
+										>
+											<ArrowDown class="w-3 h-3" />
+										</button>
+										<button
+											type="button"
+											class="btn btn-ghost btn-xs h-5 min-h-0 px-1 {w.active
+												? 'text-success'
+												: 'text-base-content/40'}"
+											onclick={(e) => {
+												e.stopPropagation();
+												void toggleItemActive(w);
+											}}
+											title={w.active ? 'Pause' : 'Activate'}
+											aria-label={w.active ? 'Pause item' : 'Activate item'}
+										>
+											{#if w.active}
+												<Pause class="w-3 h-3" />
+											{:else}
+												<Play class="w-3 h-3" />
+											{/if}
+										</button>
+									</div>
 								</div>
 
 								<div class="flex items-center justify-between gap-2 text-[11px] font-mono text-base-content/50">
@@ -863,6 +934,42 @@
 							placeholder="One-line context shown on cards and in the briefing harness"
 						/>
 					</label>
+
+					<!-- Linked Tag Color Picker -->
+					<div class="flex items-center justify-between gap-3 flex-wrap">
+						<div class="flex items-center gap-1.5 flex-wrap">
+							<span class="text-xs font-medium text-base-content/75 mr-1">Tag Color:</span>
+							{#each CATPPUCCIN_SWATCHES as hex}
+								<button
+									type="button"
+									class="w-4 h-4 rounded-full border cursor-pointer transition-transform {tagColor === hex
+										? 'border-base-content scale-115 ring-1 ring-base-content/40'
+										: 'border-base-content/20 hover:scale-110'}"
+									style:background-color={hex}
+									onclick={() => (tagColor = hex)}
+									title={hex}
+									aria-label="Pick color {hex}"
+								></button>
+							{/each}
+						</div>
+						<div class="flex items-center gap-1.5">
+							<input
+								type="text"
+								class="input input-xs input-bordered font-mono w-24 text-xs"
+								bind:value={tagColor}
+								placeholder="#8aadf4"
+							/>
+							{#if tagColor}
+								<button
+									type="button"
+									class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px]"
+									onclick={() => (tagColor = '')}
+								>
+									Clear
+								</button>
+							{/if}
+						</div>
+					</div>
 
 					<!-- Routing & Ingestion (Keywords + Slack matchers + Contacts) -->
 					<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-2.5">

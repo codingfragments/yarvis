@@ -5,6 +5,7 @@
 	import type {
 		ActionItemPreviewV2,
 		CalendarEventDetailV2,
+		CreateManualActionInputV2,
 		TrackedTopicDetailV2
 	} from '$lib/types/dashboardV2';
 	import V2ActionsRail from './V2ActionsRail.svelte';
@@ -35,6 +36,7 @@
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 		onToggleConflictResolved: (id: number, currentResolved: boolean) => void;
+		onCreateAction: (input: CreateManualActionInputV2) => Promise<unknown>;
 		onToggleActionDone: (id: number, currentStatus: string) => void;
 		onDismissAction: (id: number) => void;
 		onSendActionToThings: (
@@ -63,6 +65,7 @@
 		onToggleTag,
 		onClearTags,
 		onToggleConflictResolved,
+		onCreateAction,
 		onToggleActionDone,
 		onDismissAction,
 		onSendActionToThings,
@@ -208,6 +211,7 @@
 			error={detailError}
 			{selectedTagIds}
 			{displayZone}
+			{onCreateAction}
 			{onToggleTag}
 			{onToggleConflictResolved}
 			{onToggleActionDone}
@@ -248,6 +252,7 @@
 			{highlightedItem}
 			{selectedTagIds}
 			{hasActiveFilters}
+			{onCreateAction}
 			onToggleDone={onToggleActionDone}
 			onDismiss={onDismissAction}
 			onSendToThings={onSendActionToThings}

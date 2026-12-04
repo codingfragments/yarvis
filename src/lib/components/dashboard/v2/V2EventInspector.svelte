@@ -13,6 +13,7 @@
 		Mail,
 		MapPin,
 		MessageSquare,
+		Plus,
 		Square,
 		SquareCheck,
 		Users,
@@ -21,7 +22,10 @@
 	} from 'lucide-svelte';
 	import { formatUtcClockWithZone, formatUtcTime } from '$lib/dashboard/timezone';
 	import { openUrl } from '$lib/services/tauri';
-	import type { CalendarEventDetailV2 } from '$lib/types/dashboardV2';
+	import type {
+		CalendarEventDetailV2,
+		CreateManualActionInputV2
+	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
@@ -30,6 +34,7 @@
 		error: string | null;
 		selectedTagIds: number[];
 		displayZone: string;
+		onCreateAction?: (input: CreateManualActionInputV2) => Promise<unknown>;
 		onToggleTag: (id: number) => void;
 		onToggleConflictResolved: (id: number, currentResolved: boolean) => void;
 		onToggleActionDone: (id: number, currentStatus: string) => void;
@@ -43,12 +48,35 @@
 		error,
 		selectedTagIds,
 		displayZone,
+		onCreateAction,
 		onToggleTag,
 		onToggleConflictResolved,
 		onToggleActionDone,
 		onOpenDocument,
 		onOpenDocumentExternal
 	}: Props = $props();
+
+	let followUpTitle = $state('');
+	let addingFollowUp = $state(false);
+
+	async function handleAddFollowUp(e: SubmitEvent) {
+		e.preventDefault();
+		const title = followUpTitle.trim();
+		if (!title || !detail || !onCreateAction || addingFollowUp) return;
+		addingFollowUp = true;
+		try {
+			await onCreateAction({
+				title,
+				urgency: 'normal',
+				event_id: detail.id,
+				first_seen_date: detail.date,
+				tag_ids: detail.tags.map((t) => t.id)
+			});
+			followUpTitle = '';
+		} finally {
+			addingFollowUp = false;
+		}
+	}
 
 	function rsvpMeta(status: string): { label: string; cls: string } {
 		switch (status) {
@@ -456,15 +484,15 @@
 			</section>
 		{/if}
 
-		<!-- 7. Cross-Linked Context (Inline Checkable Actions, Related Emails & Slack) -->
-		{#if detail.related_actions.length > 0 || detail.related_emails.length > 0 || detail.related_slack.length > 0}
+		<!-- 7. Cross-Linked Context (Inline Checkable Actions + Quick Follow-up, Related Emails & Slack) -->
+		{#if detail.related_actions.length > 0 || detail.related_emails.length > 0 || detail.related_slack.length > 0 || onCreateAction}
 			<section class="flex flex-col gap-2.5">
 				<h4 class="text-xs uppercase tracking-wider font-semibold text-base-content/55">
-					Related Context
+					Related Context &amp; Follow-Ups
 				</h4>
 
-				{#if detail.related_actions.length > 0}
-					<div class="flex flex-col gap-1.5">
+				<div class="flex flex-col gap-1.5">
+					{#if detail.related_actions.length > 0}
 						<div class="text-[11px] font-semibold text-base-content/50">Actions</div>
 						{#each detail.related_actions as act (act.id)}
 							{@const isDone = act.status === 'done'}
@@ -488,8 +516,29 @@
 								</span>
 							</button>
 						{/each}
-					</div>
-				{/if}
+					{/if}
+
+					{#if onCreateAction}
+						<form class="flex items-center gap-1.5 mt-0.5" onsubmit={handleAddFollowUp}>
+							<input
+								type="text"
+								class="input input-xs input-bordered flex-1 text-xs"
+								bind:value={followUpTitle}
+								placeholder="+ Add follow-up action for this meeting…"
+								disabled={addingFollowUp}
+							/>
+							<button
+								type="submit"
+								class="btn btn-xs btn-ghost border border-base-content/15 px-1.5"
+								disabled={addingFollowUp || !followUpTitle.trim()}
+								title="Add follow-up action"
+								aria-label="Add follow-up action"
+							>
+								<Plus class="w-3 h-3" />
+							</button>
+						</form>
+					{/if}
+				</div>
 
 				{#if detail.related_emails.length > 0}
 					<div class="flex flex-col gap-1.5">
