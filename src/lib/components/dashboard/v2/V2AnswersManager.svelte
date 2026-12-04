@@ -30,10 +30,67 @@
 	let saving = $state(false);
 	let confirmDeleteId = $state<number | null>(null);
 
-	// Purge old answers state
-	let purgeOlderThan = $state('30d');
+	// Purge old answers state: slider (days) + optional free-text override (Nd or YYYY-MM-DD)
+	let purgeDays = $state(30);
+	let purgeCustomText = $state('30d');
 	let purgeIncludePending = $state(false);
 	let confirmPurge = $state(false);
+
+	function utcDateOffset(daysAgo: number): string {
+		const d = new Date();
+		const utc = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() - daysAgo, 12));
+		return utc.toISOString().slice(0, 10);
+	}
+
+	function prevDay(iso: string): string {
+		const parts = iso.split('-').map(Number);
+		if (parts.length !== 3 || parts.some(Number.isNaN)) return iso;
+		const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] - 1, 12));
+		return dt.toISOString().slice(0, 10);
+	}
+
+	function syncFromSlider(days: number) {
+		purgeDays = days;
+		purgeCustomText = `${days}d`;
+		confirmPurge = false;
+	}
+
+	function onCustomPurgeInput(val: string) {
+		purgeCustomText = val;
+		confirmPurge = false;
+		const m = val.trim().match(/^(\d+)\s*[dD]?$/);
+		if (m) {
+			const n = Number(m[1]);
+			if (Number.isFinite(n) && n >= 1 && n <= 365) {
+				purgeDays = Math.min(180, Math.max(1, n));
+			}
+		}
+	}
+
+	const purgePreview = $derived.by(() => {
+		const raw = purgeCustomText.trim();
+		let cutoff: string | null = null;
+		const dm = raw.match(/^(\d+)\s*[dD]?$/);
+		if (dm) {
+			cutoff = utcDateOffset(Number(dm[1]));
+		} else if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+			cutoff = raw;
+		}
+		if (!cutoff) {
+			return { valid: false, cutoff: null, youngestDeleted: null, matchCount: 0, spec: raw };
+		}
+		const youngestDeleted = prevDay(cutoff);
+		const matchCount = questions.filter((q) => {
+			if (!purgeIncludePending && q.status === 'pending') return false;
+			const refDate =
+				purgeIncludePending
+					? q.asked_date
+					: (q.answered_at ? q.answered_at.slice(0, 10) : q.asked_date);
+			return refDate < cutoff!;
+		}).length;
+		const spec = dm ? `${dm[1]}d` : cutoff;
+		return { valid: true, cutoff, youngestDeleted, matchCount, spec };
+	});
 
 	async function loadQuestions() {
 		loading = true;
@@ -104,17 +161,19 @@
 	}
 
 	async function handlePurge() {
-		if (!confirmPurge) return;
+		if (!confirmPurge || !purgePreview.valid) return;
 		saving = true;
 		try {
 			const removed = await v2Service.purgeQuestions(
 				dbPath,
-				purgeOlderThan.trim(),
+				purgePreview.spec,
 				purgeIncludePending
 			);
 			confirmPurge = false;
 			await loadQuestions();
-			onStatus(`Purged ${removed} question(s) older than ${purgeOlderThan.trim()}.`);
+			onStatus(
+				`Purged ${removed} question(s) on or before ${purgePreview.youngestDeleted} (${purgePreview.spec}).`
+			);
 		} catch (e) {
 			onError(String(e));
 		} finally {
@@ -298,45 +357,86 @@
 		{/if}
 	</div>
 
-	<!-- Purge Old Answers Bar -->
-	<footer class="shrink-0 rounded-xl bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex items-center justify-between gap-3 flex-wrap">
-		<div class="flex items-center gap-2 flex-wrap text-xs">
-			<span class="font-medium text-base-content/80">Purge answers older than:</span>
-			<input
-				type="text"
-				class="input input-xs input-bordered font-mono w-24"
-				bind:value={purgeOlderThan}
-				placeholder="30d"
-			/>
+	<!-- Purge Old Answers Bar (Slider + Live Youngest-Deleted Preview + Free Text) -->
+	<footer class="shrink-0 rounded-xl bg-base-200/45 border border-base-content/10 px-3.5 py-3 flex flex-col gap-2.5">
+		<div class="flex items-center justify-between gap-3 flex-wrap">
+			<div class="flex items-center gap-2 text-xs">
+				<span class="font-semibold text-base-content/85">Purge answers older than</span>
+				{#if purgePreview.valid && purgePreview.youngestDeleted}
+					<span class="font-mono text-primary font-semibold">{purgePreview.spec}</span>
+					<span class="text-base-content/55">
+						· deletes up through
+						<code class="font-mono text-base-content/90">{purgePreview.youngestDeleted}</code>
+					</span>
+					<span class="badge badge-xs font-mono {purgePreview.matchCount > 0 ? 'badge-error badge-soft' : 'badge-ghost'}">
+						{purgePreview.matchCount} match{purgePreview.matchCount === 1 ? '' : 'es'}
+					</span>
+				{:else}
+					<span class="text-error text-[11px]">Enter e.g. 30d or YYYY-MM-DD</span>
+				{/if}
+			</div>
+
 			<label class="flex items-center gap-1.5 text-[11px] text-base-content/65 cursor-pointer select-none">
-				<input type="checkbox" class="checkbox checkbox-xs" bind:checked={purgeIncludePending} />
+				<input
+					type="checkbox"
+					class="checkbox checkbox-xs"
+					bind:checked={purgeIncludePending}
+					onchange={() => (confirmPurge = false)}
+				/>
 				<span>Include unanswered</span>
 			</label>
 		</div>
 
-		<div class="flex items-center gap-2">
-			{#if confirmPurge}
-				<button
-					type="button"
-					class="btn btn-xs btn-error"
-					disabled={saving}
-					onclick={() => void handlePurge()}
-				>
-					Confirm Purge (&lt; {purgeOlderThan})
-				</button>
-				<button type="button" class="btn btn-xs btn-ghost" onclick={() => (confirmPurge = false)}>
-					Cancel
-				</button>
-			{:else}
-				<button
-					type="button"
-					class="btn btn-xs btn-ghost border border-error/35 text-error hover:bg-error/10 gap-1"
-					onclick={() => (confirmPurge = true)}
-				>
-					<Trash2 class="w-3 h-3" />
-					<span>Purge Old</span>
-				</button>
-			{/if}
+		<div class="flex items-center gap-3 flex-wrap">
+			<div class="flex-1 min-w-44 flex items-center gap-2">
+				<span class="font-mono text-[10px] text-base-content/45">1d</span>
+				<input
+					type="range"
+					min="1"
+					max="180"
+					step="1"
+					class="range range-xs range-primary flex-1"
+					value={purgeDays}
+					oninput={(e) => syncFromSlider(Number(e.currentTarget.value))}
+					aria-label="Purge age in days"
+				/>
+				<span class="font-mono text-[10px] text-base-content/45">180d</span>
+			</div>
+
+			<input
+				type="text"
+				class="input input-xs input-bordered font-mono w-28 text-xs {!purgePreview.valid ? 'input-error' : ''}"
+				value={purgeCustomText}
+				oninput={(e) => onCustomPurgeInput(e.currentTarget.value)}
+				placeholder="30d or YYYY-MM-DD"
+				title="Type days (e.g. 45d) or an explicit cutoff date (YYYY-MM-DD)"
+			/>
+
+			<div class="flex items-center gap-1.5 shrink-0">
+				{#if confirmPurge}
+					<button
+						type="button"
+						class="btn btn-xs btn-error"
+						disabled={saving || !purgePreview.valid}
+						onclick={() => void handlePurge()}
+					>
+						Delete {purgePreview.matchCount} (≤ {purgePreview.youngestDeleted})
+					</button>
+					<button type="button" class="btn btn-xs btn-ghost" onclick={() => (confirmPurge = false)}>
+						Cancel
+					</button>
+				{:else}
+					<button
+						type="button"
+						class="btn btn-xs btn-ghost border border-error/35 text-error hover:bg-error/10 gap-1"
+						disabled={!purgePreview.valid || purgePreview.matchCount === 0}
+						onclick={() => (confirmPurge = true)}
+					>
+						<Trash2 class="w-3 h-3" />
+						<span>Purge ({purgePreview.matchCount})</span>
+					</button>
+				{/if}
+			</div>
 		</div>
 	</footer>
 </div>

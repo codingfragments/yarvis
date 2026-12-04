@@ -505,6 +505,23 @@
 		}
 	}
 
+	function fmtHoursSpan(hours: number): string {
+		if (!Number.isFinite(hours) || hours <= 0) return '0h';
+		if (hours < 24) return `${hours}h`;
+		const days = hours / 24;
+		return Number.isInteger(days) ? `${hours}h (${days}d)` : `${hours}h (${days.toFixed(1)}d)`;
+	}
+
+	function cutoffDateForHours(hours: number): string {
+		const dt = new Date(Date.now() - Math.max(0, hours) * 3_600_000);
+		return dt.toISOString().slice(0, 10);
+	}
+
+	function cutoffDateForDays(days: number): string {
+		const dt = new Date(Date.now() - Math.max(0, days) * 86_400_000);
+		return dt.toISOString().slice(0, 10);
+	}
+
 	// ── Rules & Lookbacks actions ────────────────────────────────────────────
 	function addEmailPattern() {
 		const pat = newEmailPat.trim();
@@ -1434,23 +1451,113 @@
 						<input type="text" class="input input-xs input-bordered" bind:value={userProfile.role} />
 					</label>
 				</div>
-				<div class="grid grid-cols-2 sm:grid-cols-4 gap-3 pt-1">
-					<label class="flex flex-col gap-1">
-						<span class="text-xs text-base-content/75">Email lookback (h)</span>
-						<input type="number" min="1" class="input input-xs input-bordered font-mono" bind:value={schedule.email_lookback_hours} />
-					</label>
-					<label class="flex flex-col gap-1">
-						<span class="text-xs text-base-content/75">Slack lookback (h)</span>
-						<input type="number" min="1" class="input input-xs input-bordered font-mono" bind:value={schedule.slack_lookback_hours} />
-					</label>
-					<label class="flex flex-col gap-1">
-						<span class="text-xs text-base-content/75">Intel lookback (d)</span>
-						<input type="number" min="1" class="input input-xs input-bordered font-mono" bind:value={schedule.intelligence_lookback_days} />
-					</label>
-					<label class="flex flex-col gap-1">
-						<span class="text-xs text-base-content/75">Morning time</span>
-						<input type="text" class="input input-xs input-bordered font-mono" bind:value={schedule.morning_generation_time} />
-					</label>
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-base-content/10">
+					<!-- Email lookback slider + free text -->
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-base-content/80">Email lookback</span>
+							<span class="font-mono text-[11px] text-primary">
+								{fmtHoursSpan(schedule.email_lookback_hours)} · since {cutoffDateForHours(schedule.email_lookback_hours)}
+							</span>
+						</div>
+						<div class="flex items-center gap-2">
+							<input
+								type="range"
+								min="6"
+								max="336"
+								step="6"
+								class="range range-xs range-primary flex-1"
+								value={Math.min(336, Math.max(6, schedule.email_lookback_hours))}
+								oninput={(e) => (schedule.email_lookback_hours = Number(e.currentTarget.value))}
+							/>
+							<input
+								type="number"
+								min="1"
+								class="input input-xs input-bordered font-mono w-20 text-xs"
+								bind:value={schedule.email_lookback_hours}
+								aria-label="Email lookback hours"
+							/>
+							<span class="font-mono text-[11px] text-base-content/45">h</span>
+						</div>
+					</div>
+
+					<!-- Slack lookback slider + free text -->
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-base-content/80">Slack lookback</span>
+							<span class="font-mono text-[11px] text-primary">
+								{fmtHoursSpan(schedule.slack_lookback_hours)} · since {cutoffDateForHours(schedule.slack_lookback_hours)}
+							</span>
+						</div>
+						<div class="flex items-center gap-2">
+							<input
+								type="range"
+								min="6"
+								max="336"
+								step="6"
+								class="range range-xs range-primary flex-1"
+								value={Math.min(336, Math.max(6, schedule.slack_lookback_hours))}
+								oninput={(e) => (schedule.slack_lookback_hours = Number(e.currentTarget.value))}
+							/>
+							<input
+								type="number"
+								min="1"
+								class="input input-xs input-bordered font-mono w-20 text-xs"
+								bind:value={schedule.slack_lookback_hours}
+								aria-label="Slack lookback hours"
+							/>
+							<span class="font-mono text-[11px] text-base-content/45">h</span>
+						</div>
+					</div>
+
+					<!-- Intel lookback slider + free text -->
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-base-content/80">Research / Intel lookback</span>
+							<span class="font-mono text-[11px] text-primary">
+								{schedule.intelligence_lookback_days}d · since {cutoffDateForDays(schedule.intelligence_lookback_days)}
+							</span>
+						</div>
+						<div class="flex items-center gap-2">
+							<input
+								type="range"
+								min="1"
+								max="30"
+								step="1"
+								class="range range-xs range-primary flex-1"
+								value={Math.min(30, Math.max(1, schedule.intelligence_lookback_days))}
+								oninput={(e) => (schedule.intelligence_lookback_days = Number(e.currentTarget.value))}
+							/>
+							<input
+								type="number"
+								min="1"
+								class="input input-xs input-bordered font-mono w-20 text-xs"
+								bind:value={schedule.intelligence_lookback_days}
+								aria-label="Intel lookback days"
+							/>
+							<span class="font-mono text-[11px] text-base-content/45">d</span>
+						</div>
+					</div>
+
+					<!-- Morning time picker -->
+					<div class="flex flex-col gap-1.5">
+						<span class="text-xs font-medium text-base-content/80">Morning generation time</span>
+						<div class="flex items-center gap-2">
+							<input
+								type="time"
+								class="input input-xs input-bordered font-mono w-28 text-xs"
+								bind:value={schedule.morning_generation_time}
+							/>
+							<label class="flex items-center gap-1.5 text-xs text-base-content/75 cursor-pointer select-none">
+								<input
+									type="checkbox"
+									class="checkbox checkbox-xs"
+									bind:checked={schedule.intraday_updates}
+								/>
+								<span>Intraday updates</span>
+							</label>
+						</div>
+					</div>
 				</div>
 			</section>
 
