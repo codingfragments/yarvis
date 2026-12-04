@@ -1,6 +1,6 @@
 use crate::db::{default_managed_docs_dir, expand_tilde};
-use crate::models::{SlackMatcher, TrackedTopicRecord};
-use crate::tags::normalize_slug;
+use crate::models::{SlackMatcher, TagRecord, TrackedTopicRecord};
+use crate::tags::{list_tags, normalize_slug, set_tag_archived, set_tag_pinned, upsert_tag, UpsertTagInput};
 use crate::time::now_utc;
 use crate::topics::{list_tracked_topics, upsert_tracked_topic, UpsertTrackedTopicInput};
 use crate::{CoreError, Result};
@@ -146,6 +146,30 @@ pub struct YamlImportReport {
     pub vip_channels_imported: usize,
     pub intel_categories_imported: usize,
     pub email_patterns_imported: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ExportedConfigBundle {
+    pub schema: String,
+    pub exported_at: String,
+    pub config: HarnessConfig,
+    pub tags: Vec<TagRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigExportReport {
+    pub export_path: String,
+    pub watchlist_count: usize,
+    pub vip_channels_count: usize,
+    pub tags_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ConfigImportReport {
+    pub source_path: String,
+    pub watchlist_imported: usize,
+    pub vip_channels_imported: usize,
+    pub tags_imported: usize,
 }
 
 fn validate_matcher_type(raw: &str) -> Result<String> {
@@ -734,6 +758,163 @@ pub fn import_briefing_config_yaml<P: AsRef<Path>>(
     })
 }
 
+/// Export full SQLite configuration (Watchlist, VIP Slack channels, Rules, and Tags) to portable JSON.
+pub fn export_config_json<P: AsRef<Path>>(
+    conn: &Connection,
+    managed_docs_dir: &Path,
+    target_path: P,
+) -> Result<ConfigExportReport> {
+    let dest = expand_tilde(&target_path.as_ref().to_string_lossy());
+    if let Some(parent) = dest.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)?;
+        }
+    }
+    let config = get_harness_config(conn, managed_docs_dir, false)?;
+    let tags = list_tags(conn, None, None, true)?;
+    let watchlist_count = config.watchlist.len();
+    let vip_channels_count = config.vip_slack_channels.len();
+    let tags_count = tags.len();
+
+    let bundle = ExportedConfigBundle {
+        schema: "yarvis-config-v1".to_string(),
+        exported_at: now_utc(),
+        config,
+        tags,
+    };
+    let json_text = serde_json::to_string_pretty(&bundle)?;
+    let tmp = dest.with_extension("json.tmp");
+    fs::write(&tmp, json_text)?;
+    fs::rename(&tmp, &dest)?;
+
+    Ok(ConfigExportReport {
+        export_path: dest.to_string_lossy().to_string(),
+        watchlist_count,
+        vip_channels_count,
+        tags_count,
+    })
+}
+
+/// Import a portable `yarvis-config-v1` JSON file into SQLite (idempotent upsert).
+pub fn import_config_json<P: AsRef<Path>>(
+    conn: &Connection,
+    managed_docs_dir: &Path,
+    source_path: P,
+) -> Result<ConfigImportReport> {
+    let src = expand_tilde(&source_path.as_ref().to_string_lossy());
+    if !src.is_file() {
+        return Err(CoreError::Message(format!(
+            "Config JSON file not found: {}",
+            src.display()
+        )));
+    }
+    let raw = fs::read_to_string(&src)?;
+    let bundle: ExportedConfigBundle = serde_json::from_str(&raw)?;
+    if bundle.schema != "yarvis-config-v1" {
+        return Err(CoreError::Message(format!(
+            "Unsupported config schema '{}': expected 'yarvis-config-v1'",
+            bundle.schema
+        )));
+    }
+
+    // 1. Rules & lookbacks
+    save_harness_rules(
+        conn,
+        managed_docs_dir,
+        &HarnessRulesInput {
+            user_profile: Some(bundle.config.user_profile),
+            briefing_schedule: Some(bundle.config.briefing_schedule),
+            email_auto_file_patterns: Some(bundle.config.email_auto_file_patterns),
+            calendar_classification: Some(bundle.config.calendar_classification),
+            intel_search_categories: Some(bundle.config.intel_search_categories),
+        },
+    )?;
+
+    // 2. Tags first (deals before topics so cross-namespace guard stays happy)
+    let mut tags_imported = 0usize;
+    let mut sorted_tags = bundle.tags;
+    sorted_tags.sort_by_key(|t| if t.namespace == "deal" { 0 } else { 1 });
+    for t in sorted_tags {
+        if let Ok(saved) = upsert_tag(
+            conn,
+            &UpsertTagInput {
+                namespace: t.namespace,
+                slug: t.slug,
+                label: t.label,
+                color: t.color,
+                metadata_json: Some(t.metadata_json),
+                pinned: Some(t.pinned),
+            },
+        ) {
+            if t.archived {
+                let _ = set_tag_archived(conn, saved.id, true);
+            }
+            if t.pinned {
+                let _ = set_tag_pinned(conn, saved.id, true);
+            }
+            tags_imported += 1;
+        }
+    }
+
+    // 3. Watchlist items (Deals, Projects & Topics)
+    let mut watchlist_imported = 0usize;
+    for w in bundle.config.watchlist {
+        upsert_tracked_topic(
+            conn,
+            managed_docs_dir,
+            &UpsertTrackedTopicInput {
+                id: None,
+                slug: Some(w.slug),
+                title: w.title,
+                kind: Some(w.kind),
+                stage: w.stage,
+                description: Some(w.description),
+                keywords: Some(w.keywords),
+                slack_channels: Some(w.slack_channels),
+                key_contacts: Some(w.key_contacts),
+                internal_leads: Some(w.internal_leads),
+                show_in_lens: Some(w.show_in_lens),
+                generate_brief: Some(w.generate_brief),
+                tag_id: None,
+                tracking_prompt: Some(w.tracking_prompt),
+                sources_json: Some(w.sources_json),
+                cadence: Some(w.cadence),
+                active: Some(w.active),
+                sort_order: Some(w.sort_order),
+                doc_ownership: Some(w.doc_ownership),
+                doc_path_override: w.doc_path_override,
+            },
+        )?;
+        watchlist_imported += 1;
+    }
+
+    // 4. VIP Slack channels
+    let mut vip_channels_imported = 0usize;
+    for v in bundle.config.vip_slack_channels {
+        upsert_vip_channel(
+            conn,
+            &UpsertVipChannelInput {
+                id: None,
+                matcher_type: v.matcher_type,
+                matcher_value: v.matcher_value,
+                priority: Some(v.priority),
+                description: Some(v.description),
+                project_slug: v.project_slug,
+                active: Some(v.active),
+                sort_order: Some(v.sort_order),
+            },
+        )?;
+        vip_channels_imported += 1;
+    }
+
+    Ok(ConfigImportReport {
+        source_path: src.to_string_lossy().to_string(),
+        watchlist_imported,
+        vip_channels_imported,
+        tags_imported,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -854,5 +1035,20 @@ calendar_classification:
             list_tracked_topics(&conn, dir.path(), true, true, None, &[]).unwrap();
         assert_eq!(briefs_only.len(), 1);
         assert_eq!(briefs_only[0].slug, "acme-corp");
+
+        // Portable JSON export -> fresh DB import roundtrip
+        let export_file = dir.path().join("config-export.json");
+        let exp = export_config_json(&conn, dir.path(), &export_file).unwrap();
+        assert_eq!(exp.watchlist_count, 2);
+        assert_eq!(exp.vip_channels_count, 2);
+
+        let conn2 = open_memory_db().unwrap();
+        migrate(&conn2).unwrap();
+        let imp = import_config_json(&conn2, dir.path(), &export_file).unwrap();
+        assert_eq!(imp.watchlist_imported, 2);
+        assert_eq!(imp.vip_channels_imported, 2);
+        let cfg2 = get_harness_config(&conn2, dir.path(), true).unwrap();
+        assert_eq!(cfg2.user_profile.name, "Test User");
+        assert_eq!(cfg2.watchlist.len(), 2);
     }
 }

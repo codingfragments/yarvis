@@ -1,5 +1,5 @@
 use crate::models::{ActionItemPreview, QuestionPreview};
-use crate::tags::{fetch_tags_for_entities, upsert_tag, UpsertTagInput};
+use crate::tags::{attach_tag_specs, fetch_tags_for_entities};
 use crate::time::{now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -28,53 +28,6 @@ pub struct UpsertQuestionInput {
     pub context: Option<String>,
     pub asked_date: Option<String>,
     pub tags: Option<Vec<String>>,
-}
-
-fn attach_tag_specs(
-    conn: &Connection,
-    entity_type: &str,
-    entity_id: i64,
-    specs: &[String],
-) -> Result<()> {
-    for spec in specs {
-        let Some((raw_ns, raw_slug)) = spec.split_once(':') else {
-            return Err(CoreError::Message(format!(
-                "Invalid tag spec '{spec}': expected 'namespace:slug'"
-            )));
-        };
-        let label = raw_slug
-            .split(['-', '_'])
-            .filter(|p| !p.is_empty())
-            .map(|w| {
-                let mut c = w.chars();
-                match c.next() {
-                    None => String::new(),
-                    Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let tag = upsert_tag(
-            conn,
-            &UpsertTagInput {
-                namespace: raw_ns.to_string(),
-                slug: raw_slug.to_string(),
-                label: if label.is_empty() {
-                    raw_slug.to_string()
-                } else {
-                    label
-                },
-                color: None,
-                metadata_json: None,
-                pinned: None,
-            },
-        )?;
-        conn.execute(
-            "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES (?1, ?2, ?3)",
-            params![entity_type, entity_id, tag.id],
-        )?;
-    }
-    Ok(())
 }
 
 fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItemPreview> {
@@ -492,6 +445,18 @@ mod tests {
     fn action_upsert_preserves_user_done_state_and_things_key() {
         let conn = open_memory_db().unwrap();
         migrate(&conn).unwrap();
+        crate::tags::upsert_tag(
+            &conn,
+            &crate::tags::UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "acme-corp".into(),
+                label: "Acme Corp".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .unwrap();
 
         let created = upsert_action_item(
             &conn,
@@ -545,6 +510,18 @@ mod tests {
     fn question_lifecycle_answer_revert_process_and_rerun_protection() {
         let conn = open_memory_db().unwrap();
         migrate(&conn).unwrap();
+        crate::tags::upsert_tag(
+            &conn,
+            &crate::tags::UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "globex".into(),
+                label: "Globex".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .unwrap();
 
         let q = upsert_question(
             &conn,

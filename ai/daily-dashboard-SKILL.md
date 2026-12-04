@@ -1,6 +1,6 @@
 ---
 name: daily-dashboard
-version: 2.6.0
+version: 2.7.0
 description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via the `yarvis mcp` server (typed domain tools, live SQLite configuration via `get_harness_config`, and embedded `yarvis://docs/*` workflow docs). Invoked ONLY by the explicit slash command /daily-dashboard — never auto-triggered. Supports optional arguments: force=morning|update (override automatic run-type detection), date=YYYY-MM-DD (default: today in user's current local timezone), tz=IANA_TZ (override active local timezone when traveling). Scans both today AND tomorrow in the active timezone so cross-timezone meetings are never missed. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
@@ -57,7 +57,8 @@ Before gathering external data, read the live contract and state from **`yarvis 
    - `get_day_state(date)` → checks existing runs & last update timestamp for today
    - `list_tags(date)` → existing `deal:`, `topic:`, `person:`, `category:`, `custom:` slugs (reuse them!)
    - `list_open_actions()` → open durable actions across days (avoid duplicates)
-   - `list_answered_questions(include_processed: false)` → user answers waiting to be consumed
+   - `list_answered_questions(include_processed: true)` → BOTH newly answered questions (unprocessed — consume in Phase 2 & call `mark_question_processed`) AND historical answered decisions so past user decisions directly inform today’s triage, delegation, and conflict resolution!
+   - `search_briefings(query)` → SQLite FTS5 search across past answered questions/decisions, meetings, deep briefs, actions, and Watchlist summaries whenever you need prior context before making a decision or asking a new question.
    - `list_tracked_topics(active_only: true)` → user-configured watchlist, tracking prompts, sources, cadences, and `latest_update` timestamps
 3. **Read optional persistent `memory.md`** (if present; register via `register_document(kind: "memory", ownership: "external")` if not yet registered).
 
@@ -78,12 +79,14 @@ Keep the returned `run_id` for `finish_briefing_run` and any `add_event_update` 
 
 ---
 
-## Phase 2 — Process User Answers
+## Phase 2 — Process User Answers & Apply Past Decisions
 
-For each question returned by `list_answered_questions(include_processed: false)`:
-1. Extract durable facts, preferences, or decisions and append/update them in `memory.md`.
-2. Apply any immediate impact to today’s gathering/prioritization (e.g. delegating a conflicting meeting).
-3. Call `mark_question_processed(question_id)` so it is not reprocessed on the next run.
+1. **Consume newly answered questions (`status == "answered"`):**
+   - Extract durable facts, preferences, or standing decisions and record them in `memory.md`.
+   - Apply any immediate impact to today’s gathering/prioritization (e.g. delegating a conflicting meeting, deprioritizing a noisy thread).
+   - Call `mark_question_processed(question_id)` once consumed.
+2. **Use historical answered decisions (`status == "processed"`) + `search_briefings(query)`:**
+   - Treat answered questions as an authoritative **Decisions Log** alongside `memory.md`. Before asking a new question or making a non-obvious judgment call (conflict resolution, deal priority, recurring policy), check the loaded answered questions and/or call `search_briefings(query)` so you apply the user’s established decisions instead of re-asking!
 
 ---
 
@@ -137,7 +140,10 @@ Gather external signals (in parallel subagents when available, otherwise sequent
 ## Phase 4 — Write to SQLite via `yarvis mcp`
 
 Follow these invariants on every write:
-1. **Tag Hygiene (`yarvis://docs/tagging-conventions`):** Reuse existing slugs from `list_tags`. Use namespaces strictly: `deal:`, `topic:`, `person:`, `category:`, `custom:`. Omit `pinned` and `color` on routine `upsert_tag` calls.
+1. **Strict Tag Hygiene (`yarvis://docs/tagging-conventions`):**
+   - **`deal:` and `topic:` tags are strictly config-backed:** ONLY attach `deal:` / `topic:` tags that already exist in `list_tags()` / `get_harness_config().watchlist`. Never invent new `deal:` or `topic:` tags on the fly.
+   - **Retry on Tag Warnings:** If any MCP write returns a `Tag warning` (for example: *“Tag warning: 'topic:meticulous' is not a configured tag. Did you mean deal:meticulous?”* or *“Tag is hidden/archived”*), **immediately retry the tool call** using the suggested configured tag (or omitting the hidden tag).
+   - Use `person:`, `category:`, or `custom:` for ad-hoc labels. Omit `pinned` and `color` on routine `upsert_tag` calls.
 2. **Idempotent Keys:** Use stable `external_id` / `external_key` values (e.g. Google Calendar event ID, Gmail message ID, Slack thread ts, stable action/question slug) so reruns patch cleanly without duplicates.
 3. **User-State Protection:** `yarvis mcp` preserves user-checked actions, user question answers, pinned tags, and resolved conflicts automatically — never try to reset them.
 4. **Source Link Policy:** Every email, Slack message/DM, event update, research item, and topic source should carry a real clickable `link_url` whenever available.

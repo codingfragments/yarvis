@@ -1,12 +1,12 @@
-use crate::db::expand_tilde;
+use crate::db::{expand_tilde, open_and_migrate};
 use crate::search::rebuild_search_index;
-use crate::time::{today_utc_date, validate_date};
+use crate::time::{now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
-use chrono::{Duration, NaiveDate};
+use chrono::{Duration, NaiveDate, Utc};
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PurgeOptions {
@@ -50,6 +50,40 @@ pub struct PruneDocsReport {
     pub broken_found: usize,
     pub pruned_count: usize,
     pub broken: Vec<BrokenDocEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetDataReport {
+    pub days_deleted: i64,
+    pub actions_deleted: i64,
+    pub questions_deleted: i64,
+    pub topic_updates_deleted: i64,
+    pub deep_briefs_deleted: i64,
+    pub unlinked_tags_deleted: i64,
+    pub watchlist_preserved: i64,
+    pub vip_channels_preserved: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupEntry {
+    pub filename: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupReport {
+    pub backup_path: String,
+    pub size_bytes: u64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RestoreReport {
+    pub restored_from: String,
+    pub safety_backup_path: Option<String>,
+    pub schema_version: i64,
 }
 
 /// Parse either `Nd` (e.g. `"30d"`) relative to today UTC, or an explicit `YYYY-MM-DD` date.
@@ -213,6 +247,220 @@ pub fn prune_broken_docs(conn: &Connection, dry_run: bool) -> Result<PruneDocsRe
     })
 }
 
+/// Delete ALL briefing data (days, runs, events, emails, Slack, intel, actions, questions, deep briefs, topic updates)
+/// while preserving 100% of configuration (`tracked_topics`, `vip_slack_channels`, `harness_rules`, `intel_categories`,
+/// and Watchlist-linked tags/docs).
+pub fn reset_briefing_data(conn: &Connection) -> Result<ResetDataReport> {
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+
+    let days_deleted = count("SELECT COUNT(*) FROM briefing_days");
+    let actions_deleted = count("SELECT COUNT(*) FROM action_items");
+    let questions_deleted = count("SELECT COUNT(*) FROM questions");
+    let topic_updates_deleted = count("SELECT COUNT(*) FROM topic_updates");
+    let deep_briefs_deleted = count("SELECT COUNT(*) FROM deep_briefs");
+    let unlinked_tags_deleted = count(
+        "SELECT COUNT(*) FROM tags
+         WHERE id NOT IN (SELECT tag_id FROM tracked_topics WHERE tag_id IS NOT NULL)",
+    );
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "DELETE FROM search_fts;
+         DELETE FROM entity_tags;
+         DELETE FROM event_deep_briefs;
+         DELETE FROM deep_brief_docs;
+         DELETE FROM deep_briefs;
+         DELETE FROM event_updates;
+         DELETE FROM event_conflicts;
+         DELETE FROM event_attendees;
+         DELETE FROM action_items;
+         DELETE FROM questions;
+         DELETE FROM topic_updates;
+         DELETE FROM email_items;
+         DELETE FROM slack_messages;
+         DELETE FROM slack_channels;
+         DELETE FROM slack_dms;
+         DELETE FROM intel_items;
+         DELETE FROM calendar_events;
+         DELETE FROM briefing_runs;
+         DELETE FROM briefing_days;
+         DELETE FROM documents
+           WHERE id NOT IN (SELECT doc_id FROM tracked_topics WHERE doc_id IS NOT NULL);
+         DELETE FROM tags
+           WHERE id NOT IN (SELECT tag_id FROM tracked_topics WHERE tag_id IS NOT NULL);",
+    )?;
+    rebuild_search_index(&tx)?;
+    tx.commit()?;
+
+    let watchlist_preserved = count("SELECT COUNT(*) FROM tracked_topics");
+    let vip_channels_preserved = count("SELECT COUNT(*) FROM vip_slack_channels");
+
+    Ok(ResetDataReport {
+        days_deleted,
+        actions_deleted,
+        questions_deleted,
+        topic_updates_deleted,
+        deep_briefs_deleted,
+        unlinked_tags_deleted,
+        watchlist_preserved,
+        vip_channels_preserved,
+    })
+}
+
+pub fn default_backups_dir<P: AsRef<Path>>(db_path: P) -> PathBuf {
+    db_path
+        .as_ref()
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("backups")
+}
+
+/// Create an online, WAL-safe compacted SQLite backup via `VACUUM INTO`.
+pub fn backup_db<P: AsRef<Path>>(
+    conn: &Connection,
+    db_path: P,
+    target_path: Option<&Path>,
+) -> Result<BackupReport> {
+    let dest = match target_path {
+        Some(p) => expand_tilde(&p.to_string_lossy()),
+        None => {
+            let ts = Utc::now().format("%Y%m%d-%H%M%S");
+            default_backups_dir(&db_path).join(format!("yarvis-{ts}.db"))
+        }
+    };
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    if dest.exists() {
+        fs::remove_file(&dest)?;
+    }
+
+    let dest_str = dest.to_string_lossy().to_string();
+    conn.execute("VACUUM INTO ?1", params![dest_str])?;
+    let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+
+    Ok(BackupReport {
+        backup_path: dest_str,
+        size_bytes,
+        created_at: now_utc(),
+    })
+}
+
+/// List available SQLite backups in `<db_dir>/backups/` sorted newest first.
+pub fn list_backups<P: AsRef<Path>>(db_path: P) -> Result<Vec<BackupEntry>> {
+    let dir = default_backups_dir(db_path);
+    if !dir.is_dir() {
+        return Ok(Vec::new());
+    }
+    let mut entries = Vec::new();
+    for item in fs::read_dir(&dir)? {
+        let item = item?;
+        let path = item.path();
+        if !path.is_file() {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !name.ends_with(".db") && !name.ends_with(".sqlite") {
+            continue;
+        }
+        let meta = item.metadata()?;
+        let modified = meta
+            .modified()
+            .ok()
+            .map(|st| {
+                let dt: chrono::DateTime<Utc> = st.into();
+                dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+            })
+            .unwrap_or_default();
+        entries.push(BackupEntry {
+            filename: name.to_string(),
+            path: path.to_string_lossy().to_string(),
+            size_bytes: meta.len(),
+            modified_at: modified,
+        });
+    }
+    entries.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| b.filename.cmp(&a.filename)));
+    Ok(entries)
+}
+
+/// Validate and restore a SQLite backup over `db_path`, taking a pre-restore safety snapshot first.
+pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
+    db_path: P,
+    backup_path: Q,
+) -> Result<RestoreReport> {
+    let target = expand_tilde(&db_path.as_ref().to_string_lossy());
+    let src = expand_tilde(&backup_path.as_ref().to_string_lossy());
+    if !src.is_file() {
+        return Err(CoreError::Message(format!(
+            "Backup file not found: {}",
+            src.display()
+        )));
+    }
+
+    // Validate the backup is a real Yarvis SQLite database before touching target
+    {
+        let probe = Connection::open(&src)?;
+        let has_migrations: i64 = probe
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        if has_migrations == 0 {
+            return Err(CoreError::Message(format!(
+                "File '{}' is not a valid Yarvis SQLite backup (missing schema_migrations table)",
+                src.display()
+            )));
+        }
+    }
+
+    // Take an automatic pre-restore safety snapshot if the live DB exists
+    let mut safety_backup_path: Option<String> = None;
+    if target.is_file() {
+        if let Ok(live_conn) = open_and_migrate(&target) {
+            let ts = Utc::now().format("%Y%m%d-%H%M%S");
+            let safety_dest =
+                default_backups_dir(&target).join(format!("pre-restore-{ts}.db"));
+            if let Ok(rep) = backup_db(&live_conn, &target, Some(&safety_dest)) {
+                safety_backup_path = Some(rep.backup_path);
+            }
+        }
+    }
+
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+
+    // Remove stale WAL/SHM sidecars before swapping in the clean compacted backup
+    let wal = PathBuf::from(format!("{}-wal", target.display()));
+    let shm = PathBuf::from(format!("{}-shm", target.display()));
+    let _ = fs::remove_file(&wal);
+    let _ = fs::remove_file(&shm);
+
+    let tmp_restore = target.with_extension("db.restore.tmp");
+    fs::copy(&src, &tmp_restore)?;
+    fs::rename(&tmp_restore, &target)?;
+
+    // Open and apply any pending migrations so restored DB is immediately current & in WAL mode
+    let conn = open_and_migrate(&target)?;
+    let schema_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    Ok(RestoreReport {
+        restored_from: src.to_string_lossy().to_string(),
+        safety_backup_path,
+        schema_version,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -327,5 +575,51 @@ mod tests {
 
         let vac = vacuum_db(&conn, &db_file).unwrap();
         assert!(vac.size_after_bytes > 0);
+    }
+
+    #[test]
+    fn reset_data_preserves_config_and_backup_restore_roundtrip() {
+        let dir = tempdir().unwrap();
+        let db_file = dir.path().join("yarvis.db");
+        let docs_dir = dir.path().join("docs");
+        let conn = open_and_migrate(&db_file).unwrap();
+
+        seed_demo(
+            &conn,
+            &docs_dir,
+            &SeedDemoOpts {
+                days: 3,
+                tags: 40,
+                write_sample_docs: false,
+                reset: true,
+                anchor_date: Some("2026-12-03".into()),
+            },
+        )
+        .unwrap();
+
+        // Take WAL-safe backup BEFORE reset
+        let bak = backup_db(&conn, &db_file, None).unwrap();
+        assert!(bak.size_bytes > 0);
+        assert_eq!(list_backups(&db_file).unwrap().len(), 1);
+
+        // Reset briefing data while preserving Watchlist config
+        let reset = reset_briefing_data(&conn).unwrap();
+        assert_eq!(reset.days_deleted, 3);
+        assert_eq!(reset.watchlist_preserved, 3);
+
+        let days_after: i64 = conn
+            .query_row("SELECT COUNT(*) FROM briefing_days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(days_after, 0);
+        drop(conn);
+
+        // Restore from backup and confirm the 3 briefing days are back!
+        let restored = restore_db(&db_file, &bak.backup_path).unwrap();
+        assert!(restored.safety_backup_path.is_some());
+        let conn2 = open_and_migrate(&db_file).unwrap();
+        let days_restored: i64 = conn2
+            .query_row("SELECT COUNT(*) FROM briefing_days", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(days_restored, 3);
     }
 }

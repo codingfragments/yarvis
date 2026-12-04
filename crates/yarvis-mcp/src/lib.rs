@@ -14,6 +14,7 @@ use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
 use yarvis_core::docs::{register_document, RegisterDocumentInput};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
+use yarvis_core::search::search_fts;
 use yarvis_core::streams::{
     finish_briefing_run, start_briefing_run, upsert_briefing_day, upsert_email_item,
     upsert_intel_item, upsert_slack_channel, upsert_slack_dm, UpsertBriefingDayInput,
@@ -59,10 +60,11 @@ When filtering in Yarvis:
 - Multiple tags in the **same** namespace combine with **OR** (e.g. `deal:acme-corp OR deal:globex`).
 - Tags in **different** namespaces combine with **AND** (e.g. `(deal:acme-corp OR deal:globex) AND topic:security-review`).
 
-## 4. User-State Preservation
-When calling `upsert_tag`:
-- Omit `pinned` during routine briefing runs so you never overwrite the user's pinned tags.
-- Omit `color` unless introducing a new tag; existing user-customized colors are preserved.
+## 4. Strict Config-Backed Validation & User-State Preservation
+- **`deal:` and `topic:` tags are strictly config-backed:** Entity writers (`upsert_calendar_event`, `upsert_email_item`, `upsert_slack_channel`, `upsert_action_item`, `upsert_question`, `upsert_intel_item`) will **NOT** silently create unknown `deal:`/`topic:` tags or silently move them across namespaces. If you pass an unconfigured or wrong-namespace tag (e.g. `topic:meticulous` when `deal:meticulous` exists), the tool returns an explicit **Tag warning** naming the closest valid alternative so you can immediately retry with the right configured tag.
+- **Hidden/archived tags** are refused cleanly — omit them and retry.
+- Open ad-hoc namespaces (`person:`, `category:`, `custom:`) can be attached freely.
+- When calling `upsert_tag`, omit `pinned` and `color` during routine runs so user customizations are preserved.
 "#;
 
 const DATA_MODEL_DOC: &str = r#"# Yarvis Dashboard v2 — Data Model (Calendar, Documents & Deep Briefs)
@@ -98,10 +100,10 @@ const MORNING_RUN_WORKFLOW_DOC: &str = r#"# Yarvis Dashboard v2 — Morning Brie
 
 Follow this canonical sequence for a full daily morning briefing into SQLite via `yarvis mcp`:
 
-1. **Read current state, configuration & user feedback first:**
-   - Call `get_harness_config()` to load your live SQLite configuration: active Deals/Projects/Initiatives (with keywords, stages, linked Slack channel matchers, contacts), VIP Slack channels, lookback hours, email auto-file patterns, calendar classification rules, and research search categories. No `briefing_config.yaml` needed!
-   - Call `list_answered_questions` (`include_processed: false`) to read any answers the user entered since the last run. Incorporate them into memory/context, then call `mark_question_processed` for each consumed answer.
-   - Call `list_open_actions`, `list_tags`, and `list_tracked_topics(active_only: true)` so you reuse existing tag slugs and avoid duplicating still-open tasks.
+1. **Read current state, configuration & user decisions first:**
+   - Call `get_harness_config()` to load your live SQLite configuration: active Deals/Projects/Topics (`watchlist[]` with keywords, stages, linked Slack channel matchers, contacts), VIP Slack channels, lookback hours, email auto-file patterns, calendar classification rules, and research search categories. No `briefing_config.yaml` needed!
+   - Call `list_answered_questions(include_processed: true)` to read BOTH newly answered questions (which you incorporate into `memory.md` and mark via `mark_question_processed`) AND past answered decisions so you never re-ask resolved questions or contradict prior user decisions. You can also call `search_briefings(query)` anytime to search historical decisions, meetings, and deep briefs!
+   - Call `list_open_actions`, `list_tags`, and `list_tracked_topics(active_only: true)` so you ONLY use configured `deal:`/`topic:` tags and avoid duplicating still-open tasks. If any write returns a `Tag warning` suggesting an alternative tag, retry immediately with the suggested configured tag.
 2. **Start the run & populate day shell:**
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
    - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
@@ -511,6 +513,20 @@ fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "search_briefings",
+            "description": "Full-text SQLite FTS5 search across past answered questions/decisions, meetings, attendees, deep briefs, actions, emails, Slack, and Watchlist summaries. Use this to look up past user decisions or context before asking a question or making a classification call.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["query"],
+                "properties": {
+                    "query": { "type": "string" },
+                    "date": { "type": "string", "description": "Optional YYYY-MM-DD to scope to one day; omit to search full history." },
+                    "limit": { "type": "integer", "default": 20 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "upsert_email_item",
             "description": "Create or update a daily email digest item keyed by (date, external_id).",
             "inputSchema": {
@@ -880,6 +896,18 @@ pub fn handle_request_with_docs(
                         .map_err(|e| (-32602, e.to_string()))
                         .and_then(|sum| text_result(&sum))
                 }
+                "search_briefings" => {
+                    let query = args.get("query").and_then(Value::as_str).unwrap_or("");
+                    let date = args.get("date").and_then(Value::as_str);
+                    let limit = args
+                        .get("limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(20) as usize;
+                    open_and_migrate(db_path)
+                        .and_then(|c| search_fts(&c, query, date, limit))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|hits| text_result(&hits))
+                }
                 "upsert_email_item" => {
                     parse_args::<UpsertEmailItemInput>(args).and_then(|input| {
                         open_and_migrate(db_path)
@@ -1064,6 +1092,18 @@ mod tests {
         ));
         let _ = std::fs::remove_file(&tmp);
 
+        // Pre-create configured tags (strict config-backed deal/topic validation)
+        for (ns, slug, label) in [
+            ("deal", "acme-corp", "Acme Corp"),
+            ("topic", "security-review", "Security Review"),
+        ] {
+            handle_request(
+                &json!({"jsonrpc":"2.0","id":19,"method":"tools/call","params":{"name":"upsert_tag","arguments":{"namespace":ns,"slug":slug,"label":label}}}),
+                &tmp,
+            )
+            .unwrap();
+        }
+
         let ev_resp = handle_request(
             &json!({
                 "jsonrpc": "2.0",
@@ -1148,6 +1188,12 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp);
+
+        handle_request(
+            &json!({"jsonrpc":"2.0","id":29,"method":"tools/call","params":{"name":"upsert_tag","arguments":{"namespace":"deal","slug":"acme-corp","label":"Acme Corp"}}}),
+            &tmp,
+        )
+        .unwrap();
 
         let act = handle_request(
             &json!({
@@ -1238,6 +1284,17 @@ mod tests {
             std::process::id()
         ));
         let _ = std::fs::remove_file(&tmp);
+
+        for (ns, slug, label) in [
+            ("deal", "acme-corp", "Acme Corp"),
+            ("topic", "ai-agents", "AI Agents"),
+        ] {
+            handle_request(
+                &json!({"jsonrpc":"2.0","id":39,"method":"tools/call","params":{"name":"upsert_tag","arguments":{"namespace":ns,"slug":slug,"label":label}}}),
+                &tmp,
+            )
+            .unwrap();
+        }
 
         let run_resp = handle_request(
             &json!({"jsonrpc":"2.0","id":40,"method":"tools/call","params":{"name":"start_briefing_run","arguments":{"date":"2026-12-01","run_type":"morning"}}}),

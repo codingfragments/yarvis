@@ -5,14 +5,19 @@ use tauri::{AppHandle, State};
 use yarvis_core::actions::{answer_question, set_action_status, set_action_things_key};
 use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::config::{
-    delete_vip_channel, get_harness_config, import_briefing_config_yaml, save_harness_rules,
-    set_vip_channel_active, upsert_vip_channel, HarnessConfig, HarnessRulesInput,
+    delete_vip_channel, export_config_json, get_harness_config, import_briefing_config_yaml,
+    import_config_json, save_harness_rules, set_vip_channel_active, upsert_vip_channel,
+    ConfigExportReport, ConfigImportReport, HarnessConfig, HarnessRulesInput,
     UpsertVipChannelInput, VipSlackChannel, YamlImportReport,
 };
 use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, open_and_migrate,
 };
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
+use yarvis_core::maintenance::{
+    backup_db, list_backups, reset_briefing_data, restore_db, BackupEntry, BackupReport,
+    ResetDataReport, RestoreReport,
+};
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
     DocumentContent, PeriodSummary, QuestionPreview, SearchHit, TagRecord, TrackedTopicDetail,
@@ -22,7 +27,7 @@ use yarvis_core::queries::get_day_overview_response;
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
-use yarvis_core::tags::{list_tags, set_tag_pinned};
+use yarvis_core::tags::{delete_tag, list_tags, set_tag_archived, set_tag_pinned, update_tag};
 use yarvis_core::topics::{
     delete_tracked_topic, get_tracked_topic_detail, list_tracked_topics, reorder_tracked_topics,
     set_topic_active, upsert_tracked_topic, UpsertTrackedTopicInput,
@@ -345,6 +350,107 @@ pub fn dashboard_v2_set_tag_pinned(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     set_tag_pinned(&conn, tag_id, pinned).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_set_tag_archived(
+    db_path: String,
+    tag_id: i64,
+    archived: bool,
+) -> Result<TagRecord, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    set_tag_archived(&conn, tag_id, archived).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_update_tag(
+    db_path: String,
+    tag_id: i64,
+    label: Option<String>,
+    color: Option<String>,
+) -> Result<TagRecord, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    let color_opt = color.map(|c| {
+        let t = c.trim().to_string();
+        if t.is_empty() { None } else { Some(t) }
+    });
+    update_tag(
+        &conn,
+        tag_id,
+        label.as_deref(),
+        color_opt.as_ref().map(|o| o.as_deref()),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_tag(db_path: String, tag_id: i64) -> Result<(), String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    delete_tag(&conn, tag_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_reset_data(db_path: String) -> Result<ResetDataReport, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    reset_briefing_data(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_backup_db(
+    db_path: String,
+    target_path: Option<String>,
+) -> Result<BackupReport, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    let target = target_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(expand_tilde);
+    backup_db(&conn, &path, target.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_list_backups(db_path: String) -> Result<Vec<BackupEntry>, String> {
+    let path = resolve_db(&db_path);
+    list_backups(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_restore_db(
+    db_path: String,
+    backup_path: String,
+) -> Result<RestoreReport, String> {
+    let path = resolve_db(&db_path);
+    restore_db(&path, &backup_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_export_config(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    target_path: String,
+) -> Result<ConfigExportReport, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    export_config_json(&conn, &docs, &target_path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_import_config(
+    db_path: String,
+    managed_docs_dir: Option<String>,
+    source_path: String,
+) -> Result<ConfigImportReport, String> {
+    let path = resolve_db(&db_path);
+    let docs = resolve_docs(managed_docs_dir.as_deref().unwrap_or(""));
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    import_config_json(&conn, &docs, &source_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

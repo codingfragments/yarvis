@@ -2,7 +2,11 @@ import { invoke, isTauri } from './tauri';
 import type { ThingsAddResult } from './things';
 import type {
 	ActionItemPreviewV2,
+	BackupEntryV2,
+	BackupReportV2,
 	CalendarEventDetailV2,
+	ConfigExportReportV2,
+	ConfigImportReportV2,
 	ConflictRecordV2,
 	DayOverviewResponseV2,
 	DbStatus,
@@ -12,6 +16,8 @@ import type {
 	HarnessRulesInputV2,
 	PeriodSummaryV2,
 	QuestionPreviewV2,
+	ResetDataReportV2,
+	RestoreReportV2,
 	SearchHitV2,
 	SeedReportV2,
 	TagRecordV2,
@@ -303,6 +309,82 @@ export async function setTagPinned(
 		dbPath,
 		tagId,
 		pinned
+	});
+}
+
+export async function setTagArchived(
+	dbPath: string,
+	tagId: number,
+	archived: boolean
+): Promise<TagRecordV2> {
+	return invoke<TagRecordV2>('dashboard_v2_set_tag_archived', {
+		dbPath,
+		tagId,
+		archived
+	});
+}
+
+export async function updateTag(
+	dbPath: string,
+	tagId: number,
+	label?: string | null,
+	color?: string | null
+): Promise<TagRecordV2> {
+	return invoke<TagRecordV2>('dashboard_v2_update_tag', {
+		dbPath,
+		tagId,
+		label: label ?? null,
+		color: color ?? null
+	});
+}
+
+export async function deleteTag(dbPath: string, tagId: number): Promise<void> {
+	return invoke<void>('dashboard_v2_delete_tag', { dbPath, tagId });
+}
+
+export async function resetBriefingData(dbPath: string): Promise<ResetDataReportV2> {
+	return invoke<ResetDataReportV2>('dashboard_v2_reset_data', { dbPath });
+}
+
+export async function backupDb(
+	dbPath: string,
+	targetPath?: string | null
+): Promise<BackupReportV2> {
+	return invoke<BackupReportV2>('dashboard_v2_backup_db', {
+		dbPath,
+		targetPath: targetPath ?? null
+	});
+}
+
+export async function listBackups(dbPath: string): Promise<BackupEntryV2[]> {
+	return invoke<BackupEntryV2[]>('dashboard_v2_list_backups', { dbPath });
+}
+
+export async function restoreDb(dbPath: string, backupPath: string): Promise<RestoreReportV2> {
+	return invoke<RestoreReportV2>('dashboard_v2_restore_db', { dbPath, backupPath });
+}
+
+export async function exportConfigJson(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	targetPath: string
+): Promise<ConfigExportReportV2> {
+	return invoke<ConfigExportReportV2>('dashboard_v2_export_config', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		targetPath
+	});
+}
+
+export async function importConfigJson(
+	dbPath: string,
+	managedDocsDir: string | null | undefined,
+	sourcePath: string
+): Promise<ConfigImportReportV2> {
+	return invoke<ConfigImportReportV2>('dashboard_v2_import_config', {
+		dbPath,
+		managedDocsDir: managedDocsDir ?? null,
+		sourcePath
 	});
 }
 

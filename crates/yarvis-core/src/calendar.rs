@@ -4,7 +4,7 @@ use crate::models::{
     ActionItemPreview, AttendeeRecord, CalendarEventDetail, ConflictRecord, DeepBriefRecord,
     DocumentRecord, EmailPreview, EventUpdateRecord, SlackChannelPreview,
 };
-use crate::tags::{fetch_tags_for_entities, upsert_tag, UpsertTagInput};
+use crate::tags::{attach_tag_specs, fetch_tags_for_entities};
 use crate::time::{normalize_utc, now_utc, validate_date};
 use crate::{CoreError, Result};
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
@@ -715,44 +715,7 @@ pub fn upsert_calendar_event(
     }
 
     if let Some(ref tag_specs) = input.tags {
-        for spec in tag_specs {
-            let Some((raw_ns, raw_slug)) = spec.split_once(':') else {
-                return Err(CoreError::Message(format!(
-                    "Invalid tag spec '{spec}': expected 'namespace:slug'"
-                )));
-            };
-            let label = raw_slug
-                .split(['-', '_'])
-                .filter(|p| !p.is_empty())
-                .map(|w| {
-                    let mut c = w.chars();
-                    match c.next() {
-                        None => String::new(),
-                        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(" ");
-            let tag = upsert_tag(
-                &tx,
-                &UpsertTagInput {
-                    namespace: raw_ns.to_string(),
-                    slug: raw_slug.to_string(),
-                    label: if label.is_empty() {
-                        raw_slug.to_string()
-                    } else {
-                        label
-                    },
-                    color: None,
-                    metadata_json: None,
-                    pinned: None,
-                },
-            )?;
-            tx.execute(
-                "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES ('calendar_event', ?1, ?2)",
-                params![event_id, tag.id],
-            )?;
-        }
+        attach_tag_specs(&tx, "calendar_event", event_id, tag_specs)?;
     }
 
     if let Some(ref db_ids) = input.deep_brief_ids {
