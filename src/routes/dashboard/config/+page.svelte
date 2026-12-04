@@ -7,6 +7,7 @@
 		Database,
 		FileText,
 		Hash,
+		HelpCircle,
 		Pause,
 		Play,
 		Plus,
@@ -21,6 +22,8 @@
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { isTauri } from '$lib/services/tauri';
 	import * as v2Service from '$lib/services/dashboardV2';
+	import { resolveDisplayTimeZone } from '$lib/dashboard/timezone';
+	import V2AnswersManager from '$lib/components/dashboard/v2/V2AnswersManager.svelte';
 	import V2TagsManager from '$lib/components/dashboard/v2/V2TagsManager.svelte';
 	import V2MaintenancePanel from '$lib/components/dashboard/v2/V2MaintenancePanel.svelte';
 	import type {
@@ -35,13 +38,19 @@
 		VipSlackChannelV2
 	} from '$lib/types/dashboardV2';
 
-	type SetupTab = 'watchlist' | 'slack' | 'rules' | 'tags' | 'maintenance';
+	type SetupTab = 'watchlist' | 'slack' | 'rules' | 'tags' | 'answers' | 'maintenance';
 	type KindFilter = 'all' | 'deal' | 'project' | 'topic';
 
 	const settings = getSettingsStore();
 	const inTauri = isTauri();
 	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
 	const docsDir = $derived(settings.current.managed_docs_dir || '~/.yarvis/docs');
+	const displayTz = $derived(
+		resolveDisplayTimeZone(settings.current.timezone_mode, settings.current.pinned_timezone)
+	);
+
+	let backHref = $state('/dashboard');
+	let backLabel = $state('Dashboard');
 
 	let activeTab = $state<SetupTab>('watchlist');
 	let cfg = $state<HarnessConfigV2 | null>(null);
@@ -79,6 +88,7 @@
 	let stage = $state('');
 	let tagColor = $state('');
 	let description = $state('');
+	let searchGuidance = $state('');
 	let keywordsText = $state('');
 	let slackChannels = $state<SlackMatcherV2[]>([]);
 	let newChType = $state<'pattern' | 'name' | 'id'>('pattern');
@@ -174,6 +184,38 @@
 			if (!urlHandled) {
 				urlHandled = true;
 				const params = new URLSearchParams(window.location.search);
+				const fromParam = params.get('from');
+				if (fromParam === 'settings') {
+					backHref = '/settings';
+					backLabel = 'Settings';
+				} else if (fromParam === 'research') {
+					backHref = '/dashboard#research';
+					backLabel = 'Research';
+				} else if (fromParam === 'dashboard') {
+					backHref = '/dashboard';
+					backLabel = 'Dashboard';
+				} else if (document.referrer) {
+					try {
+						const refPath = new URL(document.referrer).pathname;
+						if (refPath.startsWith('/settings')) {
+							backHref = '/settings';
+							backLabel = 'Settings';
+						}
+					} catch {
+						// ignore invalid referrer
+					}
+				}
+				const tabParam = params.get('tab');
+				if (
+					tabParam === 'watchlist' ||
+					tabParam === 'slack' ||
+					tabParam === 'rules' ||
+					tabParam === 'tags' ||
+					tabParam === 'answers' ||
+					tabParam === 'maintenance'
+				) {
+					activeTab = tabParam;
+				}
 				const f = params.get('filter');
 				if (f === 'briefs' || f === 'summarized') {
 					summarizedOnly = true;
@@ -209,6 +251,7 @@
 		stage = '';
 		tagColor = '';
 		description = '';
+		searchGuidance = '';
 		keywordsText = '';
 		slackChannels = [];
 		newChType = 'pattern';
@@ -239,6 +282,7 @@
 		stage = item.stage ?? '';
 		tagColor = item.tag?.color ?? '';
 		description = item.description;
+		searchGuidance = item.search_guidance ?? '';
 		keywordsText = item.keywords.join(', ');
 		slackChannels = item.slack_channels.map((c) => ({ ...c }));
 		contactsText = item.key_contacts.join(', ');
@@ -299,6 +343,7 @@
 				kind,
 				stage: stage.trim() || null,
 				description: description.trim(),
+				search_guidance: searchGuidance.trim(),
 				keywords: splitList(keywordsText),
 				slack_channels: slackChannels,
 				key_contacts: splitList(contactsText),
@@ -523,11 +568,11 @@
 	<header class="shrink-0 flex items-center justify-between gap-3 py-3 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-3">
 			<a
-				href="/dashboard"
+				href={backHref}
 				class="btn btn-xs btn-ghost border border-base-content/15 gap-1 text-base-content/75"
 			>
 				<ArrowLeft class="w-3.5 h-3.5" />
-				<span>Dashboard</span>
+				<span>{backLabel}</span>
 			</a>
 			<div>
 				<h1 class="text-sm font-semibold text-base-content flex items-center gap-1.5">
@@ -634,6 +679,16 @@
 		>
 			<Tag class="w-3.5 h-3.5" />
 			<span>Tags</span>
+		</button>
+		<button
+			type="button"
+			class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 cursor-pointer transition-colors {activeTab === 'answers'
+				? 'border-primary text-primary'
+				: 'border-transparent text-base-content/60 hover:text-base-content'}"
+			onclick={() => (activeTab = 'answers')}
+		>
+			<HelpCircle class="w-3.5 h-3.5" />
+			<span>Answers</span>
 		</button>
 		<button
 			type="button"
@@ -985,6 +1040,17 @@
 								class="textarea textarea-bordered text-xs font-mono min-h-[3.5rem]"
 								bind:value={keywordsText}
 								placeholder="prowler, cspm, re:invent"
+							></textarea>
+						</label>
+
+						<label class="flex flex-col gap-1">
+							<span class="text-xs font-medium text-base-content/80">
+								Search &amp; Agent Guidance (free-form — tells the skill how to find &amp; classify signals)
+							</span>
+							<textarea
+								class="textarea textarea-bordered text-xs leading-relaxed min-h-[4rem]"
+								bind:value={searchGuidance}
+								placeholder="e.g. Look for stealth codename mentions, prioritize VP Eng threads, ignore automated Jira/GitHub notifications…"
 							></textarea>
 						</label>
 
@@ -1467,8 +1533,22 @@
 				error = err;
 			}}
 		/>
+	{:else if activeTab === 'answers'}
+		<!-- TAB 5: LIVE ANSWERS & DECISIONS MANAGER -->
+		<V2AnswersManager
+			{dbPath}
+			displayZone={displayTz.zone}
+			onStatus={(msg) => {
+				error = null;
+				statusMsg = msg;
+			}}
+			onError={(err) => {
+				statusMsg = null;
+				error = err;
+			}}
+		/>
 	{:else}
-		<!-- TAB 5: DATA RESET, CONFIG EXPORT/IMPORT & SQLITE BACKUP/RESTORE -->
+		<!-- TAB 6: DATA RESET, CONFIG EXPORT/IMPORT & SQLITE BACKUP/RESTORE -->
 		<V2MaintenancePanel
 			{dbPath}
 			{docsDir}

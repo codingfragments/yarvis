@@ -62,7 +62,7 @@
 			<div class="flex items-start justify-between gap-2">
 				<h3 class="text-sm font-semibold text-base-content leading-snug">{topic.title}</h3>
 				<a
-					href="/dashboard/config?edit={topic.id}"
+					href="/dashboard/config?edit={topic.id}&from=research"
 					class="btn btn-xs btn-ghost border border-base-content/15 gap-1 shrink-0 text-base-content/70"
 					title="Configure this watchlist item"
 				>

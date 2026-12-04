@@ -334,6 +334,7 @@ export interface TrackedTopicRecordV2 {
 	kind: 'deal' | 'project' | 'topic' | string;
 	stage: string | null;
 	description: string;
+	search_guidance: string;
 	keywords: string[];
 	slack_channels: SlackMatcherV2[];
 	key_contacts: string[];
@@ -370,6 +371,7 @@ export interface UpsertTrackedTopicInputV2 {
 	kind?: string | null;
 	stage?: string | null;
 	description?: string | null;
+	search_guidance?: string | null;
 	keywords?: string[] | null;
 	slack_channels?: SlackMatcherV2[] | null;
 	key_contacts?: string[] | null;

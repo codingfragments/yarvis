@@ -118,7 +118,7 @@
 				import legacy <code>briefing_config.yaml</code>.
 			</div>
 		</div>
-		<a href="/dashboard/config" class="btn btn-xs btn-primary btn-outline shrink-0">
+		<a href="/dashboard/config?from=settings" class="btn btn-xs btn-primary btn-outline shrink-0">
 			Open Setup →
 		</a>
 	</div>
