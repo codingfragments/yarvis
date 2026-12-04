@@ -223,14 +223,79 @@ pub fn delete_tag(conn: &Connection, tag_id: i64) -> Result<()> {
     Ok(())
 }
 
+/// Suggest existing active `deal:` / `topic:` tags when an agent passes an unknown or wrong-namespace tag.
+fn suggest_tag_alternatives(conn: &Connection, requested_ns: &str, slug: &str) -> String {
+    // 1. Exact slug match in another namespace (e.g. caller passed topic:meticulous when deal:meticulous exists)
+    let mut exact_other: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT namespace || ':' || slug FROM tags
+         WHERE slug = ?1 AND namespace != ?2 AND archived = 0
+         ORDER BY CASE namespace WHEN 'deal' THEN 0 WHEN 'topic' THEN 1 ELSE 2 END",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![slug, requested_ns], |r| r.get::<_, String>(0)) {
+            exact_other = rows.filter_map(|r| r.ok()).collect();
+        }
+    }
+    if !exact_other.is_empty() {
+        return format!(
+            "Did you mean {}? Retry using the existing configured tag instead of '{}:{}'.",
+            exact_other.join(" or "),
+            requested_ns,
+            slug
+        );
+    }
+
+    // 2. Partial slug matches across active deal/topic tags
+    let like_pat = format!("%{slug}%");
+    let mut partial: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT namespace || ':' || slug FROM tags
+         WHERE archived = 0 AND namespace IN ('deal', 'topic')
+           AND (slug LIKE ?1 OR LOWER(label) LIKE ?1)
+         ORDER BY namespace ASC, slug ASC
+         LIMIT 6",
+    ) {
+        if let Ok(rows) = stmt.query_map(params![like_pat], |r| r.get::<_, String>(0)) {
+            partial = rows.filter_map(|r| r.ok()).collect();
+        }
+    }
+    if !partial.is_empty() {
+        return format!(
+            "Closest configured tags: {}. Call list_tags() to see all valid deal/topic tags and retry.",
+            partial.join(", ")
+        );
+    }
+
+    // 3. Fallback: list up to 10 configured deal/topic tags
+    let mut sample: Vec<String> = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT namespace || ':' || slug FROM tags
+         WHERE archived = 0 AND namespace IN ('deal', 'topic')
+         ORDER BY namespace ASC, slug ASC
+         LIMIT 10",
+    ) {
+        if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+            sample = rows.filter_map(|r| r.ok()).collect();
+        }
+    }
+    if sample.is_empty() {
+        "No configured deal/topic tags exist yet. Call list_tags() or create a tag via upsert_tag() / Dashboard Setup first.".to_string()
+    } else {
+        format!(
+            "Configured deal/topic tags include: {}. Call list_tags() to inspect all valid tags, or use person:/category:/custom: for ad-hoc labels.",
+            sample.join(", ")
+        )
+    }
+}
+
 /// Centralized tag attachment helper used by all entity writers (Calendar, Actions, Questions, Email, Slack, Intel).
 ///
-/// Guardrails:
-/// 1. If `topic:<slug>` is passed while `deal:<slug>` already exists, resolves silently to `deal:<slug>`
-///    so MCP writes can NEVER duplicate a configured deal into a topic tag.
-/// 2. If `deal:<slug>` is passed while only `topic:<slug>` exists (and not a deal), reuses existing `topic:<slug>`
-///    unless it's explicitly a configured deal.
-/// 3. Respects user-archived tags: if a matching tag is archived, skips attaching without resurrecting it.
+/// Strict Guardrails:
+/// 1. Configured namespaces (`deal:` and `topic:`) MUST already exist as active tags (never silently
+///    auto-created or silently moved across namespaces). On a mismatch, returns an actionable warning/error
+///    naming the valid alternative (e.g. `deal:meticulous`) so the agent retries with the right tag.
+/// 2. Archived (user-hidden) tags return a clear warning so the agent omits them instead of resurrecting them.
+/// 3. Open ad-hoc namespaces (`person:`, `category:`, `custom:`) auto-create on demand when not archived.
 pub fn attach_tag_specs(
     conn: &Connection,
     entity_type: &str,
@@ -247,41 +312,29 @@ pub fn attach_tag_specs(
         let ns = validate_namespace(raw_ns)?;
         let slug = normalize_slug(raw_slug)?;
 
-        // Check if canonical deal:<slug> exists when caller asks for topic:<slug>
-        let effective_ns = if ns == "topic" {
-            let deal_exists: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM tags WHERE namespace = 'deal' AND slug = ?1)",
-                    params![slug],
-                    |r| r.get::<_, i64>(0),
-                )
-                .unwrap_or(0)
-                != 0;
-            if deal_exists {
-                "deal".to_string()
-            } else {
-                ns
-            }
-        } else {
-            ns
-        };
-
         // Check existing row (including archived)
         let existing: Option<(i64, String, i64)> = conn
             .query_row(
                 "SELECT id, label, archived FROM tags WHERE namespace = ?1 AND slug = ?2",
-                params![effective_ns, slug],
+                params![ns, slug],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
 
         let (tag_id, tag_label) = match existing {
             Some((_id, _lbl, archived)) if archived != 0 => {
-                // Respect user hiding/archiving this tag
-                continue;
+                return Err(CoreError::Message(format!(
+                    "Tag warning: '{ns}:{slug}' is hidden/archived by the user. Omit '{ns}:{slug}' and retry."
+                )));
             }
             Some((id, lbl, _)) => (id, lbl),
             None => {
+                if ns == "deal" || ns == "topic" {
+                    let hint = suggest_tag_alternatives(conn, &ns, &slug);
+                    return Err(CoreError::Message(format!(
+                        "Tag warning: '{ns}:{slug}' is not a configured tag. {hint}"
+                    )));
+                }
                 let derived_label = slug
                     .split(['-', '_'])
                     .filter(|p| !p.is_empty())
@@ -297,7 +350,7 @@ pub fn attach_tag_specs(
                 let created = upsert_tag(
                     conn,
                     &UpsertTagInput {
-                        namespace: effective_ns.clone(),
+                        namespace: ns.clone(),
                         slug: slug.clone(),
                         label: if derived_label.is_empty() {
                             slug.clone()
@@ -317,7 +370,7 @@ pub fn attach_tag_specs(
             "INSERT OR IGNORE INTO entity_tags (entity_type, entity_id, tag_id) VALUES (?1, ?2, ?3)",
             params![entity_type, entity_id, tag_id],
         )?;
-        labels.push(format!("{effective_ns}:{slug} {tag_label}"));
+        labels.push(format!("{ns}:{slug} {tag_label}"));
     }
     Ok(labels)
 }
@@ -590,15 +643,16 @@ mod tests {
         )
         .is_err());
 
-        // attach_tag_specs with ["deal:meticulous", "topic:meticulous"] must resolve both to deal:meticulous
-        let attached = attach_tag_specs(
-            &conn,
-            "action_item",
-            99,
-            &["deal:meticulous".into(), "topic:meticulous".into()],
-        )
-        .unwrap();
-        assert_eq!(attached.len(), 2);
+        // attach_tag_specs with unconfigured "topic:meticulous" MUST return an actionable warning
+        // pointing at "deal:meticulous" rather than silently moving or creating a duplicate!
+        let err = attach_tag_specs(&conn, "action_item", 99, &["topic:meticulous".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Did you mean deal:meticulous"));
+
+        // Valid configured tag succeeds cleanly
+        let attached = attach_tag_specs(&conn, "action_item", 99, &["deal:meticulous".into()]).unwrap();
+        assert_eq!(attached.len(), 1);
         let topic_count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM tags WHERE namespace = 'topic' AND slug = 'meticulous'",
@@ -608,20 +662,15 @@ mod tests {
             .unwrap();
         assert_eq!(topic_count, 0);
 
-        let et_ids: Vec<i64> = {
-            let mut st = conn
-                .prepare("SELECT tag_id FROM entity_tags WHERE entity_type = 'action_item' AND entity_id = 99")
-                .unwrap();
-            st.query_map([], |r| r.get(0))
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect()
-        };
-        assert_eq!(et_ids, vec![deal.id]);
+        // Open ad-hoc namespace (person:) still auto-creates cleanly
+        let adhoc = attach_tag_specs(&conn, "action_item", 99, &["person:elena-rostova".into()]).unwrap();
+        assert_eq!(adhoc.len(), 1);
 
-        // Archived tag must not be attached or resurrected
+        // Archived tag returns clear warning instead of resurrecting
         set_tag_archived(&conn, deal.id, true).unwrap();
-        let skipped = attach_tag_specs(&conn, "action_item", 100, &["deal:meticulous".into()]).unwrap();
-        assert!(skipped.is_empty());
+        let archived_err = attach_tag_specs(&conn, "action_item", 100, &["deal:meticulous".into()])
+            .unwrap_err()
+            .to_string();
+        assert!(archived_err.contains("hidden/archived"));
     }
 }

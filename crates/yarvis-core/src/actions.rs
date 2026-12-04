@@ -445,6 +445,18 @@ mod tests {
     fn action_upsert_preserves_user_done_state_and_things_key() {
         let conn = open_memory_db().unwrap();
         migrate(&conn).unwrap();
+        crate::tags::upsert_tag(
+            &conn,
+            &crate::tags::UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "acme-corp".into(),
+                label: "Acme Corp".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .unwrap();
 
         let created = upsert_action_item(
             &conn,
@@ -498,6 +510,18 @@ mod tests {
     fn question_lifecycle_answer_revert_process_and_rerun_protection() {
         let conn = open_memory_db().unwrap();
         migrate(&conn).unwrap();
+        crate::tags::upsert_tag(
+            &conn,
+            &crate::tags::UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "globex".into(),
+                label: "Globex".into(),
+                color: None,
+                metadata_json: None,
+                pinned: None,
+            },
+        )
+        .unwrap();
 
         let q = upsert_question(
             &conn,
