@@ -3,6 +3,7 @@
 	import AppearanceSettings from '$lib/components/settings/AppearanceSettings.svelte';
 	import SystemSettings from '$lib/components/settings/SystemSettings.svelte';
 	import DashboardSettings from '$lib/components/settings/DashboardSettings.svelte';
+	import NotificationsSettings from '$lib/components/settings/NotificationsSettings.svelte';
 	import AutoRefreshSettings from '$lib/components/settings/AutoRefreshSettings.svelte';
 	import BriefingsSettings from '$lib/components/settings/BriefingsSettings.svelte';
 	import LearningSettings from '$lib/components/settings/LearningSettings.svelte';
@@ -37,6 +38,7 @@
 	<AppearanceSettings />
 	<SystemSettings />
 	<DashboardSettings />
+	<NotificationsSettings />
 	<AutoRefreshSettings />
 	<BriefingsSettings />
 	<LearningSettings onMessage={flash} />

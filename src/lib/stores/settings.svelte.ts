@@ -21,7 +21,12 @@ const DEFAULT_SETTINGS: Settings = {
 	db_path: '~/.yarvis/yarvis.db',
 	managed_docs_dir: '~/.yarvis/docs',
 	timezone_mode: 'local',
-	pinned_timezone: 'UTC'
+	pinned_timezone: 'UTC',
+	notifications_enabled: true,
+	notify_critical_actions: true,
+	notify_vip_messages: true,
+	notify_conflicts: true,
+	hide_to_tray_on_close: true
 };
 
 let settings = $state<Settings>({ ...DEFAULT_SETTINGS });

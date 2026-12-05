@@ -49,6 +49,16 @@ pub struct Settings {
     pub timezone_mode: String,
     #[serde(default = "default_pinned_timezone")]
     pub pinned_timezone: String,
+    #[serde(default = "default_true")]
+    pub notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub notify_critical_actions: bool,
+    #[serde(default = "default_true")]
+    pub notify_vip_messages: bool,
+    #[serde(default = "default_true")]
+    pub notify_conflicts: bool,
+    #[serde(default = "default_true")]
+    pub hide_to_tray_on_close: bool,
 }
 
 fn default_daily_dir() -> String {
@@ -95,6 +105,10 @@ fn default_pinned_timezone() -> String {
     "UTC".to_string()
 }
 
+fn default_true() -> bool {
+    true
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let python_path = which_python().unwrap_or_else(|| "python3".to_string());
@@ -122,6 +136,11 @@ impl Default for Settings {
             managed_docs_dir: default_managed_docs_dir(),
             timezone_mode: default_timezone_mode(),
             pinned_timezone: default_pinned_timezone(),
+            notifications_enabled: true,
+            notify_critical_actions: true,
+            notify_vip_messages: true,
+            notify_conflicts: true,
+            hide_to_tray_on_close: true,
         }
     }
 }
