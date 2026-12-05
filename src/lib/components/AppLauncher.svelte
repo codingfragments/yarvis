@@ -71,7 +71,7 @@
 <div class="flex flex-col items-center gap-8 w-full">
 	<SearchBar value={search} oninput={(v) => (search = v)} />
 
-	<div class="grid grid-cols-2 sm:grid-cols-3 gap-4 w-full max-w-2xl px-4">
+	<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-4 w-full max-w-5xl px-4">
 		{#each filtered as tile (tile.id)}
 			<AppTile {tile} />
 		{/each}

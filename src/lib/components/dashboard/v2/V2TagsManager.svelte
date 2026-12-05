@@ -127,7 +127,7 @@
 	}
 </script>
 
-<div class="flex-1 min-h-0 flex flex-col py-4 gap-3 overflow-hidden max-w-5xl">
+<div class="flex-1 min-h-0 flex flex-col py-4 gap-3 overflow-hidden w-full">
 	<!-- Controls -->
 	<div class="shrink-0 flex items-center justify-between gap-2 flex-wrap">
 		<div class="join">

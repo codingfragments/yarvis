@@ -15,7 +15,7 @@
 	const STORAGE_KEY = 'yarvis.dashboardV2.rightRailWidth';
 	const DEFAULT_WIDTH = 380;
 	const MIN_WIDTH = 260;
-	const MAX_WIDTH = 720;
+	const MAX_WIDTH = 960;
 
 	interface Props {
 		mode: RightRailMode;

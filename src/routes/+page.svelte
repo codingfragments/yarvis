@@ -209,7 +209,7 @@
 	<AppLauncher />
 
 	<!-- Today panel (SQLite WAL-backed) -->
-	<div class="w-full max-w-3xl flex flex-col gap-3">
+	<div class="w-full max-w-6xl flex flex-col gap-3">
 		{#if overview}
 			{@const ov = overview}
 			{@const runTs = latestRun?.completed_at ?? latestRun?.started_at ?? ov.day.updated_at}

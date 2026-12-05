@@ -123,7 +123,7 @@
 	}
 </script>
 
-<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain py-4 flex flex-col gap-4 max-w-4xl">
+<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain py-4 flex flex-col gap-4 w-full">
 	<!-- 1. Portable Config Export / Import (JSON) -->
 	<section class="rounded-xl bg-base-200/45 border border-base-content/10 p-4 flex flex-col gap-3">
 		<div>
