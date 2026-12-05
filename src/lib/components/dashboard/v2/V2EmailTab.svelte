@@ -59,7 +59,7 @@
 	}
 </script>
 
-<div class="flex flex-col gap-4 max-w-4xl">
+<div class="flex flex-col gap-4 w-full">
 	{#if emails.length === 0}
 		<div
 			class="rounded-xl bg-base-200/35 border border-base-content/10 px-4 py-6 text-xs text-base-content/55 flex items-center justify-between"

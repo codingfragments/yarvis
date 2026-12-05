@@ -86,7 +86,7 @@
 	}
 </script>
 
-<div class="flex flex-col gap-5 max-w-4xl">
+<div class="flex flex-col gap-5 w-full">
 	<!-- Top Section: Tracked Topics Watchlist (Executive Delta Cards) -->
 	<section class="flex flex-col gap-2.5">
 		<div class="flex items-center justify-between gap-2 flex-wrap">
@@ -123,7 +123,7 @@
 				{/if}
 			</div>
 		{:else}
-			<div class="flex flex-col gap-2.5">
+			<div class="grid grid-cols-1 2xl:grid-cols-2 gap-2.5">
 				{#each topics as topic (topic.id)}
 					{@const latest = topic.latest_update}
 					{@const sig = signalMeta(latest?.signal_level)}

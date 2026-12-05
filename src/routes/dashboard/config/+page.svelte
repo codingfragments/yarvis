@@ -580,7 +580,7 @@
 	}
 </script>
 
-<div class="h-[calc(100vh-6rem)] flex flex-col px-4 max-w-6xl mx-auto">
+<div class="h-[calc(100vh-6rem)] flex flex-col px-4 w-full">
 	<!-- Header -->
 	<header class="shrink-0 flex items-center justify-between gap-3 py-3 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-3">
@@ -1430,7 +1430,7 @@
 	{:else if activeTab === 'rules'}
 		<!-- TAB 3: RULES, PROFILE & LOOKBACKS -->
 		<form
-			class="flex-1 min-h-0 overflow-y-auto overscroll-contain py-4 flex flex-col gap-4 max-w-4xl"
+			class="flex-1 min-h-0 overflow-y-auto overscroll-contain py-4 flex flex-col gap-4 w-full"
 			onsubmit={saveRules}
 		>
 			<section class="rounded-xl bg-base-200/40 border border-base-content/10 p-4 flex flex-col gap-3">

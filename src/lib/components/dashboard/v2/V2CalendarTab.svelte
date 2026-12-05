@@ -178,7 +178,7 @@
 	});
 </script>
 
-<div class="flex flex-col gap-3 max-w-4xl">
+<div class="flex flex-col gap-3 w-full">
 	<!-- Calendar summary + Agenda | Day Grid toggle bar -->
 	<div class="flex items-center justify-between gap-3 flex-wrap">
 		{#if calendarSummary && !hasActiveFilters}

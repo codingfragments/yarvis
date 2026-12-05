@@ -28,7 +28,7 @@
 	}
 </script>
 
-<div class="max-w-3xl mx-auto px-4 py-8 flex flex-col gap-6">
+<div class="max-w-5xl mx-auto px-4 py-8 flex flex-col gap-6">
 	<div class="flex items-center gap-3">
 		<a href="/" class="btn btn-ghost btn-sm text-xs">← Back</a>
 		<h1 class="text-lg font-semibold text-base-content">Settings</h1>

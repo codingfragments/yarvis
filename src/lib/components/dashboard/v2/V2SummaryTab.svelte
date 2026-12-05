@@ -70,7 +70,7 @@
 	);
 </script>
 
-<div class="flex flex-col gap-4 max-w-4xl">
+<div class="flex flex-col gap-4 w-full">
 	<!-- Focus Hero Card -->
 	<section
 		class="rounded-xl bg-base-200/55 border border-base-content/10 p-4 flex flex-col gap-2"

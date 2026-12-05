@@ -212,7 +212,7 @@
 	});
 </script>
 
-<div class="h-[calc(100vh-6rem)] flex flex-col px-4 max-w-6xl mx-auto">
+<div class="h-[calc(100vh-6rem)] flex flex-col px-4 w-full">
 	<!-- Header -->
 	<header class="shrink-0 flex items-center justify-between gap-3 py-3 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-3">
@@ -403,7 +403,7 @@
 						</h2>
 						<span class="text-[11px] text-base-content/45">Click any row to filter</span>
 					</div>
-					<div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+					<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
 						{#each summary.by_tag as row (row.tag_id)}
 							{@const active = selectedTagIds.includes(row.tag_id)}
 							{@const barPct = Math.min(100, Math.round((row.meeting_minutes / maxTagMinutes) * 100))}
