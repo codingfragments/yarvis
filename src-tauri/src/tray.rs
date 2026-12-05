@@ -1,5 +1,9 @@
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
+use std::time::{Duration, Instant};
 use tauri::{
     image::Image,
     menu::{MenuBuilder, MenuItemBuilder, PredefinedMenuItem},
@@ -19,6 +23,20 @@ pub struct AppQuitFlag(pub AtomicBool);
 impl Default for AppQuitFlag {
     fn default() -> Self {
         Self(AtomicBool::new(false))
+    }
+}
+
+/// Tracks the last time the popover auto-hid on focus loss so clicking the tray
+/// icon while the popover is open dismisses it instead of immediately reopening it.
+pub struct TrayPopoverState {
+    last_blur_hide: Mutex<Option<Instant>>,
+}
+
+impl Default for TrayPopoverState {
+    fn default() -> Self {
+        Self {
+            last_blur_hide: Mutex::new(None),
+        }
     }
 }
 
@@ -74,9 +92,17 @@ fn ensure_popover_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     .build()?;
 
     let win_clone = win.clone();
+    let app_clone = app.clone();
     win.on_window_event(move |event| {
         if let WindowEvent::Focused(false) = event {
-            let _ = win_clone.hide();
+            if win_clone.is_visible().unwrap_or(false) {
+                let _ = win_clone.hide();
+                if let Some(state) = app_clone.try_state::<TrayPopoverState>() {
+                    if let Ok(mut guard) = state.last_blur_hide.lock() {
+                        *guard = Some(Instant::now());
+                    }
+                }
+            }
         }
     });
 
@@ -84,7 +110,29 @@ fn ensure_popover_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 fn position_popover_under_tray(pop: &WebviewWindow, rect: &Rect) {
-    let scale = pop.scale_factor().unwrap_or(2.0);
+    // Prefer the monitor that actually contains the clicked tray icon (multi-monitor safe)
+    let fallback_scale = pop.scale_factor().unwrap_or(2.0);
+    let raw_pos = rect.position.to_physical::<f64>(fallback_scale);
+    let target_monitor = pop
+        .available_monitors()
+        .ok()
+        .and_then(|mons| {
+            mons.into_iter().find(|m| {
+                let mp = m.position();
+                let ms = m.size();
+                let x0 = mp.x as f64;
+                let y0 = mp.y as f64;
+                let x1 = x0 + ms.width as f64;
+                let y1 = y0 + ms.height as f64;
+                raw_pos.x >= x0 && raw_pos.x <= x1 && raw_pos.y >= y0 && raw_pos.y <= y1
+            })
+        })
+        .or_else(|| pop.current_monitor().ok().flatten());
+
+    let scale = target_monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(fallback_scale);
     let icon_pos = rect.position.to_physical::<f64>(scale);
     let icon_size = rect.size.to_physical::<f64>(scale);
     let pop_w_phys = POPOVER_W * scale;
@@ -92,8 +140,7 @@ fn position_popover_under_tray(pop: &WebviewWindow, rect: &Rect) {
     let mut x = icon_pos.x + (icon_size.width / 2.0) - (pop_w_phys / 2.0);
     let y = icon_pos.y + icon_size.height + (6.0 * scale);
 
-    // Keep inside active monitor horizontal bounds
-    if let Ok(Some(mon)) = pop.current_monitor() {
+    if let Some(mon) = target_monitor {
         let m_pos = mon.position();
         let m_size = mon.size();
         let min_x = m_pos.x as f64 + 8.0 * scale;
@@ -105,6 +152,19 @@ fn position_popover_under_tray(pop: &WebviewWindow, rect: &Rect) {
 }
 
 fn toggle_popover(app: &AppHandle, rect: &Rect) {
+    // If focus-loss just hid the popover moments ago (user clicked tray icon to dismiss),
+    // consume this click instead of immediately reopening it.
+    if let Some(state) = app.try_state::<TrayPopoverState>() {
+        if let Ok(mut guard) = state.last_blur_hide.lock() {
+            if let Some(ts) = *guard {
+                if ts.elapsed() < Duration::from_millis(250) {
+                    *guard = None;
+                    return;
+                }
+            }
+        }
+    }
+
     let Ok(pop) = ensure_popover_window(app) else {
         return;
     };

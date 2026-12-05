@@ -11,6 +11,7 @@ pub fn run() {
     let app = tauri::Builder::default()
         .manage(watcher::DbWatcherState::default())
         .manage(tray::AppQuitFlag::default())
+        .manage(tray::TrayPopoverState::default())
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {

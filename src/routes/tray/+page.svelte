@@ -160,7 +160,7 @@
 					query = '';
 					hits = [];
 					activeIndex = 0;
-					void loadPulse();
+					void settings.load().then(() => loadPulse());
 					void focusSearch();
 				});
 				unlistenUpdated = await listen('dashboard:updated', () => {
