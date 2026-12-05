@@ -3,6 +3,7 @@ pub mod calendar;
 pub mod config;
 pub mod db;
 pub mod docs;
+pub mod feedback;
 pub mod maintenance;
 pub mod models;
 pub mod notifications;
