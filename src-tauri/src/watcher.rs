@@ -1,3 +1,4 @@
+use crate::commands::settings::get_settings;
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::PathBuf;
@@ -8,6 +9,9 @@ use std::sync::{
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use tauri_plugin_notification::NotificationExt;
+use yarvis_core::db::open_and_migrate;
+use yarvis_core::notifications::{collect_and_mark_new_notifications, NotificationPrefs};
 use yarvis_core::time::now_utc;
 
 #[derive(Debug, Clone, Serialize)]
@@ -32,6 +36,56 @@ impl Default for DbWatcherState {
         Self {
             inner: Mutex::new(None),
         }
+    }
+}
+
+fn dispatch_new_notifications(app: &AppHandle, db_path: &PathBuf) {
+    let settings = match get_settings() {
+        Ok(s) => s,
+        Err(_) => return,
+    };
+    if !settings.notifications_enabled {
+        return;
+    }
+    let prefs = NotificationPrefs {
+        enabled: settings.notifications_enabled,
+        notify_critical_actions: settings.notify_critical_actions,
+        notify_vip_messages: settings.notify_vip_messages,
+        notify_conflicts: settings.notify_conflicts,
+    };
+    let Ok(conn) = open_and_migrate(db_path) else {
+        return;
+    };
+    let Ok(alerts) = collect_and_mark_new_notifications(&conn, &prefs) else {
+        return;
+    };
+    if alerts.is_empty() {
+        return;
+    }
+
+    // Cap burst at 4 individual alerts; summarize if a large run dropped more
+    if alerts.len() <= 4 {
+        for alert in alerts {
+            let _ = app
+                .notification()
+                .builder()
+                .title(&alert.title)
+                .body(&alert.body)
+                .show();
+        }
+    } else {
+        let preview = alerts
+            .iter()
+            .take(3)
+            .map(|a| a.title.as_str())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let _ = app
+            .notification()
+            .builder()
+            .title(format!("{} Critical Yarvis Updates", alerts.len()))
+            .body(format!("{preview}…"))
+            .show();
     }
 }
 
@@ -87,9 +141,10 @@ impl DbWatcherState {
 
         let generation = Arc::new(AtomicU64::new(1));
         let gen_clone = Arc::clone(&generation);
+        let db_path_for_thread = db_path.clone();
         let db_path_str = db_path.to_string_lossy().to_string();
 
-        // Debounce rapid WAL/SHM bursts (~350ms) before notifying Svelte.
+        // Debounce rapid WAL/SHM bursts (~350ms) before notifying Svelte & firing OS alerts.
         thread::spawn(move || {
             let debounce = Duration::from_millis(350);
             while rx.recv().is_ok() {
@@ -118,6 +173,7 @@ impl DbWatcherState {
                     detected_at: now_utc(),
                 };
                 let _ = app.emit("dashboard:updated", payload);
+                dispatch_new_notifications(&app, &db_path_for_thread);
             }
         });
 

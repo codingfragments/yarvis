@@ -18,6 +18,11 @@ export interface Settings {
 	managed_docs_dir: string;
 	timezone_mode: 'local' | 'pinned' | string;
 	pinned_timezone: string;
+	notifications_enabled: boolean;
+	notify_critical_actions: boolean;
+	notify_vip_messages: boolean;
+	notify_conflicts: boolean;
+	hide_to_tray_on_close: boolean;
 }
 
 export * from './dashboardV2';

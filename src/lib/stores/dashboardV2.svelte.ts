@@ -54,6 +54,8 @@ let lastSyncAt = $state<string | null>(null);
 let watcherActive = $state(false);
 
 let activeTab = $state<V2TabKey>('summary');
+let pendingTab = $state<V2TabKey | null>(null);
+let pendingSearchHit = $state<SearchHitV2 | null>(null);
 let rightRailOpen = $state(true);
 let rightRailMode = $state<RightRailMode>('actions');
 let selectedEventId = $state<number | null>(null);
@@ -647,6 +649,19 @@ export function getDashboardV2Store() {
 			} finally {
 				seeding = false;
 			}
+		},
+
+		get pendingTab() {
+			return pendingTab;
+		},
+		setPendingTab(tab: V2TabKey | null) {
+			pendingTab = tab;
+		},
+		get pendingSearchHit() {
+			return pendingSearchHit;
+		},
+		setPendingSearchHit(hit: SearchHitV2 | null) {
+			pendingSearchHit = hit;
 		}
 	};
 }

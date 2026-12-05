@@ -72,6 +72,20 @@
 		});
 	});
 
+	$effect(() => {
+		if (!store.overview) return;
+		if (store.pendingTab) {
+			const nextTab = store.pendingTab;
+			store.setPendingTab(null);
+			store.activeTab = nextTab;
+		}
+		if (store.pendingSearchHit) {
+			const hit = store.pendingSearchHit;
+			store.setPendingSearchHit(null);
+			void handleSearchSelect(hit, false);
+		}
+	});
+
 	async function toggleTimezoneMode() {
 		const nextMode = displayTz.mode === 'pinned' ? 'local' : 'pinned';
 		settings.update({ timezone_mode: nextMode });

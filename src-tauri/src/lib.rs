@@ -1,10 +1,57 @@
 mod commands;
+mod tray;
 mod watcher;
 
+use std::sync::atomic::Ordering;
+use tauri::{Manager, RunEvent, WindowEvent};
+use yarvis_core::db::{default_db_path, expand_tilde, open_and_migrate};
+use yarvis_core::notifications::baseline_existing_notifications;
+
 pub fn run() {
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
         .manage(watcher::DbWatcherState::default())
+        .manage(tray::AppQuitFlag::default())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_notification::init())
+        .setup(|app| {
+            let handle = app.handle();
+            // 1. Setup macOS menu-bar tray icon + popover
+            tray::setup_tray(handle)?;
+
+            // 2. Baseline pre-existing notifications & start background SQLite WAL watcher immediately
+            if let Ok(settings) = commands::settings::get_settings() {
+                let db_path = if settings.db_path.trim().is_empty() {
+                    default_db_path()
+                } else {
+                    expand_tilde(&settings.db_path)
+                };
+                if let Ok(conn) = open_and_migrate(&db_path) {
+                    let _ = baseline_existing_notifications(&conn);
+                }
+                let watcher_state = app.state::<watcher::DbWatcherState>();
+                let _ = watcher_state.watch(handle.clone(), db_path);
+            }
+
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() == "main" {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    let quitting = window
+                        .app_handle()
+                        .try_state::<tray::AppQuitFlag>()
+                        .map(|f| f.0.load(Ordering::SeqCst))
+                        .unwrap_or(false);
+                    let hide_to_tray = commands::settings::get_settings()
+                        .map(|s| s.hide_to_tray_on_close)
+                        .unwrap_or(true);
+                    if !quitting && hide_to_tray {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             commands::settings::get_settings,
             commands::settings::save_settings,
@@ -68,7 +115,24 @@ pub fn run() {
             commands::learning::save_learning_progress,
             commands::learning::reset_learning_progress,
             commands::external::add_to_things,
+            tray::tray_open_route,
+            tray::tray_open_search_hit,
+            tray::tray_hide_popover,
+            tray::send_test_notification,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Yarvis");
+        .build(tauri::generate_context!())
+        .expect("error while building Yarvis");
+
+    app.run(|app_handle, event| match event {
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen { .. } => {
+            tray::show_main_window(app_handle);
+        }
+        RunEvent::ExitRequested { .. } => {
+            if let Some(flag) = app_handle.try_state::<tray::AppQuitFlag>() {
+                flag.0.store(true, Ordering::SeqCst);
+            }
+        }
+        _ => {}
+    });
 }
