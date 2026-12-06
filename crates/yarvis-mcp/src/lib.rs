@@ -21,6 +21,7 @@ use yarvis_core::streams::{
     UpsertEmailItemInput, UpsertIntelItemInput, UpsertSlackChannelInput, UpsertSlackDmInput,
 };
 use yarvis_core::tags::{list_tags, upsert_tag, UpsertTagInput};
+use yarvis_core::feedback::{list_feedback, update_feedback, UpdateFeedbackInput};
 use yarvis_core::topics::{list_tracked_topics, upsert_topic_update, UpsertTopicUpdateInput};
 
 const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
@@ -668,6 +669,33 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "list_feedback",
+            "description": "Pull in-app contextual feedback & feature requests captured by the user inside Yarvis (including screen route, structured UI context JSON, and optional screenshot paths). Filter by status (e.g. 'approved' or 'new') and/or kind.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "status": { "type": "string", "enum": ["new", "approved", "in_progress", "shipped", "dismissed", "all"] },
+                    "kind": { "type": "string", "enum": ["feature", "bug", "polish", "idea", "all"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "update_feedback_status",
+            "description": "Update a captured Yarvis feedback item's status (e.g. 'in_progress' or 'shipped') and optional resolution_note (PR link / commit / decision).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id", "status"],
+                "properties": {
+                    "id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["new", "approved", "in_progress", "shipped", "dismissed"] },
+                    "resolution_note": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -966,6 +994,46 @@ pub fn handle_request_with_docs(
                     parse_args::<UpsertTopicUpdateInput>(args).and_then(|input| {
                         open_and_migrate(db_path)
                             .and_then(|c| upsert_topic_update(&c, managed_docs_dir, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rec| text_result(&rec))
+                    })
+                }
+                "list_feedback" => {
+                    #[derive(serde::Deserialize)]
+                    struct ListFeedbackArgs {
+                        status: Option<String>,
+                        kind: Option<String>,
+                        limit: Option<i64>,
+                    }
+                    parse_args::<ListFeedbackArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                list_feedback(&c, a.status.as_deref(), a.kind.as_deref(), a.limit)
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|items| text_result(&items))
+                    })
+                }
+                "update_feedback_status" => {
+                    #[derive(serde::Deserialize)]
+                    struct UpdateFeedbackStatusArgs {
+                        id: i64,
+                        status: String,
+                        resolution_note: Option<String>,
+                    }
+                    parse_args::<UpdateFeedbackStatusArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                update_feedback(
+                                    &c,
+                                    a.id,
+                                    &UpdateFeedbackInput {
+                                        status: Some(a.status),
+                                        resolution_note: a.resolution_note,
+                                        ..Default::default()
+                                    },
+                                )
+                            })
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rec| text_result(&rec))
                     })

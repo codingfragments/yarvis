@@ -186,6 +186,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let briefings_item = MenuItemBuilder::with_id("briefings", "Briefings").build(app)?;
     let learning_item = MenuItemBuilder::with_id("learning", "Learning").build(app)?;
     let setup_item = MenuItemBuilder::with_id("config", "Briefing Setup").build(app)?;
+    let feedback_item = MenuItemBuilder::with_id("feedback", "Capture Feedback…").build(app)?;
     let settings_item = MenuItemBuilder::with_id("settings", "Settings").build(app)?;
     let quit_item = MenuItemBuilder::with_id("quit", "Quit Yarvis").build(app)?;
 
@@ -195,6 +196,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let menu = MenuBuilder::new(app)
         .items(&[
             &open_item,
+            &feedback_item,
             &sep1,
             &dash_item,
             &cal_item,
@@ -211,8 +213,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
 
     TrayIconBuilder::with_id("yarvis-tray")
-        .icon(icon)
-        .icon_as_template(true)
+        .icon_templated(icon)
+        .autosave_name("com.yarvis.app.tray")
         .tooltip("Yarvis — Click for quick search & shortcuts")
         .menu(&menu)
         .show_menu_on_left_click(false)
@@ -220,6 +222,11 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "open" => {
                 hide_popover(app);
                 show_main_window(app);
+            }
+            "feedback" => {
+                hide_popover(app);
+                show_main_window(app);
+                let _ = app.emit("tray:open-feedback", ());
             }
             "dashboard" => focus_main_and_navigate(app, "/dashboard", None),
             "calendar" => focus_main_and_navigate(app, "/dashboard#calendar", None),
@@ -272,6 +279,13 @@ pub fn tray_open_search_hit(app: AppHandle, hit: SearchHit) {
 #[tauri::command]
 pub fn tray_hide_popover(app: AppHandle) {
     hide_popover(&app);
+}
+
+#[tauri::command]
+pub fn tray_open_feedback(app: AppHandle) {
+    hide_popover(&app);
+    show_main_window(&app);
+    let _ = app.emit("tray:open-feedback", ());
 }
 
 #[tauri::command]

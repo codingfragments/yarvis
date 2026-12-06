@@ -14,6 +14,9 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
+use yarvis_core::feedback::{
+    export_feedback_markdown, get_feedback, list_feedback, update_feedback, UpdateFeedbackInput,
+};
 use yarvis_core::maintenance::{
     backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, restore_db,
     vacuum_db, PurgeOptions,
@@ -101,6 +104,11 @@ enum Commands {
     Config {
         #[command(subcommand)]
         action: ConfigAction,
+    },
+    /// Inspect, triage, and export contextual in-app feedback & feature requests
+    Feedback {
+        #[command(subcommand)]
+        action: FeedbackAction,
     },
     /// Aggregate multi-day / weekly review rollup (meetings, actions, questions, Watchlist deltas)
     Review {
@@ -381,6 +389,52 @@ enum QuestionsAction {
         older_than: String,
         #[arg(long)]
         include_pending: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum FeedbackAction {
+    /// List captured feedback items (default: all open/approved or filter by --status)
+    List {
+        /// Filter by status: new | approved | in_progress | shipped | dismissed | all
+        #[arg(long)]
+        status: Option<String>,
+        /// Filter by kind: feature | bug | polish | idea | all
+        #[arg(long)]
+        kind: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show full details & screen context for a single feedback item
+    Show {
+        /// Feedback item ID
+        id: i64,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Update status (and optional resolution note) for a feedback item
+    SetStatus {
+        /// Feedback item ID
+        id: i64,
+        /// New status: new | approved | in_progress | shipped | dismissed
+        status: String,
+        /// Optional resolution note (e.g. PR link or decision)
+        #[arg(long)]
+        note: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export feedback items as an agent-ready Markdown prompt block
+    Export {
+        /// Filter by status (default: approved)
+        #[arg(long, default_value = "approved")]
+        status: String,
+        /// Optional kind filter
+        #[arg(long)]
+        kind: Option<String>,
     },
 }
 
@@ -1254,6 +1308,70 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         },
+        Commands::Feedback { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                FeedbackAction::List { status, kind, json } => {
+                    let items = list_feedback(&conn, status.as_deref(), kind.as_deref(), None)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    } else if items.is_empty() {
+                        println!("No matching feedback items.");
+                    } else {
+                        for item in items {
+                            println!(
+                                "#{:<4} [{:<11}] [{:<7}] [{:<6}] {}  ({})",
+                                item.id, item.status, item.kind, item.priority, item.title, item.route
+                            );
+                        }
+                    }
+                }
+                FeedbackAction::Show { id, json } => {
+                    let Some(item) = get_feedback(&conn, id)? else {
+                        return Err(format!("Feedback item #{id} not found").into());
+                    };
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&item)?);
+                    } else {
+                        println!("#{} [{} · {} · {}] {}", item.id, item.kind, item.priority, item.status, item.title);
+                        println!("Route:      {}", item.route);
+                        println!("Captured:   {} (app v{})", item.created_at, item.app_version);
+                        if !item.notes.is_empty() {
+                            println!("Notes:      {}", item.notes);
+                        }
+                        if !item.context_json.is_empty() && item.context_json != "{}" {
+                            println!("Context:    {}", item.context_json);
+                        }
+                        if let Some(shot) = item.screenshot_path {
+                            println!("Screenshot: {shot}");
+                        }
+                        if !item.resolution_note.is_empty() {
+                            println!("Resolution: {}", item.resolution_note);
+                        }
+                    }
+                }
+                FeedbackAction::SetStatus { id, status, note, json } => {
+                    let updated = update_feedback(
+                        &conn,
+                        id,
+                        &UpdateFeedbackInput {
+                            status: Some(status),
+                            resolution_note: note,
+                            ..Default::default()
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&updated)?);
+                    } else {
+                        println!("#{} → {} ({})", updated.id, updated.status, updated.title);
+                    }
+                }
+                FeedbackAction::Export { status, kind } => {
+                    let md = export_feedback_markdown(&conn, Some(&status), kind.as_deref())?;
+                    print!("{md}");
+                }
+            }
+        }
     }
 
     Ok(())

@@ -12,6 +12,7 @@
 		LayoutDashboard,
 		Mail,
 		MessageSquare,
+		MessageSquarePlus,
 		Search,
 		Settings,
 		SlidersHorizontal,
@@ -20,7 +21,12 @@
 	} from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import * as v2Service from '$lib/services/dashboardV2';
-	import { trayHidePopover, trayOpenRoute, trayOpenSearchHit } from '$lib/services/tray';
+	import {
+		trayHidePopover,
+		trayOpenFeedback,
+		trayOpenRoute,
+		trayOpenSearchHit
+	} from '$lib/services/tray';
 	import { isTauri } from '$lib/services/tauri';
 	import {
 		formatUtcTime,
@@ -423,18 +429,26 @@
 			</div>
 
 			<!-- App Controls -->
-			<div class="grid grid-cols-2 gap-1.5 pt-1">
+			<div class="grid grid-cols-3 gap-1.5 pt-1">
 				<button
 					type="button"
-					class="btn btn-sm btn-primary gap-1.5 text-xs"
+					class="btn btn-sm btn-primary gap-1 text-xs"
 					onclick={() => void trayOpenRoute('/')}
 				>
 					<ExternalLink class="w-3.5 h-3.5" />
-					Open Yarvis
+					Open
 				</button>
 				<button
 					type="button"
-					class="btn btn-sm btn-ghost border border-base-content/10 gap-1.5 text-xs"
+					class="btn btn-sm btn-ghost border border-base-content/10 gap-1 text-xs"
+					onclick={() => void trayOpenFeedback()}
+				>
+					<MessageSquarePlus class="w-3.5 h-3.5 text-primary" />
+					Feedback
+				</button>
+				<button
+					type="button"
+					class="btn btn-sm btn-ghost border border-base-content/10 gap-1 text-xs"
 					onclick={() => void trayOpenRoute('/settings')}
 				>
 					<Settings class="w-3.5 h-3.5" />

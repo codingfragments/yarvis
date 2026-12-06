@@ -1,10 +1,13 @@
 <script lang="ts">
 	import '../app.css';
+	import { MessageSquarePlus } from 'lucide-svelte';
 	import ThemeToggle from '$lib/components/ThemeToggle.svelte';
 	import StatusBar from '$lib/components/StatusBar.svelte';
+	import FeedbackCaptureModal from '$lib/components/feedback/FeedbackCaptureModal.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { getRefreshStore } from '$lib/stores/refresh.svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
+	import { getFeedbackStore } from '$lib/stores/feedback.svelte';
 	import { isTauri } from '$lib/services/tauri';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -29,8 +32,14 @@
 	const settingsStore = getSettingsStore();
 	const refresh = getRefreshStore();
 	const dashboardV2 = getDashboardV2Store();
+	const feedbackStore = getFeedbackStore();
 
 	const isTrayWindow = $derived(page.url.pathname === '/tray');
+
+	function openFeedbackForCurrentScreen() {
+		const route = `${page.url.pathname}${page.url.search}`;
+		feedbackStore.openCapture(route, appVersion);
+	}
 
 	const resolvedTheme = $derived(
 		settingsStore.current.theme === 'auto'
@@ -47,6 +56,11 @@
 
 		const onKey = (e: KeyboardEvent) => {
 			if (isTrayWindow) return;
+			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === 'f' || e.key === 'F')) {
+				e.preventDefault();
+				openFeedbackForCurrentScreen();
+				return;
+			}
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'r' || e.key === 'R')) {
 				const target = e.target as HTMLElement | null;
 				const tag = target?.tagName;
@@ -58,6 +72,7 @@
 		window.addEventListener('keydown', onKey);
 
 		let unlistenTray: (() => void) | null = null;
+		let unlistenTrayFeedback: (() => void) | null = null;
 		if (isTauri() && !isTrayWindow) {
 			void import('@tauri-apps/api/event').then(async ({ listen }) => {
 				unlistenTray = await listen<{ route: string; search_hit?: SearchHitV2 | null }>(
@@ -74,18 +89,24 @@
 						void goto(basePath || '/dashboard');
 					}
 				);
+				unlistenTrayFeedback = await listen('tray:open-feedback', () => {
+					openFeedbackForCurrentScreen();
+				});
 			});
 		}
 
 		return () => {
 			window.removeEventListener('keydown', onKey);
 			unlistenTray?.();
+			unlistenTrayFeedback?.();
 			refresh.stop();
 		};
 	});
 
 	$effect(() => {
 		if (!settingsStore.loaded || isTrayWindow) return;
+		const dbPath = settingsStore.current.db_path || '~/.yarvis/yarvis.db';
+		void feedbackStore.refreshCounts(dbPath);
 		refresh.configure({
 			enabled: settingsStore.current.auto_refresh_enabled,
 			intervalMinutes: settingsStore.current.auto_refresh_interval_minutes
@@ -108,13 +129,27 @@
 			<a href="/" class="flex items-center gap-2 no-underline">
 				<span class="font-pixel text-[9px] tracking-wider text-primary retro-glow">YARVIS</span>
 			</a>
-			<ThemeToggle
-				value={settingsStore.current.theme}
-				onchange={(mode) => {
-					settingsStore.update({ theme: mode });
-					settingsStore.save();
-				}}
-			/>
+			<div class="flex items-center gap-2">
+				<button
+					type="button"
+					class="btn btn-ghost btn-xs gap-1.5 text-base-content/65 hover:text-base-content"
+					title="Capture contextual feedback (⌘⇧F)"
+					onclick={openFeedbackForCurrentScreen}
+				>
+					<MessageSquarePlus class="w-3.5 h-3.5 text-primary" />
+					<span class="hidden sm:inline text-xs">Feedback</span>
+					{#if feedbackStore.counts.new_count > 0}
+						<span class="badge badge-xs badge-warning">{feedbackStore.counts.new_count}</span>
+					{/if}
+				</button>
+				<ThemeToggle
+					value={settingsStore.current.theme}
+					onchange={(mode) => {
+						settingsStore.update({ theme: mode });
+						settingsStore.save();
+					}}
+				/>
+			</div>
 		</header>
 
 		<!-- Main content -->
@@ -169,5 +204,8 @@
 
 		<!-- Status bar -->
 		<StatusBar version={appVersion} />
+
+		<!-- Global Contextual Feedback Modal (⌘⇧F) -->
+		<FeedbackCaptureModal />
 	</div>
 {/if}

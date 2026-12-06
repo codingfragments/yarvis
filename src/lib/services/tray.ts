@@ -22,6 +22,14 @@ export async function trayHidePopover(): Promise<void> {
 	await invoke<void>('tray_hide_popover');
 }
 
+export async function trayOpenFeedback(): Promise<void> {
+	if (!isTauri()) {
+		window.location.href = '/feedback';
+		return;
+	}
+	await invoke<void>('tray_open_feedback');
+}
+
 export async function sendTestNotification(): Promise<void> {
 	if (!isTauri()) {
 		throw new Error('System notifications require the desktop Yarvis app.');

@@ -34,6 +34,15 @@
 			description: 'Self-paced courses'
 		},
 		{
+			id: 'feedback',
+			label: 'Feedback',
+			icon: '💡',
+			href: '/feedback',
+			accent: '#eed49f',
+			available: true,
+			description: 'Feature & bug backlog'
+		},
+		{
 			id: 'about',
 			label: 'About',
 			icon: 'ℹ️',
