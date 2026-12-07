@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.15.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap`), automatic managed 1-page quick briefs (`upsert_deep_brief` with `quick_brief_markdown`), full-schema batch write tools (`upsert_*_batch`), race-free Phase 4 event updates (`attach_event_updates_batch`), and persistent Slack channel ID caching. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.16.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws` incl. invite descriptions), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap`), deep internal-first meeting background & history (`objective`, `prior_recap`, `talking_points`) plus managed 1-page quick briefs (`upsert_deep_brief` with `quick_brief_markdown`), full-schema batch write tools (`upsert_*_batch`), race-free Phase 4 event updates (`attach_event_updates_batch`), and persistent Slack channel ID caching. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.15, `yarvis mcp`)
+# daily-dashboard Skill (v2.16, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -25,7 +25,7 @@ Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite
 | `tz={IANA_TZ}` | detected local TZ, else `user_profile.timezone` | Timezone override when traveling. |
 
 Announce startup concisely:
-> Running daily-dashboard v2.15. Run type: [morning | update]. Date: [YYYY-MM-DD]
+> Running daily-dashboard v2.16. Run type: [morning | update]. Date: [YYYY-MM-DD]
 
 ---
 
@@ -49,9 +49,19 @@ Each subagent writes its own domain directly via `yarvis mcp` batch tools and re
 
 ### Morning Run Fan-Out (5 Parallel Subagents)
 Spawn in parallel right after `sync_calendar_gws` completes:
-- **Subagent 1 (Meeting Briefs & Quick Brief Docs, `model: sonnet`):** ALWAYS spawn this subagent on morning runs whenever there are external meetings!
-  1. For every meeting in `sync_calendar_gws.brief_matches.matched_events[]`, link its real `company-brief/` / `people-brief/` `doc_ids` via `upsert_deep_brief(subject_type, subject_name, summary, doc_ids, event_id)` grounded in `top_excerpt` (or `read_local_document`).
-  2. For **every** external company or candidate in `unmatched_external_events[]` (no full deep dive on disk yet), do a fast WebSearch + Gmail/Slack context check and call **`upsert_deep_brief(..., date, event_id, summary, quick_brief_markdown)`** with a crisp **1-page quick brief** (who they are, product/stage/funding with unverified figures marked, attendees & roles, Datadog angle, 3 to 4 smart questions to ask). `yarvis mcp` atomically writes `~/.yarvis/docs/briefs/<date>-<type>-<slug>.md` (`ownership: managed`), indexes it in FTS5, and attaches it straight to Yarvis's Event Inspector! No heavy `deep-company-brief` skill detour needed.
+- **Subagent 1 (Meeting Background, History & Quick Briefs, default/opus):** ALWAYS spawn this subagent on morning runs! Its job is to make every substantive meeting on today's and tomorrow's calendar immediately useful when clicked in Yarvis's Calendar view (not thin public-only stubs!):
+  1. **ALWAYS search internal sources FIRST** (before `WebSearch`!) for every substantive meeting (external company calls, diligence syncs, 3/6/9 reviews, key 1:1s, CorpDev Team/Pod syncs):
+     - **Slack history (`slack_search_public_and_private`):** Search the company name, email domain, attendee names, and topic across `#corpdev-backroom`, `#corpdev-eng-backroom`, `#corpdev-sec-pod`, `#corpdev-vc-chats`, deal channels, and DMs (do not limit history lookups to 7 days when researching a stealth/returning startup!).
+     - **Gmail history (`fetch_gmail_delta_gws(extra_queries: [...])` or Gmail `search_threads`):** Pull intro emails, forwarded decks, prior threads, and invite context.
+     - **Yarvis history (`search_briefings(query)`):** Pull past meetings, decisions, open actions, and answers on the same company, topic, or person.
+     - **Public `WebSearch` (secondary):** Only after checking internal Slack + Gmail + Yarvis, fill public product/funding/team context for external companies.
+  2. **Write a rich in-event summary directly onto every substantive calendar event** in 1 call via `upsert_calendar_events_batch(events, auto_detect_conflicts: false)`:
+     - `objective`: crisp 1 to 2 sentence summary of what the meeting is about and why it is happening now (grounded in invite notes + email + Slack).
+     - `prior_recap`: concrete meeting history and background (past chats on this topic, `#corpdev-backroom` / deal-channel mentions, intro email context, prior tensions or open dependencies, with dates/sources).
+     - `talking_points`: 3 to 5 specific questions, decisions, or points Stefan should bring into the room.
+  3. **Deep Briefs & Managed Quick Briefs (`upsert_deep_brief`):**
+     - For every meeting in `sync_calendar_gws.brief_matches.matched_events[]`, link its real evergreen `company-brief/` / `people-brief/` `doc_ids` via `upsert_deep_brief(subject_type, subject_name, summary, doc_ids, event_id)` grounded in `top_excerpt` (or `read_local_document`).
+     - For **every** external company or candidate in `unmatched_external_events[]`, call **`upsert_deep_brief(..., date, event_id, summary, quick_brief_markdown)`** with a **grounded** 1-page quick brief incorporating **internal Slack/Gmail intro, deck & `#corpdev-backroom` history FIRST**, plus public web info (marking only genuinely unfound facts as `[unverified]`). `yarvis mcp` atomically writes `~/.yarvis/docs/briefs/<date>-<type>-<slug>.md` (`ownership: managed`), indexes it in FTS5, and attaches it straight to Yarvis's Event Inspector!
 - **Subagent 2 (Gmail Pre-Collected Triage, `model: sonnet`):** Call **`fetch_gmail_delta_gws(since: bootstrap.lookback_windows.email_since, max_threads: 25)`** in 1 call! Rust already filtered out noise, skipped unchanged threads, preserved `new` and `new_reply` threads, fetched ONLY the latest message per thread (zero oversized failures!), and stripped HTML & quoted chains. Summarize and classify directly into **`upsert_email_items_batch`** + **`upsert_actions_batch`**! *(Fallback to Gmail MCP `search_threads` + `filter_candidates` + `get_thread`/`get_message` only if `fetch_gmail_delta_gws` errors.)*
 - **Subagent 3 (Slack Tiered Sweep + DMs, `model: sonnet`):** Jump straight to `slack_read_channel(channel_id)` using cached IDs from `bootstrap.vip_slack_channels` / `slack_channel_cache`, persist any newly discovered IDs via `cache_slack_channels`, sweep Tier 1 + active Tier 2 + DMs, commit via `upsert_slack_channels_batch`, `upsert_slack_dm`, and `upsert_actions_batch`. Return meeting-relevant Slack updates as `pending_event_updates[]` (`date`, `event_title_hint`, `title`, `summary`, `link_url`) in your receipt.
 - **Subagent 4a (Active Deal Topics, default/opus) + Subagent 4b (Project/Topic Watchlist & Daily Intel, default/opus):**
@@ -67,10 +77,11 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 
 ## Domain Rules
 
-### 1. Calendar & Quick Meeting Briefs
-- Primary path: `sync_calendar_gws(date, tz)` in Phase 1 handles Today + Tomorrow fetch, personal-block filtering, travel dedup, attendee RSVP mapping, clustered conflict detection, and `match_briefs_for_events` (auto-linking `prep_doc_id`).
+### 1. Calendar Background, History & Quick Meeting Briefs
+- Primary path: `sync_calendar_gws(date, tz)` in Phase 1 handles Today + Tomorrow fetch (including cleaned Google Calendar invite descriptions in `notes`), personal-block filtering, travel dedup, attendee RSVP mapping, clustered conflict detection, and `match_briefs_for_events` (date-scoped for `briefings/` preps; evergreen across dates for `company-brief/` and `people-brief/`).
+- Enrich **every substantive meeting** (today + tomorrow) directly on the event row via `upsert_calendar_events_batch(auto_detect_conflicts: false)` with `objective` (concise summary), `prior_recap` (background & history from Slack `#corpdev-backroom`/deal channels, Gmail, and `search_briefings`), and `talking_points` (3 to 5 concrete points/questions).
 - For every matched external company/candidate, call `upsert_deep_brief(subject_type, subject_name, summary, doc_ids, event_id)` grounded in `top_excerpt` (or `read_local_document`). Never overwrite external full deep dives in `~/claude-chats/company-brief/`.
-- For every unmatched external company/candidate on morning runs (`unmatched_external_events[]`), pass a concise 1-page **`quick_brief_markdown`** directly to `upsert_deep_brief` so every external meeting gets a clickable, searchable managed brief `.md` inside Yarvis's Event Inspector. On update runs, relink existing briefs only.
+- For every unmatched external company/candidate on morning runs (`unmatched_external_events[]`), ALWAYS search **Slack + Gmail + `search_briefings` FIRST** (before WebSearch!) and pass a rich, internally grounded 1-page **`quick_brief_markdown`** directly to `upsert_deep_brief` so every external meeting gets a useful clickable brief inside Yarvis's Event Inspector. On update runs, relink existing briefs only.
 - Fallback path (only if `sync_calendar_gws` fails): two separate `list_events` calls (today + tomorrow, half-day split on overflow) -> `upsert_calendar_events_batch(events, auto_detect_conflicts: true)` -> `match_briefs_for_events(date, include_tomorrow: true)`.
 
 ### 2. Email

@@ -658,6 +658,30 @@ fn extract_event_subject_tokens(title: &str, external_domains: &[String]) -> Vec
     tokens
 }
 
+fn extract_embedded_date(path_or_name: &str) -> Option<String> {
+    let bytes = path_or_name.as_bytes();
+    if bytes.len() < 10 {
+        return None;
+    }
+    for i in 0..=bytes.len() - 10 {
+        if bytes[i..i + 4].iter().all(|b| b.is_ascii_digit())
+            && bytes[i + 4] == b'-'
+            && bytes[i + 5..i + 7].iter().all(|b| b.is_ascii_digit())
+            && bytes[i + 7] == b'-'
+            && bytes[i + 8..i + 10].iter().all(|b| b.is_ascii_digit())
+        {
+            if let Ok(s) = std::str::from_utf8(&bytes[i..i + 10]) {
+                return Some(s.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn is_date_scoped_prep(cand: &LocalBriefCandidate) -> bool {
+    cand.kind == "prep" || cand.source_dir == "briefings"
+}
+
 fn strip_date_prefix(filename: &str) -> String {
     let lower = filename.to_lowercase();
     let bytes = lower.as_bytes();
@@ -776,6 +800,16 @@ pub fn match_briefs_for_events_in_roots(
 
             let mut hits: Vec<(&LocalBriefCandidate, Vec<String>)> = Vec::new();
             for (cand, ftoks, _stem) in &tokenized_files {
+                // Date-specific meeting preps (e.g. ~/claude-chats/briefings/2026-11-17/...)
+                // must ONLY match events on that exact date; evergreen dossiers
+                // (company-brief/, people-brief/, briefs/) match across any date.
+                if is_date_scoped_prep(cand) {
+                    if let Some(prep_date) = extract_embedded_date(&cand.path) {
+                        if prep_date != *d {
+                            continue;
+                        }
+                    }
+                }
                 let common: Vec<String> = subject_tokens
                     .iter()
                     .filter(|st| {
@@ -890,15 +924,19 @@ mod tests {
         let base = std::env::temp_dir().join(format!("yarvis_brief_scan_{}", std::process::id()));
         let company_dir = base.join("company-brief");
         let people_dir = base.join("people-brief");
+        let briefings_old = base.join("briefings/2026-11-17");
         fs::create_dir_all(&company_dir).unwrap();
         fs::create_dir_all(&people_dir).unwrap();
+        fs::create_dir_all(&briefings_old).unwrap();
 
         let b1 = company_dir.join("2026-12-01-deep-company-brief-adaptive-ml.md");
         let b2 = company_dir.join("2026-12-05-deep-company-brief-adaptive-ml-v2.md");
         let p1 = people_dir.join("2026-12-04-candidate-jane-doe.md");
+        let stale_prep = briefings_old.join("meeting-prep-adaptive-ml.md");
         fs::write(&b1, "# Adaptive ML v1\nInitial research.").unwrap();
         fs::write(&b2, "# Adaptive ML v2\nUpdated valuation and traction.").unwrap();
         fs::write(&p1, "# Jane Doe\nVP Engineering candidate.").unwrap();
+        fs::write(&stale_prep, "# Old Nov 17 prep\nStale meeting notes.").unwrap();
 
         let reg = register_document(
             &conn,
@@ -927,10 +965,17 @@ mod tests {
                 ownership: "external".into(),
                 max_depth: 1,
             },
+            BriefScanRoot {
+                dir: base.join("briefings"),
+                source_dir: "briefings".into(),
+                default_kind: "prep".into(),
+                ownership: "external".into(),
+                max_depth: 2,
+            },
         ];
 
         let hits = scan_local_briefs_in_roots(&conn, &roots, Some("Adaptive ML"), None, 20).unwrap();
-        assert_eq!(hits.len(), 2);
+        assert_eq!(hits.len(), 3);
         assert!(hits.iter().any(|h| h.already_registered && h.doc_id == Some(reg.id)));
         assert!(hits.iter().any(|h| !h.already_registered && h.filename.ends_with("adaptive-ml.md")));
 
@@ -975,7 +1020,9 @@ mod tests {
         .unwrap();
         let report = match_briefs_for_events_in_roots(&conn, &roots, "2026-12-07", true).unwrap();
         assert_eq!(report.matched_events.len(), 1);
+        // Must match the 2 evergreen company-brief files and EXCLUDE the stale Nov 17 briefings prep!
         assert_eq!(report.matched_events[0].docs.len(), 2);
+        assert!(report.matched_events[0].prep_doc_id.is_none());
         assert!(report.matched_events[0]
             .top_excerpt
             .as_deref()
