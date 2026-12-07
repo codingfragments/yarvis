@@ -1,4 +1,3 @@
-pub mod briefings;
 pub mod dashboard_v2;
 pub mod external;
 pub mod feedback;

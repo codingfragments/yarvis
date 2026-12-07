@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import {
 		ArrowLeft,
 		Bug,
@@ -45,6 +46,25 @@
 	let error = $state<string | null>(null);
 
 	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
+
+	const backTarget = $derived.by(() => {
+		const raw = page.url.searchParams.get('from');
+		if (raw && raw.startsWith('/') && !raw.startsWith('//') && !raw.startsWith('/feedback')) {
+			return raw;
+		}
+		return '/dashboard';
+	});
+
+	const backLabel = $derived.by(() => {
+		if (backTarget === '/') return 'Home';
+		if (backTarget.startsWith('/dashboard/review')) return 'Review';
+		if (backTarget.startsWith('/dashboard/config')) return 'Setup';
+		if (backTarget.startsWith('/dashboard')) return 'Dashboard';
+		if (backTarget.startsWith('/learning')) return 'Learning';
+		if (backTarget.startsWith('/settings')) return 'Settings';
+		if (backTarget.startsWith('/about')) return 'About';
+		return 'Back';
+	});
 
 	const statusTabs: { key: FeedbackStatus | 'all'; label: string }[] = [
 		{ key: 'new', label: 'New' },
@@ -192,9 +212,9 @@
 	<!-- Header -->
 	<div class="shrink-0 flex items-center justify-between gap-3 py-3 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-3">
-			<a href="/dashboard" class="btn btn-ghost btn-xs gap-1">
+			<a href={backTarget} class="btn btn-ghost btn-xs gap-1">
 				<ArrowLeft class="w-3.5 h-3.5" />
-				Dashboard
+				{backLabel}
 			</a>
 			<div>
 				<h1 class="text-base font-semibold text-base-content flex items-center gap-2">

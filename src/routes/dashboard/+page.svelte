@@ -134,8 +134,26 @@
 		}
 	});
 
+	let railWasOpenBeforeTasks: boolean | null = null;
+	let prevTab: V2TabKey | null = null;
+
 	$effect(() => {
-		if (store.activeTab === 'tasks' && store.overview) {
+		const currentTab = store.activeTab;
+		if (currentTab !== prevTab) {
+			if (currentTab === 'tasks') {
+				railWasOpenBeforeTasks = store.rightRailOpen;
+				if (store.rightRailOpen) {
+					store.toggleRightRail();
+				}
+			} else if (prevTab === 'tasks' && railWasOpenBeforeTasks !== null) {
+				if (railWasOpenBeforeTasks && !store.rightRailOpen) {
+					store.toggleRightRail();
+				}
+				railWasOpenBeforeTasks = null;
+			}
+			prevTab = currentTab;
+		}
+		if (currentTab === 'tasks' && store.overview) {
 			void store.loadAllQuestions();
 		}
 	});

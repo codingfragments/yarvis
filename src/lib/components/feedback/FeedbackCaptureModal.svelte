@@ -156,8 +156,13 @@
 	}
 
 	async function openBacklog() {
+		const origin = feedbackStore.capturedContext?.route;
 		await handleClose(true);
-		await goto('/feedback');
+		const target =
+			origin && origin.startsWith('/') && !origin.startsWith('/feedback')
+				? `/feedback?from=${encodeURIComponent(origin)}`
+				: '/feedback';
+		await goto(target);
 	}
 </script>
 

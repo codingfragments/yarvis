@@ -183,7 +183,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let dash_item = MenuItemBuilder::with_id("dashboard", "Dashboard").build(app)?;
     let cal_item = MenuItemBuilder::with_id("calendar", "Calendar").build(app)?;
     let review_item = MenuItemBuilder::with_id("review", "Weekly Review").build(app)?;
-    let briefings_item = MenuItemBuilder::with_id("briefings", "Briefings").build(app)?;
+    let tasks_item = MenuItemBuilder::with_id("tasks", "Tasks & Qs").build(app)?;
     let learning_item = MenuItemBuilder::with_id("learning", "Learning").build(app)?;
     let setup_item = MenuItemBuilder::with_id("config", "Briefing Setup").build(app)?;
     let feedback_item = MenuItemBuilder::with_id("feedback", "Capture Feedback…").build(app)?;
@@ -201,7 +201,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &dash_item,
             &cal_item,
             &review_item,
-            &briefings_item,
+            &tasks_item,
             &learning_item,
             &setup_item,
             &settings_item,
@@ -231,7 +231,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "dashboard" => focus_main_and_navigate(app, "/dashboard", None),
             "calendar" => focus_main_and_navigate(app, "/dashboard#calendar", None),
             "review" => focus_main_and_navigate(app, "/dashboard/review", None),
-            "briefings" => focus_main_and_navigate(app, "/briefings", None),
+            "tasks" => focus_main_and_navigate(app, "/dashboard#tasks", None),
             "learning" => focus_main_and_navigate(app, "/learning", None),
             "config" => focus_main_and_navigate(app, "/dashboard/config?from=dashboard", None),
             "settings" => focus_main_and_navigate(app, "/settings", None),
