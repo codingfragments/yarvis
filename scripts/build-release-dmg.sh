@@ -5,7 +5,7 @@ set -euo pipefail
 # binary inside Yarvis.app/Contents/MacOS/yarvis-cli, package the arm64 .dmg,
 # and print the exact SHA-256 for ../homebrew-tap/Casks/yarvis.rb.
 
-VERSION="$(node -p "require('./package.json').version")"
+VERSION="$(bun -e "console.log(require('./package.json').version)")"
 APP_BUNDLE="target/release/bundle/macos/Yarvis.app"
 DMG_DIR="target/release/bundle/dmg"
 DMG_PATH="$DMG_DIR/Yarvis_${VERSION}_aarch64.dmg"
