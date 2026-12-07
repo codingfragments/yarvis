@@ -76,8 +76,13 @@ pub struct UpsertDeepBriefInput {
     /// Optional list of registered document IDs (all linked to this brief; first is primary).
     pub doc_ids: Option<Vec<i64>>,
     pub external_url: Option<String>,
-    /// Optional event ID to immediately link this deep brief to.
+    /// Optional numeric event ID to immediately link this deep brief to.
     pub event_id: Option<i64>,
+    /// Optional (date + event_external_id) alternative to numeric event_id.
+    #[serde(default)]
+    pub date: Option<String>,
+    #[serde(default)]
+    pub event_external_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -935,7 +940,19 @@ pub fn upsert_deep_brief(
         )?;
     }
 
-    if let Some(ev_id) = input.event_id {
+    if input.event_id.is_some()
+        || input
+            .event_external_id
+            .as_deref()
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+    {
+        let ev_id = resolve_event_id(
+            conn,
+            input.event_id,
+            input.date.as_deref(),
+            input.event_external_id.as_deref(),
+        )?;
         conn.execute(
             "INSERT OR IGNORE INTO event_deep_briefs (event_id, deep_brief_id) VALUES (?1, ?2)",
             params![ev_id, id],
@@ -1176,6 +1193,8 @@ mod tests {
                 doc_ids: Some(vec![reg2.id, reg.id]),
                 external_url: None,
                 event_id: Some(acme_id),
+                date: None,
+                event_external_id: None,
             },
         )
         .unwrap();
