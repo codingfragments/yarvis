@@ -284,6 +284,7 @@ pub fn reset_briefing_data(conn: &Connection) -> Result<ResetDataReport> {
          DELETE FROM calendar_events;
          DELETE FROM briefing_runs;
          DELETE FROM briefing_days;
+         DELETE FROM notified_events;
          DELETE FROM documents
            WHERE id NOT IN (SELECT doc_id FROM tracked_topics WHERE doc_id IS NOT NULL);
          DELETE FROM tags

@@ -46,6 +46,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0008_feedback",
         include_str!("../migrations/0008_feedback.sql"),
     ),
+    (
+        9,
+        "0009_partial_run_status",
+        include_str!("../migrations/0009_partial_run_status.sql"),
+    ),
 ];
 
 pub fn default_data_dir() -> PathBuf {
@@ -128,14 +133,28 @@ pub fn migrate(conn: &Connection) -> Result<i64> {
     let mut latest = current;
     for &(version, name, sql) in MIGRATIONS {
         if version > current {
+            // Standard SQLite migration pattern: disable FK checks outside the transaction
+            // so table-rebuilding migrations preserve referencing child rows cleanly.
+            conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
             let tx = conn.unchecked_transaction()?;
-            tx.execute_batch(sql)?;
-            tx.execute(
-                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
-                rusqlite::params![version, name, now_utc()],
-            )?;
-            tx.commit()?;
-            latest = version;
+            let res = tx.execute_batch(sql).and_then(|_| {
+                tx.execute(
+                    "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?1, ?2, ?3)",
+                    rusqlite::params![version, name, now_utc()],
+                )
+            });
+            match res {
+                Ok(_) => {
+                    tx.commit()?;
+                    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+                    latest = version;
+                }
+                Err(e) => {
+                    let _ = tx.rollback();
+                    let _ = conn.execute_batch("PRAGMA foreign_keys = ON;");
+                    return Err(e.into());
+                }
+            }
         }
     }
 
@@ -219,12 +238,12 @@ mod tests {
         let conn = open_and_migrate(&db_file).unwrap();
         let v1 = migrate(&conn).unwrap();
         let v2 = migrate(&conn).unwrap();
-        assert_eq!(v1, 8);
-        assert_eq!(v2, 8);
+        assert_eq!(v1, 9);
+        assert_eq!(v2, 9);
 
         let status = db_status(&conn, &db_file).unwrap();
         assert_eq!(status.journal_mode.to_lowercase(), "wal");
-        assert_eq!(status.schema_version, 8);
+        assert_eq!(status.schema_version, 9);
         assert!(status.exists);
     }
 }

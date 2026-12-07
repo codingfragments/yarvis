@@ -10,7 +10,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 const VALID_RUN_TYPES: &[&str] = &["morning", "update", "manual"];
-const VALID_RUN_STATUS: &[&str] = &["running", "completed", "failed"];
+const VALID_RUN_STATUS: &[&str] = &["running", "completed", "partial", "failed"];
 const VALID_BUCKETS: &[&str] = &["act_today", "fyi"];
 const VALID_URGENCY: &[&str] = &["low", "normal", "high", "critical"];
 const VALID_ACTIVITY: &[&str] = &["quiet", "normal", "busy", "urgent"];
