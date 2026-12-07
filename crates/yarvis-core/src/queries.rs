@@ -1,3 +1,4 @@
+use crate::bootstrap::load_slack_channel_cache;
 use crate::calendar::list_conflicts_for_date;
 use crate::db::{db_status, default_managed_docs_dir};
 use crate::models::{
@@ -13,6 +14,29 @@ use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+
+fn synthesize_slack_url(
+    cache: &HashMap<String, String>,
+    channel_name: &str,
+    external_ts: Option<&str>,
+) -> Option<String> {
+    let norm = {
+        let t = channel_name.trim().to_lowercase();
+        if t.starts_with('#') {
+            t
+        } else {
+            format!("#{t}")
+        }
+    };
+    let cid = cache.get(&norm)?;
+    if let Some(ts) = external_ts {
+        let digits: String = ts.chars().filter(|c| c.is_ascii_digit()).collect();
+        if digits.len() >= 10 {
+            return Some(format!("https://dd.slack.com/archives/{cid}/p{digits}"));
+        }
+    }
+    Some(format!("https://dd.slack.com/archives/{cid}"))
+}
 
 /// List all briefing dates in descending chronological order (`YYYY-MM-DD`).
 pub fn list_dates(conn: &Connection) -> Result<Vec<String>> {
@@ -500,6 +524,7 @@ pub fn get_day_overview_with_docs_dir(
         .collect::<std::result::Result<Vec<_>, _>>()?;
     let sc_ids: Vec<i64> = slack_channels.iter().map(|c| c.id).collect();
     let mut sc_tags = fetch_tags_for_entities(conn, "slack_channel", &sc_ids)?;
+    let slack_id_cache = load_slack_channel_cache(conn).unwrap_or_default();
     let mut msg_stmt = conn.prepare(
         "SELECT id, external_ts, author, summary, urgency, link_url, posted_at
          FROM slack_messages
@@ -508,6 +533,9 @@ pub fn get_day_overview_with_docs_dir(
     )?;
     let mut all_msg_ids: Vec<i64> = Vec::new();
     for sc in &mut slack_channels {
+        if sc.link_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+            sc.link_url = synthesize_slack_url(&slack_id_cache, &sc.channel_name, None);
+        }
         if let Some(t) = sc_tags.remove(&sc.id) {
             sc.tags = t;
         }
@@ -525,7 +553,12 @@ pub fn get_day_overview_with_docs_dir(
                 })
             })?
             .collect::<std::result::Result<Vec<_>, _>>()?;
-        for m in &msgs {
+        let mut msgs = msgs;
+        for m in &mut msgs {
+            if m.link_url.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                m.link_url = synthesize_slack_url(&slack_id_cache, &sc.channel_name, Some(&m.external_ts))
+                    .or_else(|| sc.link_url.clone());
+            }
             all_msg_ids.push(m.id);
         }
         sc.messages = msgs;
@@ -1030,10 +1063,11 @@ pub fn get_related_context(
     }
 
     // 4. Related Slack Messages (excluding self & same channel if inspecting a channel)
+    let slack_id_cache = load_slack_channel_cache(conn).unwrap_or_default();
     let sm_tags = entity_tag_map("slack_message")?;
     let sc_tags = entity_tag_map("slack_channel")?;
     let mut sm_stmt = conn.prepare(
-        "SELECT sm.id, sm.channel_id, sc.date, sc.channel_name, sm.author, sm.summary, sm.urgency, sm.posted_at, COALESCE(sm.link_url, sc.link_url)
+        "SELECT sm.id, sm.channel_id, sc.date, sc.channel_name, sm.author, sm.summary, sm.urgency, sm.posted_at, COALESCE(sm.link_url, sc.link_url), sm.external_ts
          FROM slack_messages sm
          JOIN slack_channels sc ON sc.id = sm.channel_id
          ORDER BY sc.date DESC, sm.posted_at DESC
@@ -1051,6 +1085,7 @@ pub fn get_related_context(
                 r.get::<_, String>(6)?,
                 r.get::<_, String>(7)?,
                 r.get::<_, Option<String>>(8)?,
+                r.get::<_, String>(9)?,
             ))
         })?
         .flatten()
@@ -1067,6 +1102,10 @@ pub fn get_related_context(
             kw_hit(&format!("{} {} {}", row.3, row.4, row.5)).map(|k| format!("matches '{k}'"))
         };
         if let Some(match_reason) = reason {
+            let link_url = row
+                .8
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| synthesize_slack_url(&slack_id_cache, &row.3, Some(&row.9)));
             ctx.related_slack_messages.push(RelatedSlackItem {
                 id: row.0,
                 channel_id: row.1,
@@ -1076,7 +1115,7 @@ pub fn get_related_context(
                 summary: row.5,
                 urgency: row.6,
                 posted_at: row.7,
-                link_url: row.8,
+                link_url,
                 match_reason,
             });
             if ctx.related_slack_messages.len() >= 8 {
