@@ -392,13 +392,28 @@ pub fn attach_tag_specs(
 ) -> Result<Vec<String>> {
     let mut labels = Vec::new();
     for spec in specs {
-        let Some((raw_ns, raw_slug)) = spec.split_once(':') else {
-            return Err(CoreError::Message(format!(
-                "Invalid tag spec '{spec}': expected 'namespace:slug'"
-            )));
+        let trimmed = spec.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (ns, slug) = if let Some((raw_ns, raw_slug)) = trimmed.split_once(':') {
+            (validate_namespace(raw_ns)?, normalize_slug(raw_slug)?)
+        } else {
+            // Bare ad-hoc tag (e.g. "mcp", "bits-ai"): reuse an existing active configured
+            // deal:/topic: slug if present, otherwise map cleanly to custom:<slug>.
+            let slug = normalize_slug(trimmed)?;
+            let matched_ns: Option<String> = conn
+                .query_row(
+                    "SELECT namespace FROM tags
+                     WHERE slug = ?1 AND archived = 0 AND namespace IN ('deal', 'topic')
+                     ORDER BY CASE namespace WHEN 'deal' THEN 0 ELSE 1 END
+                     LIMIT 1",
+                    params![slug],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            (matched_ns.unwrap_or_else(|| "custom".to_string()), slug)
         };
-        let ns = validate_namespace(raw_ns)?;
-        let slug = normalize_slug(raw_slug)?;
 
         // Check existing row (including archived)
         let existing: Option<(i64, String, i64)> = conn

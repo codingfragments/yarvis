@@ -179,6 +179,45 @@ pub struct LocalDocumentSnippet {
     pub content: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchedBriefDoc {
+    pub doc_id: i64,
+    pub kind: String,
+    pub ownership: String,
+    pub source_dir: String,
+    pub filename: String,
+    pub path: String,
+    pub modified_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventBriefMatch {
+    pub event_id: i64,
+    pub date: String,
+    pub external_id: String,
+    pub title: String,
+    pub matched_tokens: Vec<String>,
+    pub docs: Vec<MatchedBriefDoc>,
+    pub top_excerpt: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnmatchedExternalEvent {
+    pub event_id: i64,
+    pub date: String,
+    pub external_id: String,
+    pub title: String,
+    pub external_domains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EventBriefMatchReport {
+    pub scanned_dates: Vec<String>,
+    pub total_files_indexed: usize,
+    pub matched_events: Vec<EventBriefMatch>,
+    pub unmatched_external_events: Vec<UnmatchedExternalEvent>,
+}
+
 #[derive(Debug, Clone)]
 pub struct BriefScanRoot {
     pub dir: PathBuf,
@@ -487,6 +526,264 @@ pub fn read_local_document_snippet_in_roots(
     })
 }
 
+const BRIEF_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "call", "sync", "meeting", "review", "monthly",
+    "weekly", "biweekly", "quarterly", "daily", "standup", "intro", "demo", "chat", "catch",
+    "catchup", "check", "checkin", "diligence", "project", "datadog", "dd", "corpdev", "team",
+    "blocker", "prep", "brief", "deep", "dive", "update", "notes", "follow", "followup",
+    "stefan", "marx", "all", "hands", "global", "sales", "pod", "sec", "eng", "epd", "gtm",
+    "security", "internal", "external", "office", "hours", "lunch", "hold", "focus", "block",
+    "optional", "series", "session", "workshop", "discussion", "planning", "alignment",
+];
+
+const GENERIC_EMAIL_DOMAINS: &[&str] = &[
+    "datadoghq.com",
+    "gmail.com",
+    "googlemail.com",
+    "google.com",
+    "outlook.com",
+    "hotmail.com",
+    "icloud.com",
+    "yahoo.com",
+    "me.com",
+    "proton.me",
+    "protonmail.com",
+    "zoom.us",
+    "calendar.google.com",
+    "resource.calendar.google.com",
+];
+
+fn extract_event_subject_tokens(title: &str, external_domains: &[String]) -> Vec<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut push_tok = |raw: &str| {
+        let t = raw.trim().to_lowercase();
+        if t.len() >= 3
+            && !t.chars().all(|c| c.is_ascii_digit())
+            && !BRIEF_STOPWORDS.contains(&t.as_str())
+            && !tokens.contains(&t)
+        {
+            tokens.push(t);
+        }
+    };
+
+    for part in title.split(|c: char| !c.is_ascii_alphanumeric()) {
+        push_tok(part);
+    }
+    for dom in external_domains {
+        if let Some(stem) = dom.split('.').next() {
+            push_tok(stem);
+        }
+    }
+    tokens
+}
+
+fn strip_date_prefix(filename: &str) -> String {
+    let lower = filename.to_lowercase();
+    let bytes = lower.as_bytes();
+    // Strip leading YYYY-MM-DD- or YYYY-MM-DD_
+    if bytes.len() > 11
+        && bytes[0..4].iter().all(|b| b.is_ascii_digit())
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(|b| b.is_ascii_digit())
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(|b| b.is_ascii_digit())
+        && (bytes[10] == b'-' || bytes[10] == b'_')
+    {
+        return lower[11..].to_string();
+    }
+    lower
+}
+
+/// Deterministically match all calendar events for `date` (and optionally `date + 1d`)
+/// against local company briefs, candidate briefs, and recurring prep docs (ignoring old date prefixes).
+/// Auto-registers matched files in `documents` with canonical host paths and returns top excerpts.
+pub fn match_briefs_for_events(
+    conn: &Connection,
+    managed_docs_dir: &Path,
+    date: &str,
+    include_tomorrow: bool,
+) -> Result<EventBriefMatchReport> {
+    let roots = default_brief_scan_roots(managed_docs_dir);
+    match_briefs_for_events_in_roots(conn, &roots, date, include_tomorrow)
+}
+
+pub fn match_briefs_for_events_in_roots(
+    conn: &Connection,
+    roots: &[BriefScanRoot],
+    date: &str,
+    include_tomorrow: bool,
+) -> Result<EventBriefMatchReport> {
+    let base_date = crate::time::validate_date(date)?;
+    let mut scanned_dates = vec![base_date.clone()];
+    if include_tomorrow {
+        if let Ok(nd) = chrono::NaiveDate::parse_from_str(&base_date, "%Y-%m-%d") {
+            scanned_dates.push((nd + chrono::Duration::days(1)).format("%Y-%m-%d").to_string());
+        }
+    }
+
+    // Index all local markdown files once across all roots
+    let candidates = scan_local_briefs_in_roots(conn, roots, None, None, 200)?;
+    let total_files_indexed = candidates.len();
+
+    // Pre-tokenize candidate filenames (stripping leading YYYY-MM-DD-)
+    let tokenized_files: Vec<(&LocalBriefCandidate, Vec<String>, String)> = candidates
+        .iter()
+        .filter(|c| c.kind != "memory")
+        .map(|c| {
+            let stripped = strip_date_prefix(&c.filename);
+            let stem = stripped
+                .trim_end_matches(".markdown")
+                .trim_end_matches(".md")
+                .to_string();
+            let ftoks: Vec<String> = stem
+                .split(|ch: char| !ch.is_ascii_alphanumeric())
+                .filter(|t| t.len() >= 3 && !BRIEF_STOPWORDS.contains(t))
+                .map(str::to_string)
+                .collect();
+            (c, ftoks, stem)
+        })
+        .collect();
+
+    let mut matched_events = Vec::new();
+    let mut unmatched_external_events = Vec::new();
+
+    for d in &scanned_dates {
+        let mut stmt = conn.prepare(
+            "SELECT id, external_id, title, event_type
+             FROM calendar_events
+             WHERE date = ?1
+             ORDER BY start_at ASC",
+        )?;
+        let events = stmt
+            .query_map(params![d], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            })?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+
+        for (ev_id, ext_id, title, event_type) in events {
+            let mut att_stmt = conn.prepare(
+                "SELECT email FROM event_attendees
+                 WHERE event_id = ?1 AND is_external = 1 AND email IS NOT NULL AND email != ''",
+            )?;
+            let ext_emails: Vec<String> = att_stmt
+                .query_map(params![ev_id], |r| r.get::<_, String>(0))?
+                .flatten()
+                .collect();
+
+            let mut external_domains: Vec<String> = Vec::new();
+            for em in &ext_emails {
+                if let Some((_, dom)) = em.split_once('@') {
+                    let dl = dom.trim().to_lowercase();
+                    if !dl.is_empty()
+                        && !GENERIC_EMAIL_DOMAINS.contains(&dl.as_str())
+                        && !external_domains.contains(&dl)
+                    {
+                        external_domains.push(dl);
+                    }
+                }
+            }
+
+            let subject_tokens = extract_event_subject_tokens(&title, &external_domains);
+            if subject_tokens.is_empty() {
+                continue;
+            }
+
+            let mut hits: Vec<(&LocalBriefCandidate, Vec<String>)> = Vec::new();
+            for (cand, ftoks, _stem) in &tokenized_files {
+                let common: Vec<String> = subject_tokens
+                    .iter()
+                    .filter(|st| {
+                        ftoks.iter().any(|ft| {
+                            ft == *st || (st.len() >= 5 && (ft.starts_with(st.as_str()) || st.starts_with(ft.as_str())))
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                if !common.is_empty() {
+                    hits.push((cand, common));
+                }
+            }
+
+            if hits.is_empty() {
+                if event_type == "external" || !external_domains.is_empty() {
+                    unmatched_external_events.push(UnmatchedExternalEvent {
+                        event_id: ev_id,
+                        date: d.clone(),
+                        external_id: ext_id,
+                        title,
+                        external_domains,
+                    });
+                }
+                continue;
+            }
+
+            // Cap to 6 newest matching docs per event and auto-register canonical host paths
+            hits.truncate(6);
+            let mut matched_tokens: Vec<String> = Vec::new();
+            let mut docs: Vec<MatchedBriefDoc> = Vec::new();
+            for (cand, common) in &hits {
+                for tok in common {
+                    if !matched_tokens.contains(tok) {
+                        matched_tokens.push(tok.clone());
+                    }
+                }
+                let doc_id = if let Some(existing_id) = cand.doc_id {
+                    existing_id
+                } else {
+                    let reg = register_document(
+                        conn,
+                        &RegisterDocumentInput {
+                            kind: cand.kind.clone(),
+                            title: cand.filename.trim_end_matches(".md").to_string(),
+                            path: cand.path.clone(),
+                            ownership: cand.ownership.clone(),
+                            summary: None,
+                        },
+                    )?;
+                    reg.id
+                };
+                docs.push(MatchedBriefDoc {
+                    doc_id,
+                    kind: cand.kind.clone(),
+                    ownership: cand.ownership.clone(),
+                    source_dir: cand.source_dir.clone(),
+                    filename: cand.filename.clone(),
+                    path: cand.path.clone(),
+                    modified_at: cand.modified_at.clone(),
+                });
+            }
+
+            let top_excerpt = docs.first().and_then(|first| {
+                read_local_document_snippet_in_roots(conn, roots, Some(first.doc_id), None, 700)
+                    .ok()
+                    .map(|s| s.content)
+            });
+
+            matched_events.push(EventBriefMatch {
+                event_id: ev_id,
+                date: d.clone(),
+                external_id: ext_id,
+                title,
+                matched_tokens,
+                docs,
+                top_excerpt,
+            });
+        }
+    }
+
+    Ok(EventBriefMatchReport {
+        scanned_dates,
+        total_files_indexed,
+        matched_events,
+        unmatched_external_events,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -555,6 +852,42 @@ mod tests {
         assert!(!snippet.truncated);
         assert!(snippet.content.contains("Updated valuation and traction."));
         assert_eq!(snippet.doc_id, Some(reg.id));
+
+        // Verify match_briefs_for_events matches recurring dated preps & company briefs ignoring old date prefix
+        crate::calendar::upsert_calendar_event(
+            &conn,
+            &crate::calendar::UpsertCalendarEventInput {
+                date: "2026-12-07".into(),
+                external_id: "ev-adaptive".into(),
+                series_id: None,
+                title: "Adaptive ML 3/6/9 Monthly".into(),
+                start_at: "2026-12-07T16:00:00Z".into(),
+                end_at: "2026-12-07T16:30:00Z".into(),
+                event_type: Some("external".into()),
+                urgency: None,
+                location: None,
+                meeting_url: None,
+                doc_url: None,
+                calendar_url: None,
+                objective: None,
+                talking_points: None,
+                prior_recap: None,
+                prep_doc_id: None,
+                notes: None,
+                attendees: None,
+                tags: None,
+                deep_brief_ids: None,
+            },
+        )
+        .unwrap();
+        let report = match_briefs_for_events_in_roots(&conn, &roots, "2026-12-07", true).unwrap();
+        assert_eq!(report.matched_events.len(), 1);
+        assert_eq!(report.matched_events[0].docs.len(), 2);
+        assert!(report.matched_events[0]
+            .top_excerpt
+            .as_deref()
+            .unwrap_or("")
+            .contains("Adaptive ML"));
 
         let _ = fs::remove_dir_all(&base);
     }
