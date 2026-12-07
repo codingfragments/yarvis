@@ -59,6 +59,10 @@ pub struct Settings {
     pub notify_conflicts: bool,
     #[serde(default = "default_true")]
     pub hide_to_tray_on_close: bool,
+    #[serde(default = "default_true")]
+    pub calendar_sync_enabled: bool,
+    #[serde(default = "default_calendar_sync_interval")]
+    pub calendar_sync_interval_minutes: u32,
 }
 
 fn default_daily_dir() -> String {
@@ -109,6 +113,10 @@ fn default_true() -> bool {
     true
 }
 
+fn default_calendar_sync_interval() -> u32 {
+    15
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let python_path = which_python().unwrap_or_else(|| "python3".to_string());
@@ -141,6 +149,8 @@ impl Default for Settings {
             notify_vip_messages: true,
             notify_conflicts: true,
             hide_to_tray_on_close: true,
+            calendar_sync_enabled: true,
+            calendar_sync_interval_minutes: default_calendar_sync_interval(),
         }
     }
 }

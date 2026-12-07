@@ -1,6 +1,6 @@
 # Dashboard v2.1 — Polish & Multi-Day Review Plan
 
-> **Status:** Approved plan — Sprint 1 active  
+> **Status:** Complete — All 3 Sprints Shipped!  
 > **Scope:** Three focused follow-up sprints on top of Dashboard v2 (`v0.9.0`)
 
 ---
@@ -45,8 +45,9 @@
 
 ---
 
-## Sprint 3 — Visual & Desktop Polish *(Deferred — collect live mileage first)*
+## Sprint 3 — Visual & Desktop Polish *(Complete)*
 
-- Header **Memory Viewer** button (`memory.md` in `MarkdownViewer`).
-- App-wide Lucide consistency (`AppLauncher`, `StatusBar`).
-- Typography, density, and shortcut refinements guided by daily use of Sprints 1–2.
+- [x] Header **Memory Viewer** button (`memory.md` in `MarkdownViewer`, auto-discovering registered or local `memory.md`).
+- [x] App-wide `lucide-svelte` & v2 surface unification (`AppTile`, `StatusBar`, `MarkdownViewer`).
+- [x] Keyboard shortcuts on `/dashboard` (`1`–`5`, `[` / `]`, `T`, `R`, `A`, `?` cheat sheet).
+- [x] Built-in 15-minute zero-LLM-cost background Google Calendar sync (`gws`) inside `Yarvis.app`.

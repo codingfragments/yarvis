@@ -325,6 +325,43 @@ export async function readDocument(dbPath: string, docId: number): Promise<Docum
 	});
 }
 
+export async function readMemoryDocument(
+	dbPath: string,
+	docsDir?: string | null
+): Promise<DocumentContentV2> {
+	return invoke<DocumentContentV2>('dashboard_v2_read_memory', {
+		dbPath,
+		docsDir: docsDir ?? null
+	});
+}
+
+export interface CalendarSyncStatusV2 {
+	running: boolean;
+	last_sync_at: string | null;
+	last_events_synced: number;
+	last_conflicts: number;
+	last_error: string | null;
+}
+
+export async function calendarSyncNow(tz?: string | null): Promise<CalendarSyncStatusV2> {
+	return invoke<CalendarSyncStatusV2>('calendar_sync_now', { tz: tz ?? null });
+}
+
+export async function getCalendarSyncStatus(): Promise<CalendarSyncStatusV2> {
+	return invoke<CalendarSyncStatusV2>('calendar_sync_status');
+}
+
+export async function listenCalendarSynced(
+	onEvent: (status: CalendarSyncStatusV2) => void
+): Promise<() => void> {
+	if (!isTauri()) return () => {};
+	const { listen } = await import('@tauri-apps/api/event');
+	const unlisten = await listen<CalendarSyncStatusV2>('calendar:synced', (ev) => {
+		onEvent(ev.payload);
+	});
+	return unlisten;
+}
+
 export async function openDocumentExternal(
 	dbPath: string,
 	docId: number,

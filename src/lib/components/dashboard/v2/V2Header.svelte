@@ -1,10 +1,12 @@
 <script lang="ts">
 	import {
 		BarChart3,
+		Brain,
 		ChevronLeft,
 		ChevronRight,
 		Clock,
 		Database,
+		Keyboard,
 		PanelRight,
 		Pin,
 		Radio,
@@ -36,6 +38,8 @@
 		onGoToToday: () => void;
 		onToggleTimezoneMode: () => void;
 		onOpenSearch: () => void;
+		onOpenMemory: () => void;
+		onOpenShortcuts: () => void;
 		onRefresh: () => void;
 		onToggleRightRail: () => void;
 	}
@@ -57,6 +61,8 @@
 		onGoToToday,
 		onToggleTimezoneMode,
 		onOpenSearch,
+		onOpenMemory,
+		onOpenShortcuts,
 		onRefresh,
 		onToggleRightRail
 	}: Props = $props();
@@ -189,6 +195,17 @@
 			<kbd class="kbd kbd-xs opacity-60">⌘K</kbd>
 		</button>
 
+		<!-- 1-click Memory viewer -->
+		<button
+			type="button"
+			class="btn btn-ghost btn-xs border border-base-content/10 gap-1 text-base-content/70 hover:text-primary"
+			onclick={onOpenMemory}
+			title="Open memory.md in document viewer"
+		>
+			<Brain class="w-3.5 h-3.5" />
+			<span class="hidden xl:inline">Memory</span>
+		</button>
+
 		<!-- Weekly / Multi-Day Review link -->
 		<a
 			href="/dashboard/review"
@@ -209,13 +226,24 @@
 			<span class="hidden lg:inline">Setup</span>
 		</a>
 
+		<!-- Keyboard shortcuts cheat-sheet -->
+		<button
+			type="button"
+			class="btn btn-ghost btn-xs border border-base-content/10 text-base-content/60 hover:text-primary"
+			onclick={onOpenShortcuts}
+			title="Keyboard shortcuts (?)"
+			aria-label="Keyboard shortcuts"
+		>
+			<Keyboard class="w-3.5 h-3.5" />
+		</button>
+
 		<!-- Manual refresh -->
 		<button
 			type="button"
 			class="btn btn-ghost btn-xs border border-base-content/10"
 			onclick={onRefresh}
 			disabled={loading}
-			title="Refresh from SQLite"
+			title="Refresh from SQLite (R)"
 			aria-label="Refresh from SQLite"
 		>
 			<RefreshCw class="w-3.5 h-3.5 {loading ? 'animate-spin' : ''}" />
@@ -228,7 +256,7 @@
 				? 'btn-neutral border-base-content/20'
 				: 'btn-ghost border-base-content/10 text-base-content/70'}"
 			onclick={onToggleRightRail}
-			title={rightRailOpen ? 'Collapse right rail' : 'Open right rail (Actions & Inspector)'}
+			title={rightRailOpen ? 'Collapse right rail (A)' : 'Open right rail (A)'}
 		>
 			<PanelRight class="w-3.5 h-3.5" />
 			<span class="hidden sm:inline">Rail</span>
