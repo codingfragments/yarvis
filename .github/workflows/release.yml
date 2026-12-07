@@ -14,7 +14,7 @@ on:
 jobs:
   release:
     name: Build & Release
-    runs-on: macos-15 # Apple Silicon (arm64) — matches the aarch64 bundle target
+    runs-on: blacksmith-6vcpu-macos-15 # Blacksmith Apple Silicon (arm64) — fast queue & build
     permissions:
       contents: write # required to create/update GitHub releases
 
