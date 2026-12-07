@@ -5,6 +5,7 @@
 	import { getRefreshStore } from '$lib/stores/refresh.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import {
+		calendarSyncNow,
 		getCalendarSyncStatus,
 		listenCalendarSynced,
 		type CalendarSyncStatusV2
@@ -21,12 +22,14 @@
 	let time = $state(new Date().toLocaleTimeString('en-US', { hour12: false }));
 	let now = $state(Date.now());
 	let calSync = $state<CalendarSyncStatusV2 | null>(null);
+	let calTriggering = $state(false);
 
 	const refresh = getRefreshStore();
 	const settings = getSettingsStore();
+	const inTauri = isTauri();
 
 	onMount(() => {
-		if (!isTauri()) return;
+		if (!inTauri) return;
 		void getCalendarSyncStatus()
 			.then((st) => (calSync = st))
 			.catch(() => {});
@@ -71,9 +74,48 @@
 			: 'Auto-refresh disabled · click or ⌘R to refresh now'
 	);
 
+	const calSyncBusy = $derived(calTriggering || Boolean(calSync?.running));
 	const calSyncAge = $derived(
 		calSync?.last_sync_at ? ageLabel(new Date(calSync.last_sync_at)) : null
 	);
+	const calSyncLabel = $derived(
+		calSyncBusy
+			? 'cal sync…'
+			: calSync?.last_error
+				? 'cal err'
+				: calSyncAge
+					? `cal ${calSyncAge}`
+					: 'cal sync'
+	);
+	const calSyncTitle = $derived(
+		calSync?.last_error
+			? `Calendar sync error: ${calSync.last_error} · click to retry`
+			: calSyncAge
+				? `Google Calendar synced ${calSyncAge} (${calSync?.last_events_synced ?? 0} events, ${calSync?.last_conflicts ?? 0} conflicts; every ${settings.current.calendar_sync_interval_minutes}m) · click to sync now`
+				: `Zero-cost gws Calendar sync (${settings.current.calendar_sync_enabled ? `every ${settings.current.calendar_sync_interval_minutes}m` : 'manual only'}) · click to sync now`
+	);
+
+	async function triggerCalendarSync() {
+		if (!inTauri || calSyncBusy) return;
+		calTriggering = true;
+		try {
+			const tz =
+				settings.current.timezone_mode === 'pinned'
+					? settings.current.pinned_timezone
+					: null;
+			calSync = await calendarSyncNow(tz);
+		} catch (e) {
+			calSync = {
+				running: false,
+				last_sync_at: calSync?.last_sync_at ?? null,
+				last_events_synced: calSync?.last_events_synced ?? 0,
+				last_conflicts: calSync?.last_conflicts ?? 0,
+				last_error: String(e)
+			};
+		} finally {
+			calTriggering = false;
+		}
+	}
 </script>
 
 <footer class="fixed bottom-0 left-0 right-0 bg-base-200/55 backdrop-blur-sm border-t border-base-content/10 px-4 py-1 z-40">
@@ -85,16 +127,21 @@
 			<span class="font-mono">{status}</span>
 		</div>
 		<div class="flex items-center gap-2.5">
-			{#if settings.current.calendar_sync_enabled && (calSync?.running || calSyncAge)}
-				<span
-					class="inline-flex items-center gap-1 font-mono text-base-content/45"
-					title={calSync?.last_error
-						? `Calendar sync error: ${calSync.last_error}`
-						: `Zero-cost gws Calendar sync every ${settings.current.calendar_sync_interval_minutes}m (${calSync?.last_events_synced ?? 0} events)`}
+			{#if inTauri}
+				<button
+					type="button"
+					class="inline-flex items-center gap-1 font-mono transition-colors cursor-pointer {calSync?.last_error
+						? 'text-warning hover:text-warning'
+						: calSyncBusy
+							? 'text-primary'
+							: 'text-base-content/45 hover:text-primary'}"
+					title={calSyncTitle}
+					disabled={calSyncBusy}
+					onclick={() => void triggerCalendarSync()}
 				>
-					<CalendarSync class="w-3 h-3 {calSync?.running ? 'animate-spin text-primary' : 'text-info/80'}" />
-					<span>{calSync?.running ? 'cal sync…' : `cal ${calSyncAge}`}</span>
-				</span>
+					<CalendarSync class="w-3 h-3 {calSyncBusy ? 'animate-spin text-primary' : calSync?.last_error ? 'text-warning' : 'text-info/80'}" />
+					<span>{calSyncLabel}</span>
+				</button>
 				<span class="text-base-content/20">·</span>
 			{/if}
 			<button
