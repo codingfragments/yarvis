@@ -23,7 +23,8 @@ use yarvis_core::docs::{
     match_briefs_for_events, read_local_document_snippet, register_document, scan_local_briefs,
     RegisterDocumentInput,
 };
-use yarvis_core::doctor::run_doctor;
+use yarvis_core::doctor::run_doctor_with_sessions;
+use yarvis_core::instructions::{list_instructions, mark_instruction_applied};
 use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
@@ -1070,11 +1071,39 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "run_doctor",
-            "description": "Run full Yarvis environment health checks: binary/app version alignment, SQLite WAL & cached Slack ID coverage, gws OAuth & scopes (optional live API probe), Claude Desktop MCP config & stale process check, skill/schedule version alignment, and brief folders.",
+            "description": "Run full Yarvis environment health checks PLUS Cowork session diagnostics: binary/app version alignment, SQLite WAL & cached Slack ID coverage, gws OAuth & scopes (optional live API probe), Claude Desktop MCP config & stale process check, skill/schedule version alignment, brief folders, and recent Cowork session errors/compactions/token trends so Claude can diagnose skill issues.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "live": { "type": "boolean", "default": false, "description": "Also run live read-only Calendar & Gmail API probes via gws" }
+                    "live": { "type": "boolean", "default": false, "description": "Also run live read-only Calendar & Gmail API probes via gws" },
+                    "include_sessions": { "type": "boolean", "default": true, "description": "Analyze recent Cowork daily-dashboard session logs for tool errors, compactions, warnings & skill drift" },
+                    "session_limit": { "type": "integer", "minimum": 1, "maximum": 15, "default": 5 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "list_claude_instructions",
+            "description": "List user-entered per-item or global instructions for Claude (next_run one-shots and recurring preferences). Also returned automatically in get_run_bootstrap.pending_instructions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "entity_type": { "type": "string", "enum": ["calendar_event", "email_item", "slack_channel", "slack_message", "slack_dm", "tracked_topic", "action_item", "global", "all"] },
+                    "entity_id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["pending", "applied", "dismissed", "all"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "mark_instruction_applied",
+            "description": "Mark a user Claude instruction applied after acting on it during the run. One-shot (next_run) instructions transition to status='applied'; recurring instructions record applied_at and applied_note while staying active for future runs.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["id"],
+                "properties": {
+                    "id": { "type": "integer" },
+                    "note": { "type": "string", "description": "Short summary of what was added or changed" }
                 },
                 "additionalProperties": false
             }
@@ -1768,8 +1797,56 @@ pub fn handle_request_with_docs(
                 }
                 "run_doctor" => {
                     let live = args.get("live").and_then(Value::as_bool).unwrap_or(false);
-                    let rep = run_doctor(db_path, managed_docs_dir, live);
+                    let include_sessions = args
+                        .get("include_sessions")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let session_limit = args
+                        .get("session_limit")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(5) as usize;
+                    let rep = run_doctor_with_sessions(
+                        db_path,
+                        managed_docs_dir,
+                        live,
+                        include_sessions,
+                        session_limit,
+                    );
                     text_result(&rep)
+                }
+                "list_claude_instructions" => {
+                    #[derive(serde::Deserialize)]
+                    struct ListInstArgs {
+                        entity_type: Option<String>,
+                        entity_id: Option<i64>,
+                        status: Option<String>,
+                    }
+                    parse_args::<ListInstArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                list_instructions(
+                                    &c,
+                                    a.entity_type.as_deref(),
+                                    a.entity_id,
+                                    a.status.as_deref(),
+                                )
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|items| text_result(&items))
+                    })
+                }
+                "mark_instruction_applied" => {
+                    #[derive(serde::Deserialize)]
+                    struct ApplyInstArgs {
+                        id: i64,
+                        note: Option<String>,
+                    }
+                    parse_args::<ApplyInstArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| mark_instruction_applied(&c, a.id, a.note.as_deref()))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rec| text_result(&rec))
+                    })
                 }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }

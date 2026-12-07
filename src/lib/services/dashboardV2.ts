@@ -5,9 +5,11 @@ import type {
 	BackupEntryV2,
 	BackupReportV2,
 	CalendarEventDetailV2,
+	ClaudeInstructionV2,
 	ConfigExportReportV2,
 	ConfigImportReportV2,
 	ConflictRecordV2,
+	CreateClaudeInstructionInputV2,
 	CreateManualActionInputV2,
 	DayOverviewResponseV2,
 	DbStatus,
@@ -59,6 +61,48 @@ export async function getRelatedContext(
 		dbPath,
 		entityType,
 		entityId
+	});
+}
+
+export async function listClaudeInstructions(
+	dbPath: string,
+	entityType?: string | null,
+	entityId?: number | null,
+	status?: string | null
+): Promise<ClaudeInstructionV2[]> {
+	if (!isTauri()) return [];
+	return invoke<ClaudeInstructionV2[]>('dashboard_v2_list_instructions', {
+		dbPath,
+		entityType: entityType ?? null,
+		entityId: entityId ?? null,
+		status: status ?? null
+	});
+}
+
+export async function createClaudeInstruction(
+	dbPath: string,
+	input: CreateClaudeInstructionInputV2
+): Promise<ClaudeInstructionV2> {
+	return invoke<ClaudeInstructionV2>('dashboard_v2_create_instruction', {
+		dbPath,
+		input
+	});
+}
+
+export async function dismissClaudeInstruction(
+	dbPath: string,
+	id: number
+): Promise<ClaudeInstructionV2> {
+	return invoke<ClaudeInstructionV2>('dashboard_v2_dismiss_instruction', {
+		dbPath,
+		id
+	});
+}
+
+export async function deleteClaudeInstruction(dbPath: string, id: number): Promise<boolean> {
+	return invoke<boolean>('dashboard_v2_delete_instruction', {
+		dbPath,
+		id
 	});
 }
 

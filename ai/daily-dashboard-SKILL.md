@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.16.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws` incl. invite descriptions), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap`), deep internal-first meeting background & history (`objective`, `prior_recap`, `talking_points`) plus managed 1-page quick briefs (`upsert_deep_brief` with `quick_brief_markdown`), full-schema batch write tools (`upsert_*_batch`), race-free Phase 4 event updates (`attach_event_updates_batch`), and persistent Slack channel ID caching. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.17.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. per-item `pending_instructions[]`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.16, `yarvis mcp`)
+# daily-dashboard Skill (v2.17, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -25,17 +25,28 @@ Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite
 | `tz={IANA_TZ}` | detected local TZ, else `user_profile.timezone` | Timezone override when traveling. |
 
 Announce startup concisely:
-> Running daily-dashboard v2.16. Run type: [morning | update]. Date: [YYYY-MM-DD]
+> Running daily-dashboard v2.17. Run type: [morning | update]. Date: [YYYY-MM-DD]
+
+---
+
+## Transient Error & Retry Policy (Mandatory)
+
+- **Transient errors (request timed out, HTTP 429 rate limit, 5xx, temporary connector blip):** Retry up to **2 times** before skipping or logging a warning. If a call failed due to payload size/truncation, narrow the scope on retry (smaller `limit`, half-day calendar window, or `search_messages` -> `get_message` for the latest 1 to 2 messages on oversized Gmail threads).
+- **Hard auth errors (HTTP 401/403 expired OAuth):** Do NOT loop. Fall back immediately to the alternate connector (`sync_calendar_gws` <-> Google Calendar MCP, `fetch_gmail_delta_gws` <-> Gmail MCP) and record a single actionable fix hint in Warnings.
+- **Self-diagnostics:** Whenever asked to inspect run health or recurring failures, call `run_doctor(live: false, include_sessions: true, session_limit: 5)` to inspect environment health plus recent Cowork session errors, compactions, and token trends.
 
 ---
 
 ## Phase 0 & Phase 1: Single-Call Bootstrap + Instant Local Calendar Sync + Start Run
 
 1. Call **`get_run_bootstrap(date, tz, force_run_type?)`** as your FIRST startup read.
-   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, `valid_tags[]`, `open_actions[]`, `answered_questions[]`, `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile`.
+   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile`.
    - Hard stop: if `get_run_bootstrap` fails or returns 0 watchlist items and 0 VIP channels, stop and report it (`finish_briefing_run` with `status: "failed"`).
 2. Call `start_briefing_run(date, run_type, summary)` and keep `run_id`.
-3. **Run `sync_calendar_gws(date, tz)` right here in Phase 1 (takes ~1.5s, 0 raw Calendar JSON tokens!):**
+3. **Honor `bootstrap.pending_instructions[]` (Closed Review Loop):**
+   - Pass every matching instruction to the responsible subagent (or handle directly in the Main Agent) so every user-requested addition, correction, or recurring preference is applied on this run.
+   - After applying an instruction, call **`mark_instruction_applied(id, note)`** with a concise 1-line summary of what changed (`next_run` instructions transition to `applied`; `recurring` instructions record `applied_at` and stay active).
+4. **Run `sync_calendar_gws(date, tz)` right here in Phase 1 (takes ~1.5s, 0 raw Calendar JSON tokens!):**
    - Deterministically syncs `today` + `tomorrow` events, maps attendees/RSVPs, drops personal blocks/working locations, collapses duplicate travel, clusters conflicts, auto-links `prep_doc_id`, and returns `brief_matches` (with top excerpts) + compact `events[]`.
    - Because Calendar events are ALREADY in SQLite before Phase 3 starts, there is ZERO race condition for Slack `add_event_update` or topic lookups!
    - *(Fallback: only if `sync_calendar_gws` errors, e.g. expired `gws` token, note the error in warnings and let Subagent 1 fall back to cloud Google Calendar `list_events` + `upsert_calendar_events_batch` + `match_briefs_for_events`.)*
@@ -55,7 +66,11 @@ Spawn in parallel right after `sync_calendar_gws` completes:
      - **Gmail history (`fetch_gmail_delta_gws(extra_queries: [...])` or Gmail `search_threads`):** Pull intro emails, forwarded decks, prior threads, and invite context.
      - **Yarvis history (`search_briefings(query)`):** Pull past meetings, decisions, open actions, and answers on the same company, topic, or person.
      - **Public `WebSearch` (secondary):** Only after checking internal Slack + Gmail + Yarvis, fill public product/funding/team context for external companies.
-  2. **Write a rich in-event summary directly onto every substantive calendar event** in 1 call via `upsert_calendar_events_batch(events, auto_detect_conflicts: false)`:
+  2. **Dedicated 1:1 Prep Recipe (`event_type == "1on1"` or 2-person internal syncs like `Stefan / Gabriel`, `Boyan / Stefan`, `Stefan / Ignacio`, `Erhan x Stefan`, `Stefan / Brian`):**
+     - **Never** reuse old prep docs for 1:1s!
+     - Gather the **last 7 days** of: (a) DMs/group DMs and shared internal Slack channels (`#corpdev-backroom`, `#corpdev-eng-backroom`, `#corpdev-sec-pod`, active deal channels) involving that person, (b) recent Gmail threads exchanged with or CC'ing that person, (c) the latest **Corp Dev sync / weekly / bi-weekly artifact** (`search_briefings("corpdev")` + `#corpdev-org-all` / `#corpdev-backroom` / linked doc), and (d) shared open actions and active deals/projects.
+     - Synthesize fresh, grounded `objective`, 7-day `prior_recap`, and 3 to 5 concrete `talking_points` directly onto the 1:1 event.
+  3. **Write a rich in-event summary directly onto every substantive calendar event** in 1 call via `upsert_calendar_events_batch(events, auto_detect_conflicts: false)`:
      - `objective`: crisp 1 to 2 sentence summary of what the meeting is about and why it is happening now (grounded in invite notes + email + Slack).
      - `prior_recap`: concrete meeting history and background (past chats on this topic, `#corpdev-backroom` / deal-channel mentions, intro email context, prior tensions or open dependencies, with dates/sources).
      - `talking_points`: 3 to 5 specific questions, decisions, or points Stefan should bring into the room.
@@ -93,7 +108,7 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 - Use cached `resolved_channel_id`s first (zero redundant `slack_search_channels` calls!). Persist any newly resolved IDs via `cache_slack_channels`.
 - Tier 1 (100% direct read, morning and update): all active watchlist channels, all `critical`/`high` VIP channels, and DMs/group DMs (`is:dm`, `is:mpim`, plus high-priority attendees and active deals).
 - Tier 2 (`normal` thematic channels, morning runs): read in parallel batches; 0-message channels count as verified quiet.
-- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include required `external_ts`, `author`, `summary`, `posted_at` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm`, follow-ups via `upsert_actions_batch`, and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
+- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include required `external_ts`, `author`, `summary`, `posted_at` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm` (always pass the real Slack DM permalink as `link_url` when available!), follow-ups via `upsert_actions_batch`, and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
 
 ### 4. Watchlist Topics & Daily Intel
 - Process **EVERY** topic in `bootstrap.due_topics[]` (do not skip due `weekly` topics like `code-review` or `corpdev-weekly`!). Deal topics (4a) MUST check BOTH Slack and Gmail (plus Granola if connected). Never call Calendar `search_events`.
@@ -111,7 +126,7 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
    - Gmail delta fetched (`fetch_gmail_delta_gws`), all kept `new`/`new_reply` threads triaged & written?
    - Slack Tier 1 + DMs + active Tier 2 read (using cached IDs), written with nested `messages[]`, and `attach_event_updates_batch` applied?
    - All `due_topics[]` updated (with Slack + Gmail checked for deals) & intel written on morning runs?
-   - Open actions & answered questions processed?
+   - Open actions, answered questions, and `bootstrap.pending_instructions[]` processed (`mark_instruction_applied` called)?
 4. Close honestly with `finish_briefing_run(run_id, status, summary)` (`completed` | `partial` | `failed`).
 
 ---

@@ -2,6 +2,7 @@ use crate::actions::{list_answered_questions, list_open_actions};
 use crate::config::{
     get_harness_config, CalendarClassificationConfig, EmailAutoFilePattern, UserProfileConfig,
 };
+use crate::instructions::{list_pending_for_run, ClaudeInstruction};
 use crate::tags::list_tags;
 use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
 use crate::Result;
@@ -91,6 +92,7 @@ pub struct RunBootstrap {
     pub valid_tags: Vec<String>,
     pub open_actions: Vec<CompactOpenAction>,
     pub answered_questions: Vec<CompactAnsweredQuestion>,
+    pub pending_instructions: Vec<ClaudeInstruction>,
     pub existing_today_event_count: i64,
     pub existing_tomorrow_event_count: i64,
 }
@@ -436,6 +438,8 @@ pub fn get_run_bootstrap(
         })
         .collect();
 
+    let pending_instructions = list_pending_for_run(conn).unwrap_or_default();
+
     let existing_today_event_count: i64 = conn
         .query_row(
             "SELECT COUNT(*) FROM calendar_events WHERE date = ?1",
@@ -493,6 +497,7 @@ pub fn get_run_bootstrap(
         valid_tags,
         open_actions,
         answered_questions,
+        pending_instructions,
         existing_today_event_count,
         existing_tomorrow_event_count,
     })

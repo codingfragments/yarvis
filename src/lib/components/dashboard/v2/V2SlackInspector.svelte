@@ -20,6 +20,7 @@
 		SlackInspectSelectionV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
+	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
 
 	interface Props {
 		selection: SlackInspectSelectionV2;
@@ -441,4 +442,23 @@
 			</section>
 		{/if}
 	{/if}
+
+	<!-- Per-item Claude instruction box (#2) -->
+	<V2ClaudeInstructionBox
+		entityType={selection.kind === 'message'
+			? 'slack_message'
+			: selection.kind === 'dm'
+				? 'slack_dm'
+				: 'slack_channel'}
+		entityId={selection.kind === 'message'
+			? selection.message.id
+			: selection.kind === 'dm'
+				? selection.dm.id
+				: selection.channel.id}
+		entityTitle={selection.kind === 'dm'
+			? `DM: ${selection.dm.sender}`
+			: selection.kind === 'message'
+				? `${selection.channel.channel_name} · ${selection.message.author}`
+				: selection.channel.channel_name}
+	/>
 </div>

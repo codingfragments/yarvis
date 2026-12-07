@@ -17,6 +17,10 @@ use yarvis_core::db::{
     db_status, default_db_path, default_managed_docs_dir, expand_tilde, open_and_migrate,
 };
 use yarvis_core::docs::{ensure_markdown_file, get_document, read_document_markdown};
+use yarvis_core::instructions::{
+    create_instruction, delete_instruction, dismiss_instruction, list_instructions,
+    ClaudeInstruction, CreateInstructionInput,
+};
 use yarvis_core::maintenance::{
     backup_db, list_backups, reset_briefing_data, restore_db, BackupEntry, BackupReport,
     ResetDataReport, RestoreReport,
@@ -87,6 +91,51 @@ pub fn dashboard_v2_related_context(
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     get_related_context(&conn, &entity_type, entity_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_list_instructions(
+    db_path: String,
+    entity_type: Option<String>,
+    entity_id: Option<i64>,
+    status: Option<String>,
+) -> Result<Vec<ClaudeInstruction>, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    list_instructions(
+        &conn,
+        entity_type.as_deref(),
+        entity_id,
+        status.as_deref(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_create_instruction(
+    db_path: String,
+    input: CreateInstructionInput,
+) -> Result<ClaudeInstruction, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    create_instruction(&conn, &input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_dismiss_instruction(
+    db_path: String,
+    id: i64,
+) -> Result<ClaudeInstruction, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    dismiss_instruction(&conn, id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_instruction(db_path: String, id: i64) -> Result<bool, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    delete_instruction(&conn, id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

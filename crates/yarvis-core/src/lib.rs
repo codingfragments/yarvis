@@ -6,6 +6,7 @@ pub mod db;
 pub mod docs;
 pub mod doctor;
 pub mod feedback;
+pub mod instructions;
 pub mod maintenance;
 pub mod models;
 pub mod notifications;
