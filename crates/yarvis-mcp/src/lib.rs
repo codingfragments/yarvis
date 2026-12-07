@@ -5,14 +5,17 @@ use yarvis_core::actions::{
     list_answered_questions, list_open_actions, mark_question_processed, upsert_action_item,
     upsert_question, UpsertActionItemInput, UpsertQuestionInput,
 };
+use yarvis_core::bootstrap::{cache_slack_channels, get_run_bootstrap, SlackChannelCacheInput};
 use yarvis_core::calendar::{
-    add_event_update, upsert_calendar_event, upsert_conflict, upsert_deep_brief,
-    AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput, UpsertDeepBriefInput,
+    add_event_update, detect_and_upsert_conflicts, upsert_calendar_event, upsert_conflict,
+    upsert_deep_brief, AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput,
+    UpsertDeepBriefInput,
 };
 use yarvis_core::config::get_harness_config;
 use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
 use yarvis_core::docs::{
-    read_local_document_snippet, register_document, scan_local_briefs, RegisterDocumentInput,
+    match_briefs_for_events, read_local_document_snippet, register_document, scan_local_briefs,
+    RegisterDocumentInput,
 };
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
@@ -725,6 +728,128 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "get_run_bootstrap",
+            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, RFC 3339 lookback windows (with Smart Weekday Lookback Clamp on Tue-Fri mornings), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_actions, and answered_questions.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "description": "Logical briefing date YYYY-MM-DD in active local timezone." },
+                    "tz": { "type": "string", "description": "Active IANA timezone (e.g. Europe/Berlin)." },
+                    "force_run_type": { "type": "string", "enum": ["morning", "update"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "cache_slack_channels",
+            "description": "Persist resolved Slack channel IDs (C0.../G0...) into SQLite slack_channel_cache and vip_slack_channels so future runs jump directly to slack_read_channel without slack_search_channels.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channels"],
+                "properties": {
+                    "channels": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["channel_name", "channel_id"],
+                            "properties": {
+                                "channel_name": { "type": "string" },
+                                "channel_id": { "type": "string" },
+                                "is_private": { "type": "boolean" }
+                            }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "match_briefs_for_events",
+            "description": "Deterministically match all calendar events on date (and optionally tomorrow) against local company briefs, candidate briefs, and recurring prep docs (ignoring old YYYY-MM-DD prefixes). Auto-registers canonical macOS paths in documents and returns matched docs, top excerpts, and unmatched external events in one call.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date"],
+                "properties": {
+                    "date": { "type": "string" },
+                    "include_tomorrow": { "type": "boolean", "default": true }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "detect_conflicts_for_date",
+            "description": "Deterministically detect overlapping timed meetings for date, skipping declined events and company-wide broadcasts (All Hands, Town Hall, etc.), and collapsing N-way stacks into 1 clean conflict per slot while preserving user-resolved conflicts.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["date"],
+                "properties": {
+                    "date": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_calendar_events_batch",
+            "description": "Batch-upsert multiple calendar events in one call and return a compact receipt (~80 bytes per batch instead of 3.8 KB per event). Optionally runs deterministic conflict clustering across all touched dates.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["events"],
+                "properties": {
+                    "events": { "type": "array", "items": { "type": "object" } },
+                    "auto_detect_conflicts": { "type": "boolean", "default": true }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_email_items_batch",
+            "description": "Batch-upsert multiple email items in one call and return a compact receipt { written, ids, errors }.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "items": { "type": "array", "items": { "type": "object" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_slack_channels_batch",
+            "description": "Batch-upsert multiple Slack channel digests (with nested messages[]) in one call and return a compact receipt { written, ids, messages_written, errors }.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["channels"],
+                "properties": {
+                    "channels": { "type": "array", "items": { "type": "object" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_intel_items_batch",
+            "description": "Batch-upsert multiple daily intelligence items in one call and return a compact receipt { written, ids, errors }.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "items": { "type": "array", "items": { "type": "object" } }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "upsert_actions_batch",
+            "description": "Batch-upsert multiple durable action items in one call and return a compact receipt { written, ids, errors }.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["items"],
+                "properties": {
+                    "items": { "type": "array", "items": { "type": "object" } }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -1109,6 +1234,237 @@ pub fn handle_request_with_docs(
                             })
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|snippet| text_result(&snippet))
+                    })
+                }
+                "get_run_bootstrap" => {
+                    #[derive(serde::Deserialize)]
+                    struct BootstrapArgs {
+                        date: Option<String>,
+                        tz: Option<String>,
+                        force_run_type: Option<String>,
+                    }
+                    parse_args::<BootstrapArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                get_run_bootstrap(
+                                    &c,
+                                    managed_docs_dir,
+                                    a.date.as_deref(),
+                                    a.tz.as_deref(),
+                                    a.force_run_type.as_deref(),
+                                )
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|b| text_result(&b))
+                    })
+                }
+                "cache_slack_channels" => {
+                    #[derive(serde::Deserialize)]
+                    struct CacheArgs {
+                        channels: Vec<SlackChannelCacheInput>,
+                    }
+                    parse_args::<CacheArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| cache_slack_channels(&c, &a.channels))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|saved| text_result(&json!({ "cached": saved })))
+                    })
+                }
+                "match_briefs_for_events" => {
+                    #[derive(serde::Deserialize)]
+                    struct MatchArgs {
+                        date: String,
+                        include_tomorrow: Option<bool>,
+                    }
+                    parse_args::<MatchArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                match_briefs_for_events(
+                                    &c,
+                                    managed_docs_dir,
+                                    &a.date,
+                                    a.include_tomorrow.unwrap_or(true),
+                                )
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
+                    })
+                }
+                "detect_conflicts_for_date" => args
+                    .get("date")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| (-32602, "Missing required string 'date'".to_string()))
+                    .and_then(|date| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| detect_and_upsert_conflicts(&c, date))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|conflicts| {
+                                text_result(&json!({
+                                    "date": date,
+                                    "conflicts_detected": conflicts.len(),
+                                    "conflicts": conflicts
+                                }))
+                            })
+                    }),
+                "upsert_calendar_events_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct BatchEventsArgs {
+                        events: Vec<UpsertCalendarEventInput>,
+                        auto_detect_conflicts: Option<bool>,
+                    }
+                    parse_args::<BatchEventsArgs>(args).and_then(|a| {
+                        let conn = open_and_migrate(db_path)
+                            .map_err(|e| (-32000, e.to_string()))?;
+                        let mut ids = Vec::new();
+                        let mut touched_dates = std::collections::BTreeSet::new();
+                        let mut errors = Vec::new();
+                        for (idx, ev) in a.events.iter().enumerate() {
+                            match upsert_calendar_event(&conn, ev) {
+                                Ok(rec) => {
+                                    ids.push(rec.id);
+                                    touched_dates.insert(rec.date);
+                                }
+                                Err(e) => {
+                                    errors.push(json!({
+                                        "index": idx,
+                                        "title": ev.title,
+                                        "error": e.to_string()
+                                    }));
+                                }
+                            }
+                        }
+                        let mut conflicts_detected = 0usize;
+                        if a.auto_detect_conflicts.unwrap_or(true) {
+                            for d in &touched_dates {
+                                match detect_and_upsert_conflicts(&conn, d) {
+                                    Ok(c) => conflicts_detected += c.len(),
+                                    Err(e) => errors.push(json!({
+                                        "date": d,
+                                        "error": format!("conflict detection failed: {e}")
+                                    })),
+                                }
+                            }
+                        }
+                        text_result(&json!({
+                            "written": ids.len(),
+                            "ids": ids,
+                            "dates": touched_dates.into_iter().collect::<Vec<_>>(),
+                            "conflicts_detected": conflicts_detected,
+                            "errors": errors
+                        }))
+                    })
+                }
+                "upsert_email_items_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct BatchEmailsArgs {
+                        items: Vec<UpsertEmailItemInput>,
+                    }
+                    parse_args::<BatchEmailsArgs>(args).and_then(|a| {
+                        let conn = open_and_migrate(db_path)
+                            .map_err(|e| (-32000, e.to_string()))?;
+                        let mut ids = Vec::new();
+                        let mut errors = Vec::new();
+                        for (idx, item) in a.items.iter().enumerate() {
+                            match upsert_email_item(&conn, item) {
+                                Ok(rec) => ids.push(rec.id),
+                                Err(e) => errors.push(json!({
+                                    "index": idx,
+                                    "subject": item.subject,
+                                    "error": e.to_string()
+                                })),
+                            }
+                        }
+                        text_result(&json!({
+                            "written": ids.len(),
+                            "ids": ids,
+                            "errors": errors
+                        }))
+                    })
+                }
+                "upsert_slack_channels_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct BatchSlackArgs {
+                        channels: Vec<UpsertSlackChannelInput>,
+                    }
+                    parse_args::<BatchSlackArgs>(args).and_then(|a| {
+                        let conn = open_and_migrate(db_path)
+                            .map_err(|e| (-32000, e.to_string()))?;
+                        let mut ids = Vec::new();
+                        let mut messages_written = 0usize;
+                        let mut errors = Vec::new();
+                        for (idx, ch) in a.channels.iter().enumerate() {
+                            match upsert_slack_channel(&conn, ch) {
+                                Ok(rec) => {
+                                    ids.push(rec.id);
+                                    messages_written += rec.messages.len();
+                                }
+                                Err(e) => errors.push(json!({
+                                    "index": idx,
+                                    "channel_name": ch.channel_name,
+                                    "error": e.to_string()
+                                })),
+                            }
+                        }
+                        text_result(&json!({
+                            "written": ids.len(),
+                            "ids": ids,
+                            "messages_written": messages_written,
+                            "errors": errors
+                        }))
+                    })
+                }
+                "upsert_intel_items_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct BatchIntelArgs {
+                        items: Vec<UpsertIntelItemInput>,
+                    }
+                    parse_args::<BatchIntelArgs>(args).and_then(|a| {
+                        let conn = open_and_migrate(db_path)
+                            .map_err(|e| (-32000, e.to_string()))?;
+                        let mut ids = Vec::new();
+                        let mut errors = Vec::new();
+                        for (idx, item) in a.items.iter().enumerate() {
+                            match upsert_intel_item(&conn, item) {
+                                Ok(rec) => ids.push(rec.id),
+                                Err(e) => errors.push(json!({
+                                    "index": idx,
+                                    "title": item.title,
+                                    "error": e.to_string()
+                                })),
+                            }
+                        }
+                        text_result(&json!({
+                            "written": ids.len(),
+                            "ids": ids,
+                            "errors": errors
+                        }))
+                    })
+                }
+                "upsert_actions_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct BatchActionsArgs {
+                        items: Vec<UpsertActionItemInput>,
+                    }
+                    parse_args::<BatchActionsArgs>(args).and_then(|a| {
+                        let conn = open_and_migrate(db_path)
+                            .map_err(|e| (-32000, e.to_string()))?;
+                        let mut ids = Vec::new();
+                        let mut errors = Vec::new();
+                        for (idx, item) in a.items.iter().enumerate() {
+                            match upsert_action_item(&conn, item) {
+                                Ok(rec) => ids.push(rec.id),
+                                Err(e) => errors.push(json!({
+                                    "index": idx,
+                                    "title": item.title,
+                                    "error": e.to_string()
+                                })),
+                            }
+                        }
+                        text_result(&json!({
+                            "written": ids.len(),
+                            "ids": ids,
+                            "errors": errors
+                        }))
                     })
                 }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
@@ -1732,6 +2088,125 @@ mod tests {
         .unwrap();
         let day_txt = day_res["result"]["content"][0]["text"].as_str().unwrap();
         assert!(day_txt.contains("\"deep_brief_count\": 1"));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+        let _ = std::fs::remove_dir_all(&docs_dir);
+    }
+
+    #[test]
+    fn mcp_bootstrap_batch_writes_and_conflict_clustering() {
+        let tmp = std::env::temp_dir().join(format!("yarvis_mcp_batch_{}.db", std::process::id()));
+        let docs_dir =
+            std::env::temp_dir().join(format!("yarvis_mcp_batch_docs_{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&docs_dir);
+        std::fs::create_dir_all(&docs_dir).unwrap();
+
+        // Batch calendar events: 3 overlapping real meetings + 1 All Hands broadcast
+        let batch_ev = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 70,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_calendar_events_batch",
+                    "arguments": {
+                        "auto_detect_conflicts": true,
+                        "events": [
+                            { "date": "2026-12-07", "external_id": "e1", "title": "Rizz/Datadog", "start_at": "2026-12-07T16:00:00Z", "end_at": "2026-12-07T16:45:00Z" },
+                            { "date": "2026-12-07", "external_id": "e2", "title": "Adaptive ML Monthly", "start_at": "2026-12-07T16:15:00Z", "end_at": "2026-12-07T16:45:00Z" },
+                            { "date": "2026-12-07", "external_id": "e3", "title": "Meticulous Wiz", "start_at": "2026-12-07T16:15:00Z", "end_at": "2026-12-07T16:45:00Z" },
+                            { "date": "2026-12-07", "external_id": "e4", "title": "Global Sales Call ALL HANDS", "start_at": "2026-12-07T16:00:00Z", "end_at": "2026-12-07T17:00:00Z" }
+                        ]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let ev_body: Value = serde_json::from_str(
+            batch_ev["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ev_body["written"], 4);
+        // All Hands excluded, 3-way stack collapsed to 1 clean conflict!
+        assert_eq!(ev_body["conflicts_detected"], 1);
+
+        // Batch intel with bare ad-hoc tags ("mcp", "cursor") -> auto-normalized to custom:*, 0 errors!
+        let batch_intel = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 71,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_intel_items_batch",
+                    "arguments": {
+                        "items": [
+                            {
+                                "date": "2026-12-07",
+                                "external_id": "int-1",
+                                "category_slug": "ai_agents",
+                                "title": "MCP adoption report",
+                                "summary": "Rising enterprise adoption.",
+                                "tags": ["mcp", "cursor"]
+                            }
+                        ]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let intel_body: Value = serde_json::from_str(
+            batch_intel["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(intel_body["written"], 1);
+        assert_eq!(intel_body["errors"].as_array().unwrap().len(), 0);
+
+        // Cache Slack channel + verify get_run_bootstrap returns it
+        let cached = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 72,
+                "method": "tools/call",
+                "params": {
+                    "name": "cache_slack_channels",
+                    "arguments": {
+                        "channels": [{ "channel_name": "#corpdev-backroom", "channel_id": "G010P3AFD2M", "is_private": true }]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(cached["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"cached\": 1"));
+
+        let boot = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 73,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_run_bootstrap",
+                    "arguments": { "date": "2026-12-07", "tz": "Europe/Berlin" }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let boot_txt = boot["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(boot_txt.contains("G010P3AFD2M"));
+        assert!(boot_txt.contains("\"run_type\": \"morning\""));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));

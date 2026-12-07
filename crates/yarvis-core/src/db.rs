@@ -51,6 +51,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0009_partial_run_status",
         include_str!("../migrations/0009_partial_run_status.sql"),
     ),
+    (
+        10,
+        "0010_slack_channel_cache",
+        include_str!("../migrations/0010_slack_channel_cache.sql"),
+    ),
 ];
 
 pub fn default_data_dir() -> PathBuf {
@@ -238,12 +243,12 @@ mod tests {
         let conn = open_and_migrate(&db_file).unwrap();
         let v1 = migrate(&conn).unwrap();
         let v2 = migrate(&conn).unwrap();
-        assert_eq!(v1, 9);
-        assert_eq!(v2, 9);
+        assert_eq!(v1, 10);
+        assert_eq!(v2, 10);
 
         let status = db_status(&conn, &db_file).unwrap();
         assert_eq!(status.journal_mode.to_lowercase(), "wal");
-        assert_eq!(status.schema_version, 9);
+        assert_eq!(status.schema_version, 10);
         assert!(status.exists);
     }
 }

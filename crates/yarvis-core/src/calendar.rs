@@ -766,6 +766,165 @@ pub fn upsert_calendar_event(
         .ok_or_else(|| CoreError::Message("Upserted event missing".into()))
 }
 
+const NON_BLOCKING_CONFLICT_KEYWORDS: &[&str] = &[
+    "all hands",
+    "all-hands",
+    "town hall",
+    "global sales call",
+    "company meeting",
+    "office hours",
+    "out of office",
+    "ooo",
+    "lunch",
+    "focus",
+    "hold",
+];
+
+/// Deterministically detect overlapping timed meetings for `date`, skipping declined
+/// events and optional/company-wide broadcasts (All Hands, Town Hall, etc.), and
+/// collapsing N-way overlapping stacks into 1 clustered conflict per slot instead of
+/// N*(N-1)/2 pairwise rows. Preserves any user-resolved conflicts.
+pub fn detect_and_upsert_conflicts(conn: &Connection, date: &str) -> Result<Vec<ConflictRecord>> {
+    let target_date = validate_date(date)?;
+    let user_email: String = conn
+        .query_row(
+            "SELECT value_json FROM harness_rules WHERE key = 'user_profile'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| v.get("email").and_then(|e| e.as_str()).map(|s| s.to_lowercase()))
+        .unwrap_or_default();
+
+    let mut stmt = conn.prepare(
+        "SELECT id, title, start_at, end_at, event_type
+         FROM calendar_events
+         WHERE date = ?1 AND event_type != 'all_day'
+         ORDER BY start_at ASC, end_at ASC",
+    )?;
+    let raw_events: Vec<(i64, String, String, String, String)> = stmt
+        .query_map(params![target_date], |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+
+    struct TimedEv {
+        id: i64,
+        title: String,
+        start_at: String,
+        start_ms: i64,
+        end_ms: i64,
+    }
+
+    let mut active: Vec<TimedEv> = Vec::new();
+    for (id, title, start_at, end_at, _etype) in raw_events {
+        let lower = title.to_lowercase();
+        if NON_BLOCKING_CONFLICT_KEYWORDS.iter().any(|kw| lower.contains(kw)) {
+            continue;
+        }
+        // Skip if user declined this event
+        if !user_email.is_empty() {
+            let declined: bool = conn
+                .query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM event_attendees
+                        WHERE event_id = ?1 AND LOWER(email) = ?2 AND rsvp_status = 'declined'
+                    )",
+                    params![id, user_email],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                != 0;
+            if declined {
+                continue;
+            }
+        }
+        let Ok(sdt) = chrono::DateTime::parse_from_rfc3339(&start_at) else {
+            continue;
+        };
+        let Ok(edt) = chrono::DateTime::parse_from_rfc3339(&end_at) else {
+            continue;
+        };
+        let s_ms = sdt.timestamp_millis();
+        let e_ms = edt.timestamp_millis();
+        if e_ms <= s_ms {
+            continue;
+        }
+        active.push(TimedEv {
+            id,
+            title,
+            start_at,
+            start_ms: s_ms,
+            end_ms: e_ms,
+        });
+    }
+
+    // Build connected overlap clusters (sweep-line)
+    let mut clusters: Vec<Vec<&TimedEv>> = Vec::new();
+    let mut cur_cluster: Vec<&TimedEv> = Vec::new();
+    let mut cur_max_end: i64 = i64::MIN;
+
+    for ev in &active {
+        if cur_cluster.is_empty() {
+            cur_cluster.push(ev);
+            cur_max_end = ev.end_ms;
+        } else if ev.start_ms < cur_max_end {
+            cur_cluster.push(ev);
+            if ev.end_ms > cur_max_end {
+                cur_max_end = ev.end_ms;
+            }
+        } else {
+            if cur_cluster.len() >= 2 {
+                clusters.push(cur_cluster);
+            }
+            cur_cluster = vec![ev];
+            cur_max_end = ev.end_ms;
+        }
+    }
+    if cur_cluster.len() >= 2 {
+        clusters.push(cur_cluster);
+    }
+
+    // Replace only unresolved conflicts for `target_date` (preserve user-resolved decisions!)
+    conn.execute(
+        "DELETE FROM event_conflicts WHERE date = ?1 AND resolved = 0",
+        params![target_date],
+    )?;
+
+    let mut written = Vec::new();
+    for cluster in clusters {
+        let first = cluster[0];
+        let second = cluster[1];
+        let titles: Vec<&str> = cluster.iter().map(|e| e.title.as_str()).collect();
+        let description = if cluster.len() == 2 {
+            format!("{} overlaps {}", titles[0], titles[1])
+        } else {
+            format!("{}-way overlap: {}", cluster.len(), titles.join(" · "))
+        };
+        let rec = upsert_conflict(
+            conn,
+            &UpsertConflictInput {
+                date: target_date.clone(),
+                event_a_id: Some(first.id),
+                event_b_id: Some(second.id),
+                conflict_time: second.start_at.clone(),
+                description,
+                action_needed: Some("Pick primary meeting and decline or reschedule others".into()),
+            },
+        )?;
+        written.push(rec);
+    }
+
+    Ok(written)
+}
+
 pub fn upsert_conflict(conn: &Connection, input: &UpsertConflictInput) -> Result<ConflictRecord> {
     let date = validate_date(&input.date)?;
     let conflict_time = normalize_utc(&input.conflict_time)?;
