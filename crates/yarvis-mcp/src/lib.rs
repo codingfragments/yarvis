@@ -11,7 +11,9 @@ use yarvis_core::calendar::{
 };
 use yarvis_core::config::get_harness_config;
 use yarvis_core::db::{db_status, default_managed_docs_dir, open_and_migrate};
-use yarvis_core::docs::{register_document, RegisterDocumentInput};
+use yarvis_core::docs::{
+    read_local_document_snippet, register_document, scan_local_briefs, RegisterDocumentInput,
+};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -109,12 +111,11 @@ Follow this canonical sequence for a full daily morning briefing into SQLite via
    - Call `start_briefing_run(date, run_type: "morning")` → save `run_id`.
    - Call `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)`.
 3. **Populate Calendar (Today + Tomorrow in Active Local TZ), Meeting Preps & Deep Briefs:**
-   - Determine `today` and `tomorrow` (`YYYY-MM-DD`) in the user's **active local timezone** (never UTC) and query Google Calendar across the full 48-hour window (`today 00:00` .. `tomorrow 23:59` local time) so cross-timezone meetings are never dropped.
+   - Determine `today` and `tomorrow` (`YYYY-MM-DD`) in the user's **active local timezone** (never UTC) and query Google Calendar in **two separate calls** (`today` alone, then `tomorrow` alone; if a single day overflows tool output, split into `00:00–13:00` and `13:00–23:59`).
    - Assign each event's logical `date` from its start time in the user's active local timezone, while passing offset-bearing RFC 3339 `start_at`/`end_at` (which `yarvis mcp` normalizes to canonical UTC `Z`). Upsert events for both `today` and `tomorrow`.
-   - Register any meeting prep `.md` files with `register_document` (`managed` under `~/.yarvis/docs/` or `external` full path).
-   - Call `upsert_calendar_event` for each meeting, including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`.
+   - Call `upsert_calendar_event` for each meeting, including structured `attendees[]`, `objective`, `talking_points[]`, `prep_doc_id`, and `tags[]`. Omitted optional fields (`event_type`, `urgency`, `location`, `meeting_url`, `doc_url`, `calendar_url`, `objective`, `talking_points`, `prior_recap`, `prep_doc_id`, `notes`, `attendees`) are preserved automatically via `COALESCE`.
    - Call `upsert_conflict` for overlapping slots.
-   - For every external company or interview candidate on today's schedule: first scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** matching `.md` briefs (including `-v2`, `-v3`, `-update`, `-deep-dive` variants), register each as `ownership: "external"`, layer fresh Slack/Email context into the inline summary, and pass all `doc_ids` (newest/highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
+   - For every external company, interview candidate, or prep doc on today's and tomorrow's schedule: call `scan_local_briefs(query)` (native macOS scan of `~/claude-chats/company-brief/`, `~/claude-chats/people-brief/`, `~/claude-chats/briefings/`, and `~/.yarvis/docs/` returning canonical host paths + existing `doc_id`s), call `read_local_document(path or doc_id)` to read the brief, register any unregistered files with `register_document(ownership: "external")`, and pass ALL `doc_ids` (newest/highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id OR date+event_external_id)`. Only when no company brief exists yet on a morning run, invoke `deep-company-brief` (saving to `~/claude-chats/company-brief/`, capped at 2 per morning run), then register and link it.
 4. **Populate Streams & Durable Entities:**
    - Call `upsert_email_item` (`act_today` / `fyi`), `upsert_slack_channel` (with message-level `tags[]`), `upsert_slack_dm`, and `upsert_intel_item`.
    - Call `upsert_action_item` and `upsert_question` using stable `external_key` values (user `done` / `answer` state is automatically preserved).
@@ -130,12 +131,12 @@ Use this contract for midday / pre-meeting update runs so live context lands dir
    - Call `add_event_update` targeting the meeting by `event_id` OR `(date, event_external_id)`.
    - Set `source: "slack"` (or `"email"` / `"calendar"` / `"note"`), a short `title` (e.g. `#deal-acme-corp`), a concise 1–3 sentence `summary`, and `link_url` to the exact Slack thread.
    - Yarvis watches the SQLite WAL file and pushes the update live into the open Detail Inspector within ~1 second.
-2. **Relink ALL existing Company / Candidate Deep Briefs (do NOT create new brief files on update runs):**
-   - Scan `~/claude-chats/company-brief/` (and `~/claude-docs/company-briefings/` fallback) and `~/claude-chats/people-brief/` for **ALL** existing `.md` briefs matching today's external calendar events (including `-v2`, `-v3`, `-update`, and `-deep-dive` companion files created manually or since the morning run).
-   - Register every matching file with `register_document` (`kind: "deep_brief"`, `ownership: "external"`) and pass all their IDs in `doc_ids` (newest / highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id)` so every version is linked to the company and calendar event(s). Do **not** generate new deep brief files during the update/relink phase.
+2. **Relink ALL existing Company / Candidate Deep Briefs & Preps (do NOT create new brief files on update runs):**
+   - Call `scan_local_briefs(query)` for every external meeting/company/candidate on today's and tomorrow's schedule to find **ALL** existing `.md` briefs on disk (including `-v2`, `-v3`, `-update`, and `-deep-dive` companion files) with canonical macOS host paths.
+   - Use `read_local_document(path or doc_id)` if needed for summary context, register any unregistered file via `register_document` (`kind: "deep_brief"`, `ownership: "external"`), and pass all `doc_ids` (newest / highest `-vN` first) to `upsert_deep_brief(..., doc_ids: [...], event_id OR date+event_external_id)`. Do **not** generate new deep brief files during the update/relink phase.
 3. **Patch schedule changes safely (Today + Tomorrow in Active Local TZ):**
-   - Re-scan Google Calendar across both `today` and `tomorrow` in the user's active local timezone (so newly added late-evening or early-morning cross-timezone meetings are never missed).
-   - Call `upsert_calendar_event` with the same `(date, external_id)` to update times, RSVP attendees, or talking points; omit fields you didn't change so existing metadata is preserved.
+   - Re-scan Google Calendar in **two separate calls** (`today` alone, then `tomorrow` alone) in the user's active local timezone.
+   - Call `upsert_calendar_event` with the same `(date, external_id)` to update times, RSVP attendees, or talking points; omitted optional fields are safely preserved via `COALESCE`.
    - Call `upsert_conflict` if a new overlap appeared — already-resolved conflicts stay resolved.
 "#;
 
@@ -339,7 +340,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_deep_brief",
-            "description": "Create or update a company, candidate, or person deep brief (inline summary + one or more doc_ids + optional external_url) and link it to a calendar event. Multiple briefs per subject (e.g. quick brief + -v2 deep dive) are preserved and displayed together.",
+            "description": "Create or update a company, candidate, or person deep brief (inline summary + one or more doc_ids + optional external_url) and link it to a calendar event by event_id or (date + event_external_id). Multiple briefs per subject (e.g. quick brief + -v2 deep dive) are preserved and displayed together.",
             "inputSchema": {
                 "type": "object",
                 "required": ["subject_type", "subject_name", "summary"],
@@ -350,7 +351,9 @@ fn tools_list() -> Value {
                     "doc_id": { "type": "integer", "description": "Single primary registered document ID (optional; can also use doc_ids)." },
                     "doc_ids": { "type": "array", "items": { "type": "integer" }, "description": "All registered document IDs for this subject (newest/primary first). All are linked and shown in Yarvis." },
                     "external_url": { "type": "string" },
-                    "event_id": { "type": "integer" }
+                    "event_id": { "type": "integer", "description": "Optional numeric calendar event ID to link to." },
+                    "date": { "type": "string", "description": "Optional YYYY-MM-DD when linking via event_external_id." },
+                    "event_external_id": { "type": "string", "description": "Optional calendar event external_id alternative to numeric event_id." }
                 },
                 "additionalProperties": false
             }
@@ -696,6 +699,32 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "scan_local_briefs",
+            "description": "Scan native macOS host brief and prep directories (~/claude-chats/company-brief, ~/claude-chats/people-brief, ~/claude-chats/briefings, ~/claude-docs/company-briefings, ~/.yarvis/docs) for matching Markdown files. Always returns canonical host paths plus whether each file is already registered in SQLite (with its doc_id).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string", "description": "Optional company, candidate, date, or filename search string (token-matched, case-insensitive). Omit to list newest files." },
+                    "kind": { "type": "string", "enum": ["deep_brief", "prep", "memory", "note", "all"] },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 200, "default": 40 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "read_local_document",
+            "description": "Read up to max_chars of a local Markdown document (by registered doc_id OR canonical host path inside the allowlisted brief/docs directories) so the harness can synthesize grounded summaries for deep briefs or read memory.md without container path issues.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "doc_id": { "type": "integer" },
+                    "path": { "type": "string" },
+                    "max_chars": { "type": "integer", "minimum": 200, "maximum": 32000, "default": 8000 }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -1036,6 +1065,50 @@ pub fn handle_request_with_docs(
                             })
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rec| text_result(&rec))
+                    })
+                }
+                "scan_local_briefs" => {
+                    #[derive(serde::Deserialize)]
+                    struct ScanLocalBriefsArgs {
+                        query: Option<String>,
+                        kind: Option<String>,
+                        limit: Option<usize>,
+                    }
+                    parse_args::<ScanLocalBriefsArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                scan_local_briefs(
+                                    &c,
+                                    managed_docs_dir,
+                                    a.query.as_deref(),
+                                    a.kind.as_deref(),
+                                    a.limit.unwrap_or(40),
+                                )
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|items| text_result(&items))
+                    })
+                }
+                "read_local_document" => {
+                    #[derive(serde::Deserialize)]
+                    struct ReadLocalDocumentArgs {
+                        doc_id: Option<i64>,
+                        path: Option<String>,
+                        max_chars: Option<usize>,
+                    }
+                    parse_args::<ReadLocalDocumentArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                read_local_document_snippet(
+                                    &c,
+                                    managed_docs_dir,
+                                    a.doc_id,
+                                    a.path.as_deref(),
+                                    a.max_chars.unwrap_or(8000),
+                                )
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|snippet| text_result(&snippet))
                     })
                 }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
@@ -1511,6 +1584,154 @@ mod tests {
         assert!(std::fs::read_to_string(&md_path)
             .unwrap()
             .contains("Updated via MCP."));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+        let _ = std::fs::remove_dir_all(&docs_dir);
+    }
+
+    #[test]
+    fn mcp_scan_read_local_docs_and_link_deep_brief_by_external_id() {
+        let tmp = std::env::temp_dir().join(format!("yarvis_mcp_briefs_{}.db", std::process::id()));
+        let docs_dir =
+            std::env::temp_dir().join(format!("yarvis_mcp_briefs_docs_{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&docs_dir);
+        std::fs::create_dir_all(docs_dir.join("briefs")).unwrap();
+
+        let brief_file = docs_dir.join("briefs/2026-12-07-deep-brief-rizz.md");
+        std::fs::write(&brief_file, "# Rizz Corp\nFast-growing AI infra startup.").unwrap();
+
+        // Upsert calendar event first
+        let ev_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 60,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_calendar_event",
+                    "arguments": {
+                        "date": "2026-12-07",
+                        "external_id": "gcal-rizz-1",
+                        "title": "Rizz / Datadog Intro",
+                        "start_at": "2026-12-07T15:30:00Z",
+                        "end_at": "2026-12-07T16:00:00Z",
+                        "event_type": "external"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(ev_res["result"]["content"][0]["text"].is_string());
+
+        // Scan local briefs for "rizz"
+        let scanned = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 61,
+                "method": "tools/call",
+                "params": {
+                    "name": "scan_local_briefs",
+                    "arguments": { "query": "rizz", "limit": 10 }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let scan_txt = scanned["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(scan_txt.contains("2026-12-07-deep-brief-rizz.md"));
+
+        // Read local document snippet
+        let read_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 62,
+                "method": "tools/call",
+                "params": {
+                    "name": "read_local_document",
+                    "arguments": { "path": brief_file.to_string_lossy(), "max_chars": 2000 }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(read_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fast-growing AI infra startup."));
+
+        // Register doc and link via (date + event_external_id)
+        let reg_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 63,
+                "method": "tools/call",
+                "params": {
+                    "name": "register_document",
+                    "arguments": {
+                        "kind": "deep_brief",
+                        "title": "Rizz Deep Brief",
+                        "path": brief_file.to_string_lossy(),
+                        "ownership": "managed"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let doc_val: Value =
+            serde_json::from_str(reg_res["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        let doc_id = doc_val["id"].as_i64().unwrap();
+
+        let db_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 64,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_deep_brief",
+                    "arguments": {
+                        "subject_type": "company",
+                        "subject_name": "Rizz",
+                        "summary": "Fast-growing AI infra startup meeting today.",
+                        "doc_ids": [doc_id],
+                        "date": "2026-12-07",
+                        "event_external_id": "gcal-rizz-1"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(db_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Fast-growing AI infra startup"));
+
+        // Verify event now shows deep_brief_count == 1
+        let day_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 65,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_day_state",
+                    "arguments": { "date": "2026-12-07" }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let day_txt = day_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(day_txt.contains("\"deep_brief_count\": 1"));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
