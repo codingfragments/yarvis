@@ -867,7 +867,7 @@ pub fn get_related_context(
     let mut seed_texts: Vec<String> = Vec::new();
     let mut parent_channel_id: Option<i64> = None;
 
-    let mut load_tags = |etype: &str, eid: i64, dest: &mut Vec<i64>| -> Result<()> {
+    let load_tags = |etype: &str, eid: i64, dest: &mut Vec<i64>| -> Result<()> {
         let mut s = conn.prepare(
             "SELECT t.id FROM entity_tags et
              JOIN tags t ON t.id = et.tag_id
