@@ -462,13 +462,13 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "finish_briefing_run",
-            "description": "Mark a briefing run completed or failed with a concise summary.",
+            "description": "Mark a briefing run completed, partial (real data written, some domains skipped/errored), or failed with a concise summary.",
             "inputSchema": {
                 "type": "object",
                 "required": ["run_id"],
                 "properties": {
                     "run_id": { "type": "integer" },
-                    "status": { "type": "string", "enum": ["completed", "failed"], "default": "completed" },
+                    "status": { "type": "string", "enum": ["completed", "partial", "failed"], "default": "completed" },
                     "summary": { "type": "string" }
                 },
                 "additionalProperties": false

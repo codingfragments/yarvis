@@ -153,6 +153,11 @@
 				/>
 				<span class="capitalize font-medium text-base-content/85">{latestRun.run_type}</span>
 				<span class="font-mono text-base-content/55">{runTimeLabel}</span>
+				{#if latestRun.status === 'partial'}
+					<span class="badge badge-xs badge-warning badge-soft font-mono">partial</span>
+				{:else if latestRun.status === 'failed'}
+					<span class="badge badge-xs badge-error badge-soft font-mono">failed</span>
+				{/if}
 				{#if liveEventCount > 0}
 					<span
 						class="badge badge-xs badge-success badge-soft font-mono"
