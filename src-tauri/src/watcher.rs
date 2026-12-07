@@ -1,7 +1,8 @@
 use crate::commands::settings::get_settings;
-use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
+use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
+use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
     Arc, Mutex,
@@ -39,7 +40,91 @@ impl Default for DbWatcherState {
     }
 }
 
-fn dispatch_new_notifications(app: &AppHandle, db_path: &PathBuf) {
+/// Persistent read-only SQLite connection used solely to check `PRAGMA data_version`.
+///
+/// In SQLite WAL mode, opening/closing short-lived read connections triggers `-shm`
+/// and `-wal` filesystem metadata/unlink events even when ZERO data changed.
+/// `PRAGMA data_version` increments ONLY when another connection actually commits a
+/// write transaction, completely eliminating watcher self-trigger loops.
+struct DataVersionSentinel {
+    db_path: PathBuf,
+    conn: Option<Connection>,
+    last_version: Option<i64>,
+}
+
+impl DataVersionSentinel {
+    fn new(db_path: PathBuf) -> Self {
+        let mut s = Self {
+            db_path,
+            conn: None,
+            last_version: None,
+        };
+        let _ = s.sample();
+        s
+    }
+
+    fn ensure_conn(&mut self) -> Option<&Connection> {
+        if self.conn.is_none() && self.db_path.is_file() {
+            let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            if let Ok(c) = Connection::open_with_flags(&self.db_path, flags) {
+                let _ = c.busy_timeout(Duration::from_millis(1000));
+                self.conn = Some(c);
+            }
+        }
+        self.conn.as_ref()
+    }
+
+    fn sample(&mut self) -> Option<i64> {
+        let conn = self.ensure_conn()?;
+        match conn.query_row("PRAGMA data_version", [], |r| r.get::<_, i64>(0)) {
+            Ok(v) => {
+                if self.last_version.is_none() {
+                    self.last_version = Some(v);
+                }
+                Some(v)
+            }
+            Err(_) => {
+                // DB may have been replaced (e.g. restore_db); reopen on next event
+                self.conn = None;
+                self.last_version = None;
+                None
+            }
+        }
+    }
+
+    /// Returns `true` ONLY if another connection committed a real write since the last check.
+    fn has_committed_write(&mut self) -> bool {
+        let Some(current) = self.sample() else {
+            return false;
+        };
+        match self.last_version {
+            Some(prev) if current != prev => {
+                self.last_version = Some(current);
+                true
+            }
+            None => {
+                self.last_version = Some(current);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
+fn is_relevant_fs_event(event: &Event, target_name: &str, wal_name: &str) -> bool {
+    // Ignore pure Access events and ignore `-shm` completely (SQLite touches `-shm` on reads).
+    if matches!(event.kind, EventKind::Access(_)) {
+        return false;
+    }
+    event.paths.iter().any(|p: &PathBuf| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .map(|name| name == target_name || name == wal_name)
+            .unwrap_or(false)
+    })
+}
+
+fn dispatch_new_notifications(app: &AppHandle, db_path: &Path) {
     let settings = match get_settings() {
         Ok(s) => s,
         Err(_) => return,
@@ -90,7 +175,7 @@ fn dispatch_new_notifications(app: &AppHandle, db_path: &PathBuf) {
 }
 
 impl DbWatcherState {
-    /// Start (or retarget) a debounced file watcher on the SQLite DB + WAL/SHM files.
+    /// Start (or retarget) a debounced file watcher on the SQLite DB + WAL files.
     pub fn watch(&self, app: AppHandle, db_path: PathBuf) -> Result<(), String> {
         let mut guard = self.inner.lock().map_err(|e| e.to_string())?;
         if let Some(ref active) = *guard {
@@ -114,19 +199,12 @@ impl DbWatcherState {
             .to_string();
 
         let wal_name = format!("{target_name}-wal");
-        let shm_name = format!("{target_name}-shm");
 
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let mut watcher = RecommendedWatcher::new(
             move |res: notify::Result<Event>| {
                 if let Ok(event) = res {
-                    let relevant = event.paths.iter().any(|p| {
-                        p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|name| name == target_name || name == wal_name || name == shm_name)
-                            .unwrap_or(false)
-                    });
-                    if relevant {
+                    if is_relevant_fs_event(&event, &target_name, &wal_name) {
                         let _ = tx.send(());
                     }
                 }
@@ -144,9 +222,12 @@ impl DbWatcherState {
         let db_path_for_thread = db_path.clone();
         let db_path_str = db_path.to_string_lossy().to_string();
 
-        // Debounce rapid WAL/SHM bursts (~350ms) before notifying Svelte & firing OS alerts.
+        // Debounce rapid WAL bursts (~400ms), then gate on SQLite PRAGMA data_version
+        // so read-only refreshes or SHM touches NEVER emit phantom dashboard:updated events.
         thread::spawn(move || {
-            let debounce = Duration::from_millis(350);
+            let debounce = Duration::from_millis(400);
+            let mut sentinel = DataVersionSentinel::new(db_path_for_thread.clone());
+
             while rx.recv().is_ok() {
                 if gen_clone.load(Ordering::SeqCst) != 1 {
                     break;
@@ -168,12 +249,20 @@ impl DbWatcherState {
                 if gen_clone.load(Ordering::SeqCst) != 1 {
                     break;
                 }
+
+                // Gate: only emit when another connection actually committed a write!
+                if !sentinel.has_committed_write() {
+                    continue;
+                }
+
                 let payload = DbUpdatedPayload {
                     db_path: db_path_str.clone(),
                     detected_at: now_utc(),
                 };
                 let _ = app.emit("dashboard:updated", payload);
                 dispatch_new_notifications(&app, &db_path_for_thread);
+                // Re-sample after dispatch_new_notifications in case it wrote to notified_events
+                let _ = sentinel.has_committed_write();
             }
         });
 
@@ -184,5 +273,54 @@ impl DbWatcherState {
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yarvis_core::db::open_and_migrate;
+
+    #[test]
+    fn sentinel_ignores_reads_and_fires_only_on_real_commits() {
+        let tmp = std::env::temp_dir().join(format!("yarvis_watcher_test_{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+
+        {
+            let conn = open_and_migrate(&tmp).unwrap();
+            let _ = conn.query_row("SELECT COUNT(*) FROM briefing_days", [], |r| r.get::<_, i64>(0));
+        }
+
+        let mut sentinel = DataVersionSentinel::new(tmp.clone());
+        assert!(!sentinel.has_committed_write());
+
+        // Opening and reading from another connection MUST NOT trigger has_committed_write
+        {
+            let reader = open_and_migrate(&tmp).unwrap();
+            let _: i64 = reader
+                .query_row("SELECT COUNT(*) FROM briefing_days", [], |r| r.get(0))
+                .unwrap();
+        }
+        assert!(!sentinel.has_committed_write());
+
+        // Committing a real write from another connection MUST trigger exactly once
+        {
+            let writer = open_and_migrate(&tmp).unwrap();
+            writer
+                .execute(
+                    "INSERT INTO briefing_days (date, greeting, focus_text, calendar_summary, updated_at) VALUES ('2026-12-07', 'Hi', 'Focus', '', '2026-12-07T00:00:00Z')",
+                    [],
+                )
+                .unwrap();
+        }
+        assert!(sentinel.has_committed_write());
+        // Second check without another write MUST return false
+        assert!(!sentinel.has_committed_write());
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
     }
 }
