@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import {
 		ArrowLeft,
+		BarChart3,
 		BellOff,
 		ExternalLink,
 		Flame,
@@ -20,6 +21,8 @@
 	import * as v2Service from '$lib/services/dashboardV2';
 	import { isTauri, openUrl } from '$lib/services/tauri';
 	import OliAskInspector from '$lib/components/oli/OliAskInspector.svelte';
+	import OliOverviewPanel from '$lib/components/oli/OliOverviewPanel.svelte';
+	import OliTopicSparkline from '$lib/components/oli/OliTopicSparkline.svelte';
 	import type {
 		OliAskRecord,
 		OliDashboardState,
@@ -31,13 +34,14 @@
 	const inTauri = isTauri();
 	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
 
-	type OliView = 'asks' | 'topics' | 'updates' | 'people';
+	type OliView = 'overview' | 'asks' | 'topics' | 'updates' | 'people';
 
 	let stateData = $state<OliDashboardState | null>(null);
 	let loading = $state(false);
 	let importing = $state(false);
 	let error = $state<string | null>(null);
-	let view = $state<OliView>('asks');
+	let view = $state<OliView>('overview');
+	let scopeGroup = $state<string>('all'); // Global scope across Overview + Asks + Topics
 
 	// Filters
 	let query = $state('');
@@ -75,7 +79,12 @@
 		return () => unlisten?.();
 	});
 
-	const asks = $derived(stateData?.asks ?? []);
+	const rawAsks = $derived(stateData?.asks ?? []);
+	const asks = $derived(
+		scopeGroup === 'all' ? rawAsks : rawAsks.filter((a) => a.owner_group === scopeGroup)
+	);
+	const sparkTodayIso = new Date().toISOString().slice(0, 10);
+	const sparkStartIso = new Date(Date.now() - 59 * 86_400_000).toISOString().slice(0, 10);
 	const updates = $derived(stateData?.updates ?? []);
 	const people = $derived(stateData?.people ?? []);
 	const unknownPeople = $derived(stateData?.unknown_people ?? []);
@@ -205,6 +214,7 @@
 	});
 
 	const viewTabs = $derived([
+		{ key: 'overview' as OliView, label: 'Overview', icon: BarChart3, count: null as number | null },
 		{ key: 'asks' as OliView, label: 'Asks', icon: Target, count: filteredAsks.length },
 		{ key: 'topics' as OliView, label: 'Topics', icon: Layers, count: topicSummaries.length },
 		{ key: 'updates' as OliView, label: 'Updates', icon: MessageSquare, count: filteredUpdates.length },
@@ -299,39 +309,27 @@
 			</div>
 		</div>
 
-		<!-- KPI Pills -->
-		<div class="flex items-center gap-1.5 flex-wrap text-xs font-mono">
-			<button
-				type="button"
-				class="badge badge-sm badge-error badge-soft cursor-pointer"
-				onclick={() => { view = 'asks'; stateFilter = 'open'; }}
-			>
-				{kpis.open} open
-			</button>
-			<button
-				type="button"
-				class="badge badge-sm badge-warning badge-soft cursor-pointer"
-				onclick={() => { view = 'asks'; stateFilter = 'in_progress'; }}
-			>
-				{kpis.inProgress} in progress
-			</button>
-			<button
-				type="button"
-				class="badge badge-sm badge-success badge-soft cursor-pointer"
-				onclick={() => { view = 'asks'; stateFilter = 'answered'; }}
-			>
-				{kpis.answered} answered
-			</button>
-			{#if kpis.high > 0}
-				<button
-					type="button"
-					class="badge badge-sm badge-warning gap-0.5 cursor-pointer"
-					onclick={() => { view = 'asks'; stateFilter = 'active'; interestFilter = 'high'; }}
-				>
-					<Flame class="w-3 h-3" />
-					{kpis.high} high
-				</button>
-			{/if}
+		<!-- Group Scope Switcher + Refresh -->
+		<div class="flex items-center gap-2 flex-wrap">
+			<div class="join">
+				{#each [
+					['all', 'All'],
+					['corpdev', 'CorpDev'],
+					['product', 'Product'],
+					['eng', 'Eng'],
+					['sales', 'Sales']
+				] as [gk, glabel] (gk)}
+					<button
+						type="button"
+						class="btn btn-xs join-item {scopeGroup === gk
+							? 'btn-primary'
+							: 'btn-ghost border border-base-content/10'}"
+						onclick={() => (scopeGroup = gk)}
+					>
+						{glabel}
+					</button>
+				{/each}
+			</div>
 			<button
 				type="button"
 				class="btn btn-xs btn-ghost border border-base-content/10"
@@ -356,7 +354,9 @@
 				>
 					<Icon class="w-3.5 h-3.5" />
 					<span>{tab.label}</span>
-					<span class="font-mono text-[10px] opacity-75">{tab.count}</span>
+					{#if tab.count !== null}
+						<span class="font-mono text-[10px] opacity-75">{tab.count}</span>
+					{/if}
 				</button>
 			{/each}
 		</div>
@@ -453,7 +453,26 @@
 		<!-- Main Workspace + Optional Right-Rail Ask Inspector -->
 		<div class="flex flex-1 min-h-0 overflow-hidden -mx-4">
 			<main class="flex-1 min-w-0 overflow-y-auto overscroll-contain px-4 py-3">
-				{#if view === 'asks'}
+				{#if view === 'overview'}
+					<OliOverviewPanel
+						{asks}
+						{updates}
+						{topicTriageMap}
+						{selectedAskId}
+						activeGroupFilter={groupFilter}
+						onSelectAsk={(id) => (selectedAskId = id)}
+						onJumpTopic={(topic) => {
+							query = topic;
+							stateFilter = 'all';
+							view = 'asks';
+						}}
+						onSelectGroup={(g) => {
+							groupFilter = groupFilter === g ? 'all' : g;
+							stateFilter = 'active';
+							view = 'asks';
+						}}
+					/>
+				{:else if view === 'asks'}
 					{#if filteredAsks.length === 0}
 						<div class="py-12 text-center text-xs text-base-content/50">
 							No Oli asks match the active filters.
@@ -539,6 +558,8 @@
 					<div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
 						{#each topicSummaries as t (t.topic)}
 							{@const tr = topicTriageMap.get(t.topic)}
+							{@const tAsks = asks.filter((a) => (a.topic || '(Uncategorized)') === t.topic)}
+							{@const tUpds = updates.filter((u) => u.topic === t.topic)}
 							<div class="rounded-xl bg-base-200/45 border border-base-content/10 p-3 flex flex-col gap-2 {tr?.muted ? 'opacity-55' : ''}">
 								<div class="flex items-start justify-between gap-2">
 									<button
@@ -552,14 +573,22 @@
 									>
 										{t.topic}
 									</button>
-									<button
-										type="button"
-										class="btn btn-xs btn-ghost text-base-content/50 hover:text-warning"
-										title={tr?.muted ? 'Unmute topic' : 'Mute topic'}
-										onclick={() => void handleToggleTopicMute(t.topic, Boolean(tr?.muted))}
-									>
-										<BellOff class="w-3 h-3" />
-									</button>
+									<div class="flex items-center gap-1.5 shrink-0">
+										<OliTopicSparkline
+											asks={tAsks}
+											updates={tUpds}
+											startDateIso={sparkStartIso}
+											todayIso={sparkTodayIso}
+										/>
+										<button
+											type="button"
+											class="btn btn-xs btn-ghost text-base-content/50 hover:text-warning"
+											title={tr?.muted ? 'Unmute topic' : 'Mute topic'}
+											onclick={() => void handleToggleTopicMute(t.topic, Boolean(tr?.muted))}
+										>
+											<BellOff class="w-3 h-3" />
+										</button>
+									</div>
 								</div>
 								<div class="flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
 									{#if t.openCount > 0}
@@ -666,8 +695,8 @@
 				{/if}
 			</main>
 
-			<!-- Right-Rail Ask Detail Inspector -->
-			{#if selectedAsk && view === 'asks'}
+			<!-- Right-Rail Ask Detail Inspector (available in Overview & Asks) -->
+			{#if selectedAsk && (view === 'asks' || view === 'overview')}
 				<aside class="w-[420px] shrink-0 border-l border-base-content/10 bg-base-200/30 overflow-y-auto overscroll-contain">
 					<OliAskInspector
 						ask={selectedAsk}
