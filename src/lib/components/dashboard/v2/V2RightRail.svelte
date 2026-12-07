@@ -6,10 +6,15 @@
 		ActionItemPreviewV2,
 		CalendarEventDetailV2,
 		CreateManualActionInputV2,
+		EmailPreviewV2,
+		RelatedContextV2,
+		SlackInspectSelectionV2,
 		TrackedTopicDetailV2
 	} from '$lib/types/dashboardV2';
 	import V2ActionsRail from './V2ActionsRail.svelte';
+	import V2EmailInspector from './V2EmailInspector.svelte';
 	import V2EventInspector from './V2EventInspector.svelte';
+	import V2SlackInspector from './V2SlackInspector.svelte';
 	import V2TopicInspector from './V2TopicInspector.svelte';
 
 	const STORAGE_KEY = 'yarvis.dashboardV2.rightRailWidth';
@@ -28,11 +33,18 @@
 		topicDetail: TrackedTopicDetailV2 | null;
 		topicDetailLoading: boolean;
 		topicDetailError: string | null;
+		inspectedEmail: EmailPreviewV2 | null;
+		inspectedSlack: SlackInspectSelectionV2 | null;
+		relatedContext: RelatedContextV2 | null;
+		relatedLoading: boolean;
+		relatedError: string | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
 		onShowActions: () => void;
 		onInspectEvent: (eventId: number) => void;
+		onInspectTopic: (topicId: number) => void;
+		onRefreshRelated: () => Promise<void>;
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 		onToggleConflictResolved: (id: number, currentResolved: boolean) => void;
@@ -57,11 +69,18 @@
 		topicDetail,
 		topicDetailLoading,
 		topicDetailError,
+		inspectedEmail,
+		inspectedSlack,
+		relatedContext,
+		relatedLoading,
+		relatedError,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
 		onShowActions,
 		onInspectEvent,
+		onInspectTopic,
+		onRefreshRelated,
 		onToggleTag,
 		onClearTags,
 		onToggleConflictResolved,
@@ -245,6 +264,72 @@
 			{onOpenDocument}
 			{onOpenDocumentExternal}
 		/>
+	{:else if mode === 'email' && inspectedEmail}
+		<div
+			class="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-base-content/10 shrink-0"
+		>
+			<button
+				type="button"
+				class="btn btn-ghost btn-xs gap-1 text-base-content/70"
+				onclick={onShowActions}
+			>
+				<ArrowLeft class="w-3.5 h-3.5" />
+				<span>Actions ({openActions.length})</span>
+			</button>
+			<span class="text-xs font-mono uppercase tracking-wider text-base-content/45">
+				Email Inspector
+			</span>
+		</div>
+
+		<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+			<V2EmailInspector
+				email={inspectedEmail}
+				related={relatedContext}
+				loading={relatedLoading}
+				error={relatedError}
+				{selectedTagIds}
+				{displayZone}
+				{onToggleTag}
+				{onInspectEvent}
+				{onInspectTopic}
+				{onCreateAction}
+				{onToggleActionDone}
+				{onRefreshRelated}
+			/>
+		</div>
+	{:else if mode === 'slack' && inspectedSlack}
+		<div
+			class="flex items-center justify-between gap-2 px-3.5 py-2.5 border-b border-base-content/10 shrink-0"
+		>
+			<button
+				type="button"
+				class="btn btn-ghost btn-xs gap-1 text-base-content/70"
+				onclick={onShowActions}
+			>
+				<ArrowLeft class="w-3.5 h-3.5" />
+				<span>Actions ({openActions.length})</span>
+			</button>
+			<span class="text-xs font-mono uppercase tracking-wider text-base-content/45">
+				Slack Inspector
+			</span>
+		</div>
+
+		<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+			<V2SlackInspector
+				selection={inspectedSlack}
+				related={relatedContext}
+				loading={relatedLoading}
+				error={relatedError}
+				{selectedTagIds}
+				{displayZone}
+				{onToggleTag}
+				{onInspectEvent}
+				{onInspectTopic}
+				{onCreateAction}
+				{onToggleActionDone}
+				{onRefreshRelated}
+			/>
+		</div>
 	{:else}
 		<V2ActionsRail
 			{openActions}

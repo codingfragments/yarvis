@@ -376,6 +376,43 @@ pub fn upsert_slack_channel(
     let tx = conn.unchecked_transaction()?;
     ensure_day(&tx, &date, &now)?;
 
+    // Look up cached Slack channel ID (C0.../G0...) to auto-build direct Slack permalinks when omitted
+    let norm_ch = if channel_name.starts_with('#') {
+        channel_name.to_lowercase()
+    } else {
+        format!("#{}", channel_name.to_lowercase())
+    };
+    let cached_channel_id: Option<String> = tx
+        .query_row(
+            "SELECT channel_id FROM slack_channel_cache WHERE LOWER(channel_name) = ?1",
+            params![norm_ch],
+            |r| r.get(0),
+        )
+        .optional()?
+        .or_else(|| {
+            tx.query_row(
+                "SELECT resolved_channel_id FROM vip_slack_channels
+                 WHERE LOWER(matcher_value) = ?1 AND resolved_channel_id IS NOT NULL AND resolved_channel_id != ''",
+                params![norm_ch],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+        });
+
+    let effective_ch_link: Option<String> = input
+        .link_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            cached_channel_id
+                .as_ref()
+                .map(|cid| format!("https://dd.slack.com/archives/{cid}"))
+        });
+
     tx.execute(
         "INSERT INTO slack_channels (date, channel_name, activity_level, summary, message_count, link_url, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -391,7 +428,7 @@ pub fn upsert_slack_channel(
             activity_level,
             summary,
             msg_count,
-            input.link_url,
+            effective_ch_link,
             now
         ],
     )?;
@@ -423,6 +460,24 @@ pub fn upsert_slack_channel(
         for m in messages {
             let posted_at = normalize_utc(&m.posted_at)?;
             let urg = validate_urgency(m.urgency.as_deref())?;
+            let ext_ts = m.external_ts.trim();
+            let effective_msg_link: Option<String> = m
+                .link_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .or_else(|| {
+                    cached_channel_id.as_ref().map(|cid| {
+                        // Build exact Slack message permalink when external_ts looks like a Slack ts (digits + optional dot)
+                        let digits: String = ext_ts.chars().filter(|c| c.is_ascii_digit()).collect();
+                        if digits.len() >= 10 {
+                            format!("https://dd.slack.com/archives/{cid}/p{digits}")
+                        } else {
+                            format!("https://dd.slack.com/archives/{cid}")
+                        }
+                    })
+                });
             tx.execute(
                 "INSERT INTO slack_messages (channel_id, external_ts, author, summary, urgency, link_url, posted_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
@@ -434,11 +489,11 @@ pub fn upsert_slack_channel(
                     posted_at = excluded.posted_at",
                 params![
                     ch_id,
-                    m.external_ts.trim(),
+                    ext_ts,
                     m.author.trim(),
                     m.summary.trim(),
                     urg,
-                    m.link_url,
+                    effective_msg_link,
                     posted_at
                 ],
             )?;

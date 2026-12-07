@@ -652,3 +652,74 @@ export interface ConfigImportReportV2 {
 	vip_channels_imported: number;
 	tags_imported: number;
 }
+
+export interface RelatedEventItemV2 {
+	id: number;
+	date: string;
+	title: string;
+	start_at: string;
+	event_type: string;
+	match_reason: string;
+}
+
+export interface RelatedEmailItemV2 {
+	id: number;
+	date: string;
+	subject: string;
+	sender: string;
+	bucket: string;
+	urgency: string;
+	summary: string;
+	received_at: string | null;
+	link_url: string | null;
+	match_reason: string;
+}
+
+export interface RelatedSlackItemV2 {
+	id: number;
+	channel_id: number;
+	date: string;
+	channel_name: string;
+	author: string;
+	summary: string;
+	urgency: string;
+	posted_at: string;
+	link_url: string | null;
+	match_reason: string;
+}
+
+export interface RelatedActionItemV2 {
+	id: number;
+	title: string;
+	details: string | null;
+	source: string;
+	urgency: string;
+	status: string;
+	due_date: string | null;
+	things_dedup_key: string | null;
+	match_reason: string;
+}
+
+export interface RelatedTopicItemV2 {
+	id: number;
+	slug: string;
+	title: string;
+	kind: string;
+	stage: string | null;
+	latest_headline: string | null;
+}
+
+export interface RelatedContextV2 {
+	entity_type: string;
+	entity_id: number;
+	related_events: RelatedEventItemV2[];
+	related_emails: RelatedEmailItemV2[];
+	related_slack_messages: RelatedSlackItemV2[];
+	related_actions: RelatedActionItemV2[];
+	related_topics: RelatedTopicItemV2[];
+}
+
+export type SlackInspectSelectionV2 =
+	| { kind: 'channel'; channel: SlackChannelPreviewV2 }
+	| { kind: 'message'; channel: SlackChannelPreviewV2; message: SlackMessagePreviewV2 }
+	| { kind: 'dm'; dm: SlackDmPreviewV2 };

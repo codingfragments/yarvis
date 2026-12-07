@@ -1,6 +1,7 @@
 <script lang="ts">
 	import {
 		Calendar,
+		CheckSquare,
 		Compass,
 		LayoutDashboard,
 		Mail,
@@ -52,6 +53,13 @@
 			icon: Compass,
 			count: counts?.research ?? 0,
 			accent: false
+		},
+		{
+			key: 'tasks' as V2TabKey,
+			label: 'Tasks & Qs',
+			icon: CheckSquare,
+			count: (counts?.open_actions ?? 0) + (counts?.pending_questions ?? 0),
+			accent: (counts?.pending_questions ?? 0) > 0
 		}
 	]);
 </script>

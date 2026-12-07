@@ -9,17 +9,20 @@
 	import { openUrl } from '$lib/services/tauri';
 	import type {
 		SlackChannelPreviewV2,
-		SlackDmPreviewV2
+		SlackDmPreviewV2,
+		SlackInspectSelectionV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
 		channels: SlackChannelPreviewV2[];
 		dms: SlackDmPreviewV2[];
+		selectedSlack?: SlackInspectSelectionV2 | null;
 		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
+		onInspectSlack: (sel: SlackInspectSelectionV2) => void;
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 	}
@@ -27,10 +30,12 @@
 	let {
 		channels,
 		dms,
+		selectedSlack = null,
 		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
+		onInspectSlack,
 		onToggleTag,
 		onClearTags
 	}: Props = $props();
@@ -98,11 +103,17 @@
 				<div class="flex flex-col gap-2">
 					{#each dms as dm (dm.id)}
 						{@const isFound = highlightedItem?.entityType === 'slack_dm' && highlightedItem?.entityId === dm.id}
+						{@const isSelected = selectedSlack?.kind === 'dm' && selectedSlack.dm.id === dm.id}
+						<!-- svelte-ignore a11y_click_events_have_key_events -->
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 						<article
 							data-v2-item="slack_dm-{dm.id}"
-							class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all {isFound
+							onclick={() => onInspectSlack({ kind: 'dm', dm })}
+							class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all cursor-pointer {isFound
 								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
-								: 'bg-base-200/50 border-base-content/10'}"
+								: isSelected
+									? 'bg-primary/10 border-primary/50'
+									: 'bg-base-200/50 border-base-content/10 hover:border-base-content/25'}"
 						>
 							<div class="flex items-center justify-between gap-2">
 								<div class="flex items-center gap-2">
@@ -115,10 +126,10 @@
 									<button
 										type="button"
 										class="btn btn-xs btn-ghost border border-base-content/15 gap-1 text-base-content/65 hover:text-primary"
-										onclick={() => void openUrl(dm.link_url)}
+										onclick={(e) => { e.stopPropagation(); void openUrl(dm.link_url); }}
 									>
 										<ExternalLink class="w-3 h-3" />
-										<span>Reply</span>
+										<span>Slack</span>
 									</button>
 								{/if}
 							</div>
@@ -173,11 +184,17 @@
 				<div class="flex flex-col gap-2">
 					{#each visibleChannels as ch (ch.id)}
 						{@const isFound = highlightedItem?.entityType === 'slack_channel' && highlightedItem?.entityId === ch.id}
+						{@const isChSelected = selectedSlack?.kind === 'channel' && selectedSlack.channel.id === ch.id}
+						<!-- svelte-ignore a11y_click_events_have_key_events -->
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 						<article
 							data-v2-item="slack_channel-{ch.id}"
-							class="rounded-xl border px-3.5 py-3 flex flex-col gap-2 transition-all {isFound
+							onclick={() => onInspectSlack({ kind: 'channel', channel: ch })}
+							class="rounded-xl border px-3.5 py-3 flex flex-col gap-2 transition-all cursor-pointer {isFound
 								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
-								: 'bg-base-200/45 border-base-content/10'}"
+								: isChSelected
+									? 'bg-primary/10 border-primary/50'
+									: 'bg-base-200/45 border-base-content/10 hover:border-base-content/25'}"
 						>
 							<div class="flex items-center justify-between gap-2 flex-wrap">
 								<div class="flex items-center gap-2 min-w-0">
@@ -197,7 +214,7 @@
 									<button
 										type="button"
 										class="btn btn-xs btn-ghost text-base-content/60 hover:text-primary gap-1"
-										onclick={() => void openUrl(ch.link_url)}
+										onclick={(e) => { e.stopPropagation(); void openUrl(ch.link_url); }}
 									>
 										<ExternalLink class="w-3 h-3" />
 										<span>Slack</span>
@@ -216,11 +233,18 @@
 								<div class="mt-0.5 pt-2 border-t border-base-content/10 flex flex-col gap-1.5">
 									{#each ch.messages as msg (msg.id)}
 										{@const isMsgFound = highlightedItem?.entityType === 'slack_message' && highlightedItem?.entityId === msg.id}
+										{@const isMsgSelected = selectedSlack?.kind === 'message' && selectedSlack.message.id === msg.id}
+										{@const directUrl = msg.link_url || ch.link_url}
+										<!-- svelte-ignore a11y_click_events_have_key_events -->
+										<!-- svelte-ignore a11y_no_static_element_interactions -->
 										<div
 											data-v2-item="slack_message-{msg.id}"
-											class="rounded-lg px-2.5 py-2 flex flex-col gap-1 transition-all {isMsgFound
-												? 'bg-primary/20 ring-2 ring-primary/55'
-												: 'bg-base-300/35'}"
+											onclick={(e) => { e.stopPropagation(); onInspectSlack({ kind: 'message', channel: ch, message: msg }); }}
+											class="rounded-lg px-2.5 py-2 flex flex-col gap-1 transition-all cursor-pointer border {isMsgFound
+												? 'bg-primary/20 border-primary ring-2 ring-primary/55'
+												: isMsgSelected
+													? 'bg-primary/15 border-primary/50'
+													: 'bg-base-300/35 border-transparent hover:border-base-content/15'}"
 										>
 											<div class="flex items-center justify-between gap-2 text-xs">
 												<span class="font-medium text-base-content/90">{msg.author}</span>
@@ -228,15 +252,15 @@
 													<span class="font-mono text-[11px] text-base-content/45">
 														{formatUtcTime(msg.posted_at, displayZone)}
 													</span>
-													{#if msg.link_url}
+													{#if directUrl}
 														<button
 															type="button"
-															class="text-base-content/45 hover:text-primary cursor-pointer"
-															onclick={() => void openUrl(msg.link_url)}
-															title="Open Slack message"
-															aria-label="Open Slack message"
+															class="btn btn-xs btn-ghost h-5 min-h-5 px-1.5 text-[11px] text-base-content/60 hover:text-primary gap-1"
+															onclick={(e) => { e.stopPropagation(); void openUrl(directUrl); }}
+															title={msg.link_url ? 'Open Slack message' : 'Open Slack channel'}
 														>
 															<ExternalLink class="w-3 h-3" />
+															<span>Open</span>
 														</button>
 													{/if}
 												</div>

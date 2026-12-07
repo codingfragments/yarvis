@@ -15,6 +15,7 @@
 	import V2EmailTab from '$lib/components/dashboard/v2/V2EmailTab.svelte';
 	import V2SlackTab from '$lib/components/dashboard/v2/V2SlackTab.svelte';
 	import V2ResearchTab from '$lib/components/dashboard/v2/V2ResearchTab.svelte';
+	import V2TasksTab from '$lib/components/dashboard/v2/V2TasksTab.svelte';
 	import V2RightRail from '$lib/components/dashboard/v2/V2RightRail.svelte';
 	import V2QuestionEditor from '$lib/components/dashboard/v2/V2QuestionEditor.svelte';
 	import V2CommandPalette from '$lib/components/dashboard/v2/V2CommandPalette.svelte';
@@ -69,7 +70,7 @@
 				return;
 			}
 
-			if (e.key >= '1' && e.key <= '5') {
+			if (e.key >= '1' && e.key <= '6') {
 				const idx = Number(e.key) - 1;
 				const next = V2_TAB_KEYS[idx];
 				if (next) {
@@ -130,6 +131,12 @@
 			const hit = store.pendingSearchHit;
 			store.setPendingSearchHit(null);
 			void handleSearchSelect(hit, false);
+		}
+	});
+
+	$effect(() => {
+		if (store.activeTab === 'tasks' && store.overview) {
+			void store.loadAllQuestions();
 		}
 	});
 
@@ -347,10 +354,12 @@
 				{:else if store.activeTab === 'email'}
 					<V2EmailTab
 						emails={ov.emails}
+						selectedEmailId={store.rightRailOpen && store.rightRailMode === 'email' ? (store.inspectedEmail?.id ?? null) : null}
 						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
+						onInspectEmail={(em) => void store.inspectEmail(em)}
 						onToggleTag={(id) => void store.toggleTag(id)}
 						onClearTags={() => void store.clearTags()}
 					/>
@@ -358,10 +367,12 @@
 					<V2SlackTab
 						channels={ov.slack_channels}
 						dms={ov.slack_dms}
+						selectedSlack={store.rightRailOpen && store.rightRailMode === 'slack' ? store.inspectedSlack : null}
 						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}
 						hasActiveFilters={store.hasActiveFilters}
 						displayZone={displayTz.zone}
+						onInspectSlack={(sel) => void store.inspectSlack(sel)}
 						onToggleTag={(id) => void store.toggleTag(id)}
 						onClearTags={() => void store.clearTags()}
 					/>
@@ -380,10 +391,26 @@
 						onToggleTag={(id) => void store.toggleTag(id)}
 						onClearTags={() => void store.clearTags()}
 					/>
+				{:else if store.activeTab === 'tasks'}
+					<V2TasksTab
+						openActions={ov.open_actions}
+						completedActions={ov.completed_actions}
+						questions={ov.questions}
+						allQuestions={store.allQuestions}
+						selectedTagIds={store.selectedTagIds}
+						hasActiveFilters={store.hasActiveFilters}
+						onToggleTag={(id) => void store.toggleTag(id)}
+						onClearTags={() => void store.clearTags()}
+						onCreateAction={(input) => store.createManualAction(input)}
+						onToggleActionDone={(id, cur) => void store.toggleActionDone(id, cur)}
+						onDismissAction={(id) => void store.dismissAction(id)}
+						onSendActionToThings={(action) => store.sendActionToThings(action)}
+						onOpenQuestion={(q) => store.openQuestionEditor(q)}
+					/>
 				{/if}
 			</main>
 
-			<!-- Resizable Collapsible Right Rail (Actions <-> Event Inspector <-> Topic Inspector) -->
+			<!-- Resizable Collapsible Right Rail (Actions <-> Event <-> Topic <-> Email <-> Slack) -->
 			{#if store.rightRailOpen}
 				<V2RightRail
 					mode={store.rightRailMode}
@@ -396,11 +423,28 @@
 					topicDetail={store.topicDetail}
 					topicDetailLoading={store.topicDetailLoading}
 					topicDetailError={store.topicDetailError}
+					inspectedEmail={store.inspectedEmail}
+					inspectedSlack={store.inspectedSlack}
+					relatedContext={store.relatedContext}
+					relatedLoading={store.relatedLoading}
+					relatedError={store.relatedError}
 					selectedTagIds={store.selectedTagIds}
 					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}
 					onShowActions={() => store.showActionsRail()}
 					onInspectEvent={(id) => void store.inspectEvent(id)}
+					onInspectTopic={(id) => void store.inspectTopic(id)}
+					onRefreshRelated={async () => {
+						if (store.rightRailMode === 'email' && store.inspectedEmail) {
+							await store.loadRelatedContext('email_item', store.inspectedEmail.id);
+						} else if (store.rightRailMode === 'slack' && store.inspectedSlack) {
+							const s = store.inspectedSlack;
+							await store.loadRelatedContext(
+								s.kind === 'message' ? 'slack_message' : s.kind === 'dm' ? 'slack_dm' : 'slack_channel',
+								s.kind === 'message' ? s.message.id : s.kind === 'dm' ? s.dm.id : s.channel.id
+							);
+						}
+					}}
 					onToggleTag={(id) => void store.toggleTag(id)}
 					onClearTags={() => void store.clearTags()}
 					onToggleConflictResolved={(id, cur) => void store.toggleConflictResolved(id, cur)}
@@ -483,7 +527,7 @@
 			</div>
 			<div class="p-4 flex flex-col gap-2 text-xs">
 				{#each [
-					['1 – 5', 'Switch tabs (Summary, Calendar, Email, Slack, Research)'],
+					['1 – 6', 'Switch tabs (Summary, Calendar, Email, Slack, Research, Tasks & Qs)'],
 					['[ / ]', 'Previous / Next briefing day'],
 					['T', 'Jump to Today'],
 					['R', 'Refresh Dashboard from SQLite'],

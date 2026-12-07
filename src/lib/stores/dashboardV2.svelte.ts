@@ -8,20 +8,24 @@ import type {
 	DayOverviewV2,
 	DbStatus,
 	DbUpdatedPayload,
+	EmailPreviewV2,
 	QuestionPreviewV2,
+	RelatedContextV2,
 	SearchHitV2,
+	SlackInspectSelectionV2,
 	TrackedTopicDetailV2
 } from '$lib/types/dashboardV2';
 
-export type V2TabKey = 'summary' | 'calendar' | 'email' | 'slack' | 'research';
-export type RightRailMode = 'actions' | 'inspector' | 'topic';
+export type V2TabKey = 'summary' | 'calendar' | 'email' | 'slack' | 'research' | 'tasks';
+export type RightRailMode = 'actions' | 'inspector' | 'topic' | 'email' | 'slack';
 
 export const V2_TAB_KEYS: readonly V2TabKey[] = [
 	'summary',
 	'calendar',
 	'email',
 	'slack',
-	'research'
+	'research',
+	'tasks'
 ];
 
 export interface DocViewerState {
@@ -67,6 +71,15 @@ let selectedTopicId = $state<number | null>(null);
 let topicDetail = $state<TrackedTopicDetailV2 | null>(null);
 let topicDetailLoading = $state(false);
 let topicDetailError = $state<string | null>(null);
+
+let inspectedEmail = $state<EmailPreviewV2 | null>(null);
+let inspectedSlack = $state<SlackInspectSelectionV2 | null>(null);
+let relatedContext = $state<RelatedContextV2 | null>(null);
+let relatedLoading = $state(false);
+let relatedError = $state<string | null>(null);
+
+let allQuestions = $state<QuestionPreviewV2[]>([]);
+let allQuestionsLoading = $state(false);
 
 let docViewer = $state<DocViewerState>({
 	open: false,
@@ -227,6 +240,27 @@ export function getDashboardV2Store() {
 		get topicDetailError() {
 			return topicDetailError;
 		},
+		get inspectedEmail() {
+			return inspectedEmail;
+		},
+		get inspectedSlack() {
+			return inspectedSlack;
+		},
+		get relatedContext() {
+			return relatedContext;
+		},
+		get relatedLoading() {
+			return relatedLoading;
+		},
+		get relatedError() {
+			return relatedError;
+		},
+		get allQuestions() {
+			return allQuestions;
+		},
+		get allQuestionsLoading() {
+			return allQuestionsLoading;
+		},
 		get docViewer() {
 			return docViewer;
 		},
@@ -275,6 +309,53 @@ export function getDashboardV2Store() {
 				topicDetail = null;
 			}
 			await fetchTopicDetail(topicId, !changed && topicDetail !== null);
+		},
+
+		async loadRelatedContext(entityType: string, entityId: number) {
+			if (!activeDbPath || !isTauri()) return;
+			relatedLoading = true;
+			relatedError = null;
+			try {
+				relatedContext = await v2Service.getRelatedContext(activeDbPath, entityType, entityId);
+			} catch (e) {
+				relatedError = String(e);
+			} finally {
+				relatedLoading = false;
+			}
+		},
+
+		async inspectEmail(email: EmailPreviewV2) {
+			inspectedEmail = email;
+			rightRailMode = 'email';
+			rightRailOpen = true;
+			relatedContext = null;
+			await this.loadRelatedContext('email_item', email.id);
+		},
+
+		async inspectSlack(sel: SlackInspectSelectionV2) {
+			inspectedSlack = sel;
+			rightRailMode = 'slack';
+			rightRailOpen = true;
+			relatedContext = null;
+			if (sel.kind === 'message') {
+				await this.loadRelatedContext('slack_message', sel.message.id);
+			} else if (sel.kind === 'dm') {
+				await this.loadRelatedContext('slack_dm', sel.dm.id);
+			} else {
+				await this.loadRelatedContext('slack_channel', sel.channel.id);
+			}
+		},
+
+		async loadAllQuestions() {
+			if (!activeDbPath || !isTauri()) return;
+			allQuestionsLoading = true;
+			try {
+				allQuestions = await v2Service.listAllQuestions(activeDbPath);
+			} catch {
+				// Non-fatal
+			} finally {
+				allQuestionsLoading = false;
+			}
 		},
 
 		async toggleConflictResolved(conflictId: number, currentResolved: boolean) {

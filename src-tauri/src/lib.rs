@@ -4,7 +4,7 @@ mod tray;
 mod watcher;
 
 use std::sync::atomic::Ordering;
-use tauri::{Manager, RunEvent, WindowEvent};
+use tauri::{LogicalSize, Manager, RunEvent, WindowEvent};
 use yarvis_core::db::{default_db_path, expand_tilde, open_and_migrate};
 use yarvis_core::notifications::baseline_existing_notifications;
 
@@ -18,6 +18,25 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let handle = app.handle();
+
+            // 0. Size main window to 50% width x 70% height of the active monitor, centered (#11)
+            if let Some(main_win) = app.get_webview_window("main") {
+                let mon = main_win
+                    .current_monitor()
+                    .ok()
+                    .flatten()
+                    .or_else(|| main_win.primary_monitor().ok().flatten());
+                if let Some(m) = mon {
+                    let scale = m.scale_factor().max(1.0);
+                    let mon_w = m.size().width as f64 / scale;
+                    let mon_h = m.size().height as f64 / scale;
+                    let target_w = (mon_w * 0.50).clamp(800.0, (mon_w - 40.0).max(800.0));
+                    let target_h = (mon_h * 0.70).clamp(620.0, (mon_h - 60.0).max(620.0));
+                    let _ = main_win.set_size(LogicalSize::new(target_w.round(), target_h.round()));
+                    let _ = main_win.center();
+                }
+            }
+
             // 1. Setup macOS menu-bar tray icon + popover
             tray::setup_tray(handle)?;
 
@@ -72,6 +91,7 @@ pub fn run() {
             commands::briefings::toggle_checkbox,
             commands::dashboard_v2::dashboard_v2_status,
             commands::dashboard_v2::dashboard_v2_overview,
+            commands::dashboard_v2::dashboard_v2_related_context,
             commands::dashboard_v2::dashboard_v2_period_summary,
             commands::dashboard_v2::dashboard_v2_list_topics,
             commands::dashboard_v2::dashboard_v2_topic_detail,
