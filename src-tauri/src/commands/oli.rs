@@ -2,9 +2,10 @@ use std::path::PathBuf;
 use yarvis_core::db::{default_db_path, expand_tilde, open_and_migrate};
 use yarvis_core::maintenance::{get_db_domain_counts, reset_oli_data, DbDomainCounts, ResetOliReport};
 use yarvis_core::oli::{
-    get_oli_dashboard_data, import_oli_json_dir, set_oli_ask_triage, set_oli_people,
-    set_oli_topic_triage, OliAskRecord, OliDashboardState, OliImportReport, OliPersonInput,
-    OliSetAskTriageInput, OliSetTopicTriageInput, OliTopicTriageRecord,
+    export_oli_json_file, get_oli_dashboard_data, import_oli_from_path, set_oli_ask_triage,
+    set_oli_people, set_oli_topic_triage, OliAskRecord, OliDashboardState, OliExportReport,
+    OliImportReport, OliPersonInput, OliSetAskTriageInput, OliSetTopicTriageInput,
+    OliTopicTriageRecord,
 };
 
 fn resolve_db(raw: &str) -> PathBuf {
@@ -55,7 +56,16 @@ pub fn oli_import_json_dir(
     source_dir: String,
 ) -> Result<OliImportReport, String> {
     let conn = open_and_migrate(&resolve_db(&db_path)).map_err(|e| e.to_string())?;
-    import_oli_json_dir(&conn, &source_dir).map_err(|e| e.to_string())
+    import_oli_from_path(&conn, &source_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn oli_export_json_file(
+    db_path: String,
+    export_path: String,
+) -> Result<OliExportReport, String> {
+    let conn = open_and_migrate(&resolve_db(&db_path)).map_err(|e| e.to_string())?;
+    export_oli_json_file(&conn, &export_path).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

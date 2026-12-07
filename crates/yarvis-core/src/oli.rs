@@ -139,6 +139,28 @@ pub struct OliImportReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OliExportBundle {
+    pub version: u32,
+    pub exported_at: String,
+    pub asks: Vec<OliAskRecord>,
+    pub topic_triage: Vec<OliTopicTriageRecord>,
+    pub updates: Vec<OliUpdateRecord>,
+    pub people: Vec<OliPersonRecord>,
+    pub runs: Vec<OliRunRecord>,
+    pub cursors: HashMap<String, String>,
+    pub window: Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OliExportReport {
+    pub export_path: String,
+    pub asks_count: usize,
+    pub updates_count: usize,
+    pub people_count: usize,
+    pub runs_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OliStatusReport {
     pub total_asks: i64,
     pub by_state: BTreeMap<String, i64>,
@@ -718,6 +740,194 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(conn: &Connection, dir: P) -> Result<
 
     Ok(OliImportReport {
         source_dir: root.to_string_lossy().to_string(),
+        asks_imported,
+        updates_imported,
+        people_imported,
+        runs_imported,
+        triage_imported,
+    })
+}
+
+/// Atomically export all Oli Ask Tracker tables (asks incl. user triage, topic triage, updates,
+/// people, runs, cursors & window) to a single portable JSON backup file.
+pub fn export_oli_json_file<P: AsRef<Path>>(conn: &Connection, dest: P) -> Result<OliExportReport> {
+    let target = expand_tilde(&dest.as_ref().to_string_lossy());
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let state = get_oli_dashboard_data(conn)?;
+    let bundle = OliExportBundle {
+        version: 1,
+        exported_at: now_utc(),
+        asks: state.asks,
+        topic_triage: state.topic_triage,
+        updates: state.updates,
+        people: state.people,
+        runs: state.runs,
+        cursors: state.cursors,
+        window: state.window,
+    };
+    let tmp = target.with_extension("json.tmp");
+    fs::write(&tmp, serde_json::to_string_pretty(&bundle)?)?;
+    fs::rename(&tmp, &target)?;
+
+    Ok(OliExportReport {
+        export_path: target.to_string_lossy().to_string(),
+        asks_count: bundle.asks.len(),
+        updates_count: bundle.updates.len(),
+        people_count: bundle.people.len(),
+        runs_count: bundle.runs.len(),
+    })
+}
+
+/// Import Oli Ask Tracker data from EITHER an exported JSON bundle file (`~/.yarvis/oli-backup.json`)
+/// OR a legacy `oli-ask-tracker/state/` directory.
+pub fn import_oli_from_path<P: AsRef<Path>>(conn: &Connection, path: P) -> Result<OliImportReport> {
+    let resolved = expand_tilde(&path.as_ref().to_string_lossy());
+    if resolved.is_dir() {
+        return import_oli_json_dir(conn, &resolved);
+    }
+    if !resolved.is_file() {
+        return Err(CoreError::Message(format!(
+            "Oli import path not found: {}",
+            resolved.display()
+        )));
+    }
+
+    let bundle: OliExportBundle = serde_json::from_str(&fs::read_to_string(&resolved)?)?;
+    let now = now_utc();
+    let tx = conn.unchecked_transaction()?;
+
+    let mut asks_imported = 0usize;
+    let mut updates_imported = 0usize;
+    let mut people_imported = 0usize;
+    let mut runs_imported = 0usize;
+    let mut triage_imported = 0usize;
+
+    for a in &bundle.asks {
+        let also_json = a
+            .also
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_default());
+        let thread_json = a
+            .thread
+            .as_ref()
+            .map(|v| serde_json::to_string(v).unwrap_or_default());
+        tx.execute(
+            "INSERT INTO oli_asks (
+                id, source, source_id, url, also_json, subject, topic, theme, company,
+                ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
+                state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
+                first_response_days, responses_json, followups_json, followup_notes_json, aliases_json,
+                history_json, thread_json, triage_state, triage_snooze_until, triage_pinned,
+                triage_note, triage_note_seen_at, triage_updated_at, updated_at
+             ) VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25,
+                ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35,
+                ?36, ?37, ?38, ?39
+             )
+             ON CONFLICT(id) DO UPDATE SET
+                source = excluded.source, source_id = excluded.source_id, url = excluded.url,
+                also_json = excluded.also_json, subject = excluded.subject, topic = excluded.topic,
+                theme = excluded.theme, company = excluded.company, ask_date = excluded.ask_date,
+                ask_type = excluded.ask_type, summary = excluded.summary, quote = excluded.quote,
+                to_json = excluded.to_json, owner = excluded.owner, owner_title = excluded.owner_title,
+                owner_group = excluded.owner_group, state = excluded.state, interest = excluded.interest,
+                reaction = excluded.reaction, next_step = excluded.next_step, last_activity = excluded.last_activity,
+                last_changed = excluded.last_changed, oli_seen_at = excluded.oli_seen_at,
+                first_response_days = excluded.first_response_days, responses_json = excluded.responses_json,
+                followups_json = excluded.followups_json, followup_notes_json = excluded.followup_notes_json,
+                aliases_json = excluded.aliases_json, history_json = excluded.history_json,
+                thread_json = excluded.thread_json, triage_state = excluded.triage_state,
+                triage_snooze_until = excluded.triage_snooze_until, triage_pinned = excluded.triage_pinned,
+                triage_note = excluded.triage_note, triage_note_seen_at = excluded.triage_note_seen_at,
+                triage_updated_at = excluded.triage_updated_at, updated_at = excluded.updated_at",
+            params![
+                a.id, a.source, a.source_id, a.url, also_json, a.subject, a.topic, a.theme, a.company,
+                a.ask_date, a.ask_type, a.summary, a.quote, serde_json::to_string(&a.to)?,
+                a.owner, a.owner_title, a.owner_group, a.state, a.interest, a.reaction, a.next_step,
+                a.first_seen, a.last_activity, a.last_changed, a.oli_seen_at, a.first_response_days,
+                serde_json::to_string(&a.responses)?, serde_json::to_string(&a.followups)?,
+                serde_json::to_string(&a.followup_notes)?, serde_json::to_string(&a.aliases)?,
+                serde_json::to_string(&a.history)?, thread_json, a.triage_state, a.triage_snooze_until,
+                if a.triage_pinned { 1 } else { 0 }, a.triage_note, a.triage_note_seen_at,
+                a.triage_updated_at, now
+            ],
+        )?;
+        asks_imported += 1;
+        if a.triage_pinned || a.triage_state.is_some() || !a.triage_note.is_empty() {
+            triage_imported += 1;
+        }
+    }
+
+    for tt in &bundle.topic_triage {
+        tx.execute(
+            "INSERT INTO oli_topic_triage (topic, muted, note, note_seen_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(topic) DO UPDATE SET
+                muted = excluded.muted, note = excluded.note,
+                note_seen_at = excluded.note_seen_at, updated_at = excluded.updated_at",
+            params![tt.topic, if tt.muted { 1 } else { 0 }, tt.note, tt.note_seen_at, tt.updated_at],
+        )?;
+        triage_imported += 1;
+    }
+
+    for u in &bundle.updates {
+        tx.execute(
+            "INSERT INTO oli_updates (dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(dedup_key) DO UPDATE SET summary = excluded.summary",
+            params![
+                u.dedup_key, u.topic, u.company, u.update_date, u.who, u.owner_group,
+                u.summary, u.url, u.source, u.meeting, u.first_seen
+            ],
+        )?;
+        updates_imported += 1;
+    }
+
+    for p in &bundle.people {
+        tx.execute(
+            "INSERT INTO oli_people (name, owner_group, title, basis, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(name) DO UPDATE SET
+                owner_group = excluded.owner_group, title = excluded.title,
+                basis = excluded.basis, updated_at = excluded.updated_at",
+            params![p.name, p.owner_group, p.title, p.basis, p.updated_at],
+        )?;
+        people_imported += 1;
+    }
+
+    for r in &bundle.runs {
+        let exists: i64 = tx
+            .query_row("SELECT COUNT(*) FROM oli_runs WHERE run_at = ?1", params![r.run_at], |row| row.get(0))
+            .unwrap_or(0);
+        if exists == 0 {
+            tx.execute(
+                "INSERT INTO oli_runs (run_at, kind, added, changed, updates_added, problems_json, cursors_json)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    r.run_at, r.kind, r.added, r.changed, r.updates_added,
+                    serde_json::to_string(&r.problems)?, serde_json::to_string(&r.cursors)?
+                ],
+            )?;
+            runs_imported += 1;
+        }
+    }
+
+    if !bundle.cursors.is_empty() {
+        save_oli_meta(&tx, "cursors", &json!(bundle.cursors))?;
+    }
+    if !bundle.window.is_null() {
+        save_oli_meta(&tx, "window", &bundle.window)?;
+    }
+
+    rebuild_search_index(&tx)?;
+    tx.commit()?;
+
+    Ok(OliImportReport {
+        source_dir: resolved.to_string_lossy().to_string(),
         asks_imported,
         updates_imported,
         people_imported,
@@ -1536,9 +1746,22 @@ mod tests {
         reset_briefing_data(&conn).unwrap();
         assert_eq!(list_oli_asks(&conn).unwrap().len(), 1);
 
-        // 5. Explicit reset_oli_data clears Oli tables cleanly
+        // 5. Export -> Reset -> Import round-trip preserves asks + triage + cursors!
+        let export_file =
+            std::env::temp_dir().join(format!("yarvis_oli_export_{}.json", std::process::id()));
+        let exp = export_oli_json_file(&conn, &export_file).unwrap();
+        assert_eq!(exp.asks_count, 1);
+
         let ro = reset_oli_data(&conn).unwrap();
         assert_eq!(ro.asks_deleted, 1);
         assert_eq!(list_oli_asks(&conn).unwrap().len(), 0);
+
+        let imp = import_oli_from_path(&conn, &export_file).unwrap();
+        assert_eq!(imp.asks_imported, 1);
+        let restored = list_oli_asks(&conn).unwrap();
+        assert_eq!(restored.len(), 1);
+        assert!(restored[0].triage_pinned);
+        assert_eq!(restored[0].triage_note, "Answered live by Othmane");
+        let _ = fs::remove_file(&export_file);
     }
 }

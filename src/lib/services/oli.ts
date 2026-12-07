@@ -3,6 +3,7 @@ import type {
 	DbDomainCounts,
 	OliAskRecord,
 	OliDashboardState,
+	OliExportReport,
 	OliImportReport,
 	OliPersonInput,
 	OliSetAskTriageInput,
@@ -41,6 +42,13 @@ export async function importOliJsonDir(
 	sourceDir: string
 ): Promise<OliImportReport> {
 	return invoke<OliImportReport>('oli_import_json_dir', { dbPath, sourceDir });
+}
+
+export async function exportOliJsonFile(
+	dbPath: string,
+	exportPath: string
+): Promise<OliExportReport> {
+	return invoke<OliExportReport>('oli_export_json_file', { dbPath, exportPath });
 }
 
 export async function resetOliData(dbPath: string): Promise<ResetOliReport> {

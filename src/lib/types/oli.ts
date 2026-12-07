@@ -115,6 +115,14 @@ export interface OliImportReport {
 	triage_imported: number;
 }
 
+export interface OliExportReport {
+	export_path: string;
+	asks_count: number;
+	updates_count: number;
+	people_count: number;
+	runs_count: number;
+}
+
 export interface ResetOliReport {
 	asks_deleted: number;
 	updates_deleted: number;

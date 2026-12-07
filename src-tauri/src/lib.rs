@@ -156,6 +156,7 @@ pub fn run() {
             commands::oli::oli_set_topic_triage,
             commands::oli::oli_set_person_group,
             commands::oli::oli_import_json_dir,
+            commands::oli::oli_export_json_file,
             commands::oli::oli_reset_data,
             commands::oli::db_get_domain_counts,
             tray::tray_open_route,

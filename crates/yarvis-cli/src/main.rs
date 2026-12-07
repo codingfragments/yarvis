@@ -27,8 +27,8 @@ use yarvis_core::maintenance::{
     restore_db, vacuum_db, PurgeOptions,
 };
 use yarvis_core::oli::{
-    get_oli_recheck, get_oli_status, import_oli_json_dir, list_oli_unknown_people, set_oli_people,
-    OliPersonInput,
+    export_oli_json_file, get_oli_recheck, get_oli_status, import_oli_from_path,
+    list_oli_unknown_people, set_oli_people, OliPersonInput,
 };
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -433,11 +433,20 @@ enum QuestionsAction {
 
 #[derive(Subcommand, Debug)]
 enum OliAction {
-    /// Import legacy JSON state from ~/claude-chats/apps/oli-ask-tracker/state into SQLite
+    /// Import Oli Tracker data from either an exported JSON bundle or legacy state/ directory
     Import {
-        /// Path to state directory (default: ~/claude-chats/apps/oli-ask-tracker/state)
+        /// Path to JSON bundle or legacy state/ directory
         #[arg(default_value = "~/claude-chats/apps/oli-ask-tracker/state")]
         dir: String,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export all Oli Tracker asks, triage, updates, people, runs & cursors to a portable JSON file
+    Export {
+        /// Destination JSON path (default: ~/.yarvis/oli-backup.json)
+        #[arg(default_value = "~/.yarvis/oli-backup.json")]
+        path: String,
         /// Output JSON
         #[arg(long)]
         json: bool,
@@ -1754,7 +1763,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let conn = open_and_migrate(&db_path)?;
             match action {
                 OliAction::Import { dir, json } => {
-                    let rep = import_oli_json_dir(&conn, &dir)?;
+                    let rep = import_oli_from_path(&conn, &dir)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
@@ -1766,6 +1775,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             rep.people_imported,
                             rep.runs_imported,
                             rep.triage_imported
+                        );
+                    }
+                }
+                OliAction::Export { path, json } => {
+                    let rep = export_oli_json_file(&conn, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Exported Oli Tracker to {}: {} asks, {} updates, {} people, {} runs",
+                            rep.export_path,
+                            rep.asks_count,
+                            rep.updates_count,
+                            rep.people_count,
+                            rep.runs_count
                         );
                     }
                 }

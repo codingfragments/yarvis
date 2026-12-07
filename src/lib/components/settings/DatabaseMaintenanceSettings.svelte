@@ -28,7 +28,8 @@
 	const docsDir = $derived(settings.current.managed_docs_dir || '~/.yarvis/docs');
 
 	let configJsonPath = $state('~/.yarvis/config-backup.json');
-	let oliSourceDir = $state('~/claude-chats/apps/oli-ask-tracker/state');
+	let oliJsonPath = $state('~/.yarvis/oli-backup.json');
+	let oliLegacyDir = $state('~/claude-chats/apps/oli-ask-tracker/state');
 	let backups = $state<BackupEntryV2[]>([]);
 	let counts = $state<DbDomainCounts | null>(null);
 	let busy = $state(false);
@@ -138,13 +139,27 @@
 		}
 	}
 
-	async function handleImportOli() {
+	async function handleExportOli() {
 		busy = true;
 		try {
-			const rep = await oliService.importOliJsonDir(dbPath, oliSourceDir.trim());
+			const rep = await oliService.exportOliJsonFile(dbPath, oliJsonPath.trim());
+			setStatus(
+				`Exported Oli Tracker to ${rep.export_path} (${rep.asks_count} asks, ${rep.updates_count} updates, ${rep.people_count} people, ${rep.runs_count} runs).`
+			);
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleImportOli(source: string) {
+		busy = true;
+		try {
+			const rep = await oliService.importOliJsonDir(dbPath, source.trim());
 			await refreshMeta();
 			setStatus(
-				`Imported Oli Tracker: ${rep.asks_imported} asks, ${rep.updates_imported} updates, ${rep.people_imported} people, ${rep.runs_imported} runs.`
+				`Imported Oli Tracker from ${rep.source_dir}: ${rep.asks_imported} asks, ${rep.updates_imported} updates, ${rep.people_imported} people, ${rep.runs_imported} runs.`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -328,57 +343,52 @@
 		</div>
 	</div>
 
-	<!-- 3. Oli Ask Tracker Import & Scoped Reset -->
+	<!-- 3. Oli Ask Tracker Export / Import & Scoped Reset -->
 	<div class="rounded-lg bg-base-100/50 border border-base-content/10 p-3.5 flex flex-col gap-2.5">
 		<div class="text-xs font-semibold text-base-content flex items-center gap-1.5">
 			<Target class="w-3.5 h-3.5 text-secondary" />
-			<span>Oli Ask Tracker Data</span>
+			<span>Oli Ask Tracker JSON Export / Import</span>
 		</div>
 		<div class="flex items-center gap-2 flex-wrap">
 			<input
 				type="text"
-				class="input input-xs input-bordered font-mono flex-1 min-w-[240px]"
-				bind:value={oliSourceDir}
+				class="input input-xs input-bordered font-mono flex-1 min-w-[220px]"
+				bind:value={oliJsonPath}
 			/>
 			<button
 				type="button"
-				class="btn btn-xs btn-secondary btn-outline gap-1"
+				class="btn btn-xs btn-outline gap-1"
 				disabled={busy}
-				onclick={() => void handleImportOli()}
+				onclick={() => void handleExportOli()}
+			>
+				<Download class="w-3 h-3" />
+				<span>Export</span>
+			</button>
+			<button
+				type="button"
+				class="btn btn-xs btn-outline gap-1"
+				disabled={busy}
+				onclick={() => void handleImportOli(oliJsonPath)}
 			>
 				<Upload class="w-3 h-3" />
-				<span>Import JSON State</span>
+				<span>Import</span>
 			</button>
 		</div>
-		<div class="flex items-center justify-between gap-2 pt-1 border-t border-base-content/10 flex-wrap">
-			<span class="text-[11px] text-base-content/50">
-				Clear only Oli asks, updates, people &amp; runs (keeps Briefings &amp; Yarvis config intact).
-			</span>
-			{#if confirmResetOli}
-				<div class="flex items-center gap-1">
-					<button
-						type="button"
-						class="btn btn-xs btn-error"
-						disabled={busy}
-						onclick={() => void handleResetOli()}
-					>
-						Yes, Wipe Oli Data
-					</button>
-					<button type="button" class="btn btn-xs btn-ghost" onclick={() => (confirmResetOli = false)}>
-						Cancel
-					</button>
-				</div>
-			{:else}
-				<button
-					type="button"
-					class="btn btn-xs btn-ghost text-error/80 hover:text-error gap-1"
-					disabled={busy}
-					onclick={() => (confirmResetOli = true)}
-				>
-					<Trash2 class="w-3 h-3" />
-					<span>Reset Oli Data</span>
-				</button>
-			{/if}
+		<div class="flex items-center gap-2 flex-wrap">
+			<input
+				type="text"
+				class="input input-xs input-bordered font-mono flex-1 min-w-[220px] text-base-content/65"
+				bind:value={oliLegacyDir}
+			/>
+			<button
+				type="button"
+				class="btn btn-xs btn-ghost border border-base-content/10 gap-1"
+				disabled={busy}
+				onclick={() => void handleImportOli(oliLegacyDir)}
+			>
+				<Upload class="w-3 h-3" />
+				<span>Import Legacy state/</span>
+			</button>
 		</div>
 	</div>
 
@@ -420,6 +430,48 @@
 			>
 				<Trash2 class="w-3 h-3" />
 				<span>Reset Briefing Data</span>
+			</button>
+		{/if}
+	</div>
+
+	<!-- 5. Scoped Reset Oli Tracker Data -->
+	<div class="rounded-lg bg-error/5 border border-error/20 p-3.5 flex items-center justify-between gap-3 flex-wrap">
+		<div>
+			<div class="text-xs font-semibold text-error flex items-center gap-1.5">
+				<AlertTriangle class="w-3.5 h-3.5" />
+				<span>Reset Oli Tracker Data (Keep Briefings &amp; Config)</span>
+			</div>
+			<p class="text-[11px] text-base-content/60 mt-0.5">
+				Deletes all Oli asks, triage flags/notes, progress updates, people directory &amp; refresh run logs. Preserves Daily Briefings, Watchlist, VIP Slack, Rules, Feedback &amp; Claude Instructions.
+			</p>
+		</div>
+		{#if confirmResetOli}
+			<div class="flex items-center gap-1.5 shrink-0">
+				<button
+					type="button"
+					class="btn btn-xs btn-error"
+					disabled={busy}
+					onclick={() => void handleResetOli()}
+				>
+					Confirm Reset
+				</button>
+				<button
+					type="button"
+					class="btn btn-xs btn-ghost"
+					onclick={() => (confirmResetOli = false)}
+				>
+					Cancel
+				</button>
+			</div>
+		{:else}
+			<button
+				type="button"
+				class="btn btn-xs btn-outline btn-error gap-1 shrink-0"
+				disabled={busy}
+				onclick={() => (confirmResetOli = true)}
+			>
+				<Trash2 class="w-3 h-3" />
+				<span>Reset Oli Data</span>
 			</button>
 		{/if}
 	</div>
