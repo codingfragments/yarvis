@@ -82,3 +82,23 @@ run = "cargo run -q -p yarvis-cli -- config show"
 [tasks."config:import"]
 description = "Import ~/claude-chats/src/daily/briefing_config.yaml into SQLite"
 run = "cargo run -q -p yarvis-cli -- config import-yaml ~/claude-chats/src/daily/briefing_config.yaml"
+
+[tasks.doctor]
+description = "Check Yarvis setup health (versions, SQLite WAL, gws OAuth, Claude Desktop MCP & skills)"
+run = "cargo run -q -p yarvis-cli -- doctor"
+
+[tasks."doctor:live"]
+description = "Run Yarvis doctor including live read-only Google Calendar & Gmail probes via gws"
+run = "cargo run -q -p yarvis-cli -- doctor --live"
+
+[tasks."sync:calendar"]
+description = "Deterministic local Google Calendar sync (today + tomorrow, conflicts, briefs) via gws"
+run = "cargo run -q -p yarvis-cli -- sync calendar"
+
+[tasks."sync:gmail"]
+description = "Deterministic local reply-safe Gmail delta preview via gws"
+run = "cargo run -q -p yarvis-cli -- sync gmail"
+
+[tasks."sync:check"]
+description = "Zero-cost 2-hour gatekeeper: sync Calendar live and check if waking an LLM is needed"
+run = "cargo run -q -p yarvis-cli -- sync check-delta"

@@ -14,9 +14,11 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
+use yarvis_core::doctor::{run_doctor, CheckStatus};
 use yarvis_core::feedback::{
     export_feedback_markdown, get_feedback, list_feedback, update_feedback, UpdateFeedbackInput,
 };
+use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
     backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, restore_db,
     vacuum_db, PurgeOptions,
@@ -109,6 +111,23 @@ enum Commands {
     Feedback {
         #[command(subcommand)]
         action: FeedbackAction,
+    },
+    /// Run health & alignment checks (versions, SQLite WAL, gws OAuth/scopes, Claude Desktop MCP & skills)
+    Doctor {
+        /// Run live read-only Google Calendar & Gmail API probes via gws
+        #[arg(long)]
+        live: bool,
+        /// Optional managed Markdown docs directory
+        #[arg(long)]
+        docs_dir: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Deterministic local Google Calendar & Gmail pre-collector via gws ($0 LLM cost)
+    Sync {
+        #[command(subcommand)]
+        action: SyncAction,
     },
     /// Aggregate multi-day / weekly review rollup (meetings, actions, questions, Watchlist deltas)
     Review {
@@ -389,6 +408,55 @@ enum QuestionsAction {
         older_than: String,
         #[arg(long)]
         include_pending: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum SyncAction {
+    /// Sync today + tomorrow Google Calendar events, clustered conflicts & local brief/prep links via gws
+    Calendar {
+        /// Logical date YYYY-MM-DD (default: today UTC)
+        #[arg(long)]
+        date: Option<String>,
+        /// Active IANA timezone (e.g. Europe/Berlin)
+        #[arg(long)]
+        tz: Option<String>,
+        /// Optional managed Markdown docs directory
+        #[arg(long)]
+        docs_dir: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Fetch reply-safe, noise-filtered, quote-stripped Gmail delta via gws
+    Gmail {
+        /// RFC 3339 lower bound (defaults to bootstrap email_since)
+        #[arg(long)]
+        since: Option<String>,
+        /// Max kept threads to fetch bodies for
+        #[arg(long, default_value_t = 25)]
+        max_threads: usize,
+        /// Optional managed Markdown docs directory
+        #[arg(long)]
+        docs_dir: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Zero-cost 2-hour gatekeeper: sync Calendar live and report whether waking an LLM is needed
+    CheckDelta {
+        /// Logical date YYYY-MM-DD
+        #[arg(long)]
+        date: Option<String>,
+        /// Active IANA timezone
+        #[arg(long)]
+        tz: Option<String>,
+        /// Optional managed Markdown docs directory
+        #[arg(long)]
+        docs_dir: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1369,6 +1437,109 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 FeedbackAction::Export { status, kind } => {
                     let md = export_feedback_markdown(&conn, Some(&status), kind.as_deref())?;
                     print!("{md}");
+                }
+            }
+        }
+        Commands::Doctor { live, docs_dir, json } => {
+            let docs_path = docs_dir
+                .as_deref()
+                .map(expand_tilde)
+                .unwrap_or_else(default_managed_docs_dir);
+            let rep = run_doctor(&db_path, &docs_path, live);
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rep)?);
+            } else {
+                println!(
+                    "Yarvis Doctor (binary v{}, expected skill v{})\n",
+                    rep.binary_version, rep.expected_skill_version
+                );
+                for c in &rep.checks {
+                    let badge = match c.status {
+                        CheckStatus::Ok => "[OK]  ",
+                        CheckStatus::Warn => "[WARN]",
+                        CheckStatus::Fail => "[FAIL]",
+                    };
+                    println!("{badge} {:<34} {}", c.name, c.summary);
+                    if let Some(ref hint) = c.fix_hint {
+                        println!("       -> Fix: {hint}");
+                    }
+                }
+            }
+            if rep.overall == CheckStatus::Fail {
+                return Err("One or more doctor checks failed".into());
+            }
+        }
+        Commands::Sync { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                SyncAction::Calendar { date, tz, docs_dir, json } => {
+                    let docs_path = docs_dir
+                        .as_deref()
+                        .map(expand_tilde)
+                        .unwrap_or_else(default_managed_docs_dir);
+                    let rep = sync_calendar_gws(&conn, &docs_path, date.as_deref(), tz.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Calendar synced ({} & {}, {}): {} events ({} today, {} tomorrow; {} skipped), {} conflicts, {} events matched local briefs",
+                            rep.today,
+                            rep.tomorrow,
+                            rep.active_timezone,
+                            rep.events_synced,
+                            rep.today_count,
+                            rep.tomorrow_count,
+                            rep.events_skipped,
+                            rep.conflicts_detected,
+                            rep.brief_matches.matched_events.len()
+                        );
+                    }
+                }
+                SyncAction::Gmail { since, max_threads, docs_dir, json } => {
+                    let docs_path = docs_dir
+                        .as_deref()
+                        .map(expand_tilde)
+                        .unwrap_or_else(default_managed_docs_dir);
+                    let rep = fetch_gmail_delta_gws(
+                        &conn,
+                        &docs_path,
+                        since.as_deref(),
+                        max_threads,
+                        &[],
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Gmail delta since {}: {} kept ({} noise skipped, {} unchanged skipped, {} total threads checked)",
+                            rep.since,
+                            rep.kept_count,
+                            rep.skipped_noise,
+                            rep.skipped_unchanged,
+                            rep.unique_threads_checked
+                        );
+                        for t in &rep.threads {
+                            println!(
+                                "  [{}] {} | {} ({})",
+                                t.reason,
+                                t.received_at,
+                                t.subject,
+                                t.sender
+                            );
+                        }
+                    }
+                }
+                SyncAction::CheckDelta { date, tz, docs_dir, json } => {
+                    let docs_path = docs_dir
+                        .as_deref()
+                        .map(expand_tilde)
+                        .unwrap_or_else(default_managed_docs_dir);
+                    let rep = check_delta_gws(&conn, &docs_path, date.as_deref(), tz.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!("{}", rep.summary);
+                    }
                 }
             }
         }

@@ -600,7 +600,7 @@ pub fn filter_candidates(
 
         let stored_ts: Option<String> = if k == "email" {
             conn.query_row(
-                "SELECT MAX(received_at) FROM email_items WHERE external_id = ?1",
+                "SELECT MAX(received_at) FROM email_items WHERE external_id = ?1 OR thread_id = ?1",
                 params![ext_id],
                 |r| r.get::<_, Option<String>>(0),
             )
