@@ -28,6 +28,7 @@ pub struct CompactSyncedEvent {
     pub attendee_count: usize,
     pub external_attendees: Vec<String>,
     pub meeting_url: Option<String>,
+    pub description_snippet: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -196,6 +197,48 @@ fn is_travel_event(title: &str) -> bool {
     l.contains("flight ") || l.contains("stay at ") || l.contains("hotel ") || l.contains("navan")
 }
 
+/// Strip HTML and Zoom / Google Meet dial-in boilerplate from a Google Calendar invite description.
+pub fn clean_invite_description(raw: &str, max_chars: usize) -> Option<String> {
+    let plain = strip_html_tags(raw);
+    let mut kept = Vec::new();
+    for line in plain.lines() {
+        let t = line.trim();
+        let l = t.to_lowercase();
+        if l.starts_with("────────")
+            || l.starts_with("--------")
+            || l.starts_with("-::~:~::~")
+            || l.contains("join zoom meeting")
+            || l.contains("dial by your location")
+            || l.contains("one tap mobile")
+            || l.starts_with("meeting id:")
+            || l.starts_with("passcode:")
+            || l.starts_with("find your local number:")
+            || l.starts_with("join with google meet")
+            || l.starts_with("please do not edit this section")
+        {
+            break;
+        }
+        if t.is_empty() {
+            if kept.last().map(|x: &String| !x.is_empty()).unwrap_or(false) {
+                kept.push(String::new());
+            }
+        } else {
+            kept.push(t.to_string());
+        }
+    }
+    let joined = kept.join("\n").trim().to_string();
+    if joined.is_empty() {
+        return None;
+    }
+    if joined.chars().count() > max_chars {
+        let mut s: String = joined.chars().take(max_chars).collect();
+        s.push_str("...");
+        Some(s)
+    } else {
+        Some(joined)
+    }
+}
+
 /// Convert a Google Calendar event JSON object into `UpsertCalendarEventInput` (or `None` if skipped).
 pub fn parse_google_calendar_event(
     ev: &Value,
@@ -336,6 +379,11 @@ pub fn parse_google_calendar_event(
         .and_then(|a| a.get("fileUrl").and_then(Value::as_str))
         .map(str::to_string);
 
+    let invite_notes = ev
+        .get("description")
+        .and_then(Value::as_str)
+        .and_then(|d| clean_invite_description(d, 1200));
+
     Some(UpsertCalendarEventInput {
         date,
         external_id,
@@ -364,7 +412,7 @@ pub fn parse_google_calendar_event(
         talking_points: None,
         prior_recap: None,
         prep_doc_id: None,
-        notes: None,
+        notes: invite_notes,
         attendees: Some(attendees),
         tags: None,
         deep_brief_ids: None,
@@ -499,6 +547,7 @@ pub fn sync_calendar_gws(
             attendee_count: rec.attendees.len(),
             external_attendees: ext_names,
             meeting_url: rec.meeting_url,
+            description_snippet: rec.notes.as_deref().map(|n| n.chars().take(320).collect()),
         });
     }
 
@@ -901,6 +950,15 @@ mod tests {
         let clean = clean_email_body(&plain, 500);
         assert!(clean.contains("Please review the Meticulous memo."));
         assert!(!clean.contains("Old quoted thread"));
+    }
+
+    #[test]
+    fn clean_invite_description_strips_html_and_zoom_boilerplate() {
+        let raw = "<p>Intro call with Rizz founders re AI security.<br>Agenda: product demo &amp; roadmap.</p><p>Join Zoom Meeting<br>https://zoom.us/j/12345<br>Meeting ID: 123 456</p>";
+        let cleaned = clean_invite_description(raw, 500).unwrap();
+        assert!(cleaned.contains("Intro call with Rizz founders"));
+        assert!(cleaned.contains("product demo & roadmap."));
+        assert!(!cleaned.contains("Meeting ID:"));
     }
 
     #[test]

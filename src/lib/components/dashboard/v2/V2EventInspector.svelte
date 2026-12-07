@@ -355,9 +355,9 @@
 					{#if detail.objective}
 						<div>
 							<div class="text-[11px] uppercase tracking-wider text-base-content/45 font-semibold">
-								Objective
+								Summary &amp; Objective
 							</div>
-							<p class="text-xs text-base-content/85 leading-relaxed mt-0.5">{detail.objective}</p>
+							<p class="text-xs text-base-content/85 leading-relaxed mt-0.5 whitespace-pre-line">{detail.objective}</p>
 						</div>
 					{/if}
 
@@ -380,16 +380,21 @@
 					{#if detail.prior_recap}
 						<div>
 							<div class="text-[11px] uppercase tracking-wider text-base-content/45 font-semibold">
-								Last Meeting Recap
+								Background &amp; History
 							</div>
-							<p class="text-xs text-base-content/75 leading-relaxed mt-0.5">
+							<p class="text-xs text-base-content/80 leading-relaxed mt-0.5 whitespace-pre-line">
 								{detail.prior_recap}
 							</p>
 						</div>
 					{/if}
 
 					{#if detail.notes}
-						<p class="text-xs text-base-content/65 italic leading-snug">{detail.notes}</p>
+						<div>
+							<div class="text-[11px] uppercase tracking-wider text-base-content/45 font-semibold">
+								Invite Notes
+							</div>
+							<p class="text-xs text-base-content/65 leading-snug mt-0.5 whitespace-pre-line">{detail.notes}</p>
+						</div>
 					{/if}
 
 					{#if detail.prep_doc}
