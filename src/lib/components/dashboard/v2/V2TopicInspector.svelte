@@ -11,6 +11,7 @@
 	import { openUrl } from '$lib/services/tauri';
 	import type { TrackedTopicDetailV2 } from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
+	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
 
 	interface Props {
 		detail: TrackedTopicDetailV2 | null;
@@ -212,5 +213,12 @@
 				</div>
 			{/if}
 		</section>
+
+		<!-- Per-item Claude instruction box (#2) -->
+		<V2ClaudeInstructionBox
+			entityType="tracked_topic"
+			entityId={detail.topic.id}
+			entityTitle={detail.topic.title}
+		/>
 	</div>
 {/if}

@@ -27,6 +27,7 @@
 		CreateManualActionInputV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
+	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
 
 	interface Props {
 		detail: CalendarEventDetailV2 | null;
@@ -578,5 +579,13 @@
 				{/if}
 			</section>
 		{/if}
+
+		<!-- Per-item Claude instruction box (#2) -->
+		<V2ClaudeInstructionBox
+			entityType="calendar_event"
+			entityId={detail.id}
+			entityTitle={detail.title}
+			date={detail.date}
+		/>
 	</div>
 {/if}

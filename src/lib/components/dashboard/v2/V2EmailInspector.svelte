@@ -19,6 +19,7 @@
 		RelatedContextV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
+	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
 
 	interface Props {
 		email: EmailPreviewV2;
@@ -362,4 +363,11 @@
 			</section>
 		{/if}
 	{/if}
+
+	<!-- Per-item Claude instruction box (#2) -->
+	<V2ClaudeInstructionBox
+		entityType="email_item"
+		entityId={email.id}
+		entityTitle={email.subject}
+	/>
 </div>

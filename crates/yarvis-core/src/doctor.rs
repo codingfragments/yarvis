@@ -3,11 +3,12 @@ use crate::docs::default_brief_scan_roots;
 use crate::sync::find_gws_binary;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const LATEST_EXPECTED_SKILL_VERSION: &str = "2.16.0";
+pub const LATEST_EXPECTED_SKILL_VERSION: &str = "2.17.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -26,11 +27,49 @@ pub struct DoctorCheck {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSubagentStat {
+    pub description: String,
+    pub model: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionToolErrorCount {
+    pub error: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CoworkSessionAnalysis {
+    pub session_id: String,
+    pub modified_at: String,
+    pub skill_version: Option<String>,
+    pub compactions: usize,
+    pub subagents: Vec<SessionSubagentStat>,
+    pub total_tool_calls: usize,
+    pub error_count: usize,
+    pub top_errors: Vec<SessionToolErrorCount>,
+    pub cache_read_tokens: u64,
+    pub output_tokens: u64,
+    pub tool_payload_kb: u64,
+    pub warnings_excerpt: Option<String>,
+    pub findings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionDiagnosticsReport {
+    pub sessions_analyzed: usize,
+    pub sessions: Vec<CoworkSessionAnalysis>,
+    pub recommendations: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DoctorReport {
     pub overall: CheckStatus,
     pub binary_version: String,
     pub expected_skill_version: String,
     pub checks: Vec<DoctorCheck>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub session_diagnostics: Option<SessionDiagnosticsReport>,
 }
 
 fn read_app_plist_version() -> Option<String> {
@@ -533,7 +572,309 @@ fn check_brief_folders(managed_docs_dir: &Path) -> DoctorCheck {
     }
 }
 
+pub fn analyze_session_dir(session_dir: &Path) -> Option<CoworkSessionAnalysis> {
+    let audit_path = session_dir.join("audit.jsonl");
+    let raw = fs::read_to_string(&audit_path).ok()?;
+    // Only analyze sessions that actually called a yarvis MCP tool or ran daily-dashboard
+    if !raw.contains("\"name\":\"mcp__yarvis__") && !raw.contains("Running daily-dashboard v") {
+        return None;
+    }
+
+    let session_id = session_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("unknown")
+        .to_string();
+
+    let modified_at = fs::metadata(&audit_path)
+        .and_then(|m| m.modified())
+        .ok()
+        .map(|st| {
+            let dt: chrono::DateTime<chrono::Utc> = st.into();
+            dt.format("%Y-%m-%dT%H:%M:%SZ").to_string()
+        })
+        .unwrap_or_default();
+
+    let mut skill_version: Option<String> = None;
+    let mut compactions = 0usize;
+    let mut subagents: Vec<SessionSubagentStat> = Vec::new();
+    let mut total_tool_calls = 0usize;
+    let mut err_counts: HashMap<String, usize> = HashMap::new();
+    let mut last_assistant_text = String::new();
+
+    for line in raw.lines() {
+        let Ok(ev) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if ev.get("subtype").and_then(Value::as_str) == Some("compact_boundary") {
+            compactions += 1;
+        }
+        let etype = ev.get("type").and_then(Value::as_str).unwrap_or("");
+        if let Some(content) = ev
+            .get("message")
+            .and_then(|m| m.get("content"))
+            .and_then(Value::as_array)
+        {
+            for block in content {
+                let bt = block.get("type").and_then(Value::as_str).unwrap_or("");
+                if bt == "tool_use" {
+                    total_tool_calls += 1;
+                    let name = block.get("name").and_then(Value::as_str).unwrap_or("");
+                    if name == "Agent" {
+                        let inp = block.get("input");
+                        let desc = inp
+                            .and_then(|i| i.get("description"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("subagent")
+                            .to_string();
+                        let model = inp
+                            .and_then(|i| i.get("model"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        subagents.push(SessionSubagentStat { description: desc, model });
+                    }
+                } else if bt == "tool_result"
+                    && block
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false)
+                {
+                    let err_txt = match block.get("content") {
+                        Some(Value::String(s)) => s.clone(),
+                        Some(other) => other.to_string(),
+                        None => "Unknown error".into(),
+                    };
+                    let clean: String = err_txt
+                        .replace('\n', " ")
+                        .trim()
+                        .chars()
+                        .take(140)
+                        .collect();
+                    *err_counts.entry(clean).or_insert(0) += 1;
+                } else if bt == "text" && etype == "assistant" {
+                    if let Some(t) = block.get("text").and_then(Value::as_str) {
+                        let trimmed = t.trim();
+                        if !trimmed.is_empty() {
+                            if skill_version.is_none() {
+                                for marker in ["Running daily-dashboard v", "daily-dashboard v"] {
+                                    if let Some(idx) = trimmed.find(marker) {
+                                        let after = &trimmed[idx + marker.len()..];
+                                        let ver: String = after
+                                            .chars()
+                                            .take_while(|c| c.is_ascii_digit() || *c == '.')
+                                            .collect();
+                                        let ver = ver.trim_end_matches('.').to_string();
+                                        if !ver.is_empty() {
+                                            skill_version = Some(ver);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            last_assistant_text = trimmed.to_string();
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Aggregate token usage + payload bytes across main & subagent JSONLs if present
+    let mut cache_read_tokens = 0u64;
+    let mut output_tokens = 0u64;
+    let mut tool_payload_bytes = 0u64;
+    let mut jsonl_files: Vec<PathBuf> = Vec::new();
+    let proj_dir = session_dir.join(".claude/projects/session");
+    if let Ok(entries) = fs::read_dir(&proj_dir) {
+        for e in entries.flatten() {
+            let p = e.path();
+            if p.is_file() && p.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                jsonl_files.push(p);
+            } else if p.is_dir() {
+                let sub = p.join("subagents");
+                if let Ok(subs) = fs::read_dir(&sub) {
+                    for se in subs.flatten() {
+                        let sp = se.path();
+                        if sp.is_file() && sp.extension().and_then(|x| x.to_str()) == Some("jsonl") {
+                            jsonl_files.push(sp);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for jf in jsonl_files {
+        let Ok(content) = fs::read_to_string(&jf) else { continue };
+        for line in content.lines() {
+            let Ok(ev) = serde_json::from_str::<Value>(line) else { continue };
+            if let Some(m) = ev.get("message") {
+                if let Some(u) = m.get("usage") {
+                    cache_read_tokens += u
+                        .get("cache_read_input_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    output_tokens += u
+                        .get("output_tokens")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                }
+                if let Some(blocks) = m.get("content").and_then(Value::as_array) {
+                    for b in blocks {
+                        if b.get("type").and_then(Value::as_str) == Some("tool_result") {
+                            if let Some(c) = b.get("content") {
+                                tool_payload_bytes += match c {
+                                    Value::String(s) => s.len() as u64,
+                                    other => other.to_string().len() as u64,
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let error_count: usize = err_counts.values().sum();
+    let mut top_errors: Vec<SessionToolErrorCount> = err_counts
+        .into_iter()
+        .map(|(error, count)| SessionToolErrorCount { error, count })
+        .collect();
+    top_errors.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.error.cmp(&b.error)));
+    top_errors.truncate(6);
+
+    let warnings_excerpt = last_assistant_text
+        .find("Warnings")
+        .map(|idx| last_assistant_text[idx..].chars().take(500).collect::<String>());
+
+    let mut findings = Vec::new();
+    let expected_minor = LATEST_EXPECTED_SKILL_VERSION
+        .split('.')
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(".");
+    if let Some(ref sv) = skill_version {
+        if !sv.starts_with(&expected_minor) {
+            findings.push(format!(
+                "Outdated skill loaded (v{sv} vs expected v{LATEST_EXPECTED_SKILL_VERSION})"
+            ));
+        }
+    }
+    if compactions > 0 {
+        findings.push(format!(
+            "Conversation compacted {compactions} time(s) — risk of dropped context mid-run"
+        ));
+    }
+    if error_count > 0 {
+        findings.push(format!(
+            "{error_count} tool error(s) recorded (top: {})",
+            top_errors
+                .first()
+                .map(|e| e.error.as_str())
+                .unwrap_or("unknown")
+        ));
+    }
+    if total_tool_calls > 10 && subagents.is_empty() {
+        findings.push("No parallel subagents spawned — single-agent sequential execution".into());
+    }
+
+    Some(CoworkSessionAnalysis {
+        session_id,
+        modified_at,
+        skill_version,
+        compactions,
+        subagents,
+        total_tool_calls,
+        error_count,
+        top_errors,
+        cache_read_tokens,
+        output_tokens,
+        tool_payload_kb: tool_payload_bytes / 1024,
+        warnings_excerpt,
+        findings,
+    })
+}
+
+/// Analyze the newest `limit` Cowork `daily-dashboard` sessions on this Mac so Claude or the user
+/// can spot skill drift, tool timeouts, schema mismatches, and compaction regressions.
+pub fn analyze_recent_cowork_sessions(limit: usize) -> SessionDiagnosticsReport {
+    let base = expand_tilde("~/Library/Application Support/Claude/local-agent-mode-sessions");
+    let mut dirs: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    if let Ok(orgs) = fs::read_dir(&base) {
+        for org in orgs.flatten() {
+            if !org.path().is_dir() { continue; }
+            if let Ok(accts) = fs::read_dir(org.path()) {
+                for acct in accts.flatten() {
+                    if !acct.path().is_dir() { continue; }
+                    if let Ok(sess) = fs::read_dir(acct.path()) {
+                        for s in sess.flatten() {
+                            let audit = s.path().join("audit.jsonl");
+                            if audit.is_file() {
+                                if let Ok(m) = fs::metadata(&audit).and_then(|m| m.modified()) {
+                                    dirs.push((m, s.path()));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let cap = limit.clamp(1, 15);
+    let mut sessions = Vec::new();
+    for (_, dir) in dirs.into_iter().take(cap * 3) {
+        if let Some(analysis) = analyze_session_dir(&dir) {
+            sessions.push(analysis);
+            if sessions.len() >= cap {
+                break;
+            }
+        }
+    }
+
+    let mut recommendations = Vec::new();
+    if sessions.iter().any(|s| s.compactions > 0) {
+        recommendations.push(
+            "Main-agent compaction occurred in a recent run; ensure subagents write directly via batch tools and return <= 15-line receipts.".into(),
+        );
+    }
+    if sessions.iter().any(|s| {
+        s.top_errors
+            .iter()
+            .any(|e| e.error.to_lowercase().contains("timed out") || e.error.contains("429"))
+    }) {
+        recommendations.push(
+            "Transient timeout/rate-limit errors observed; ensure the skill retries up to 2 times with narrower scope before skipping.".into(),
+        );
+    }
+    if sessions.iter().any(|s| {
+        s.top_errors
+            .iter()
+            .any(|e| e.error.contains("Invalid arguments") || e.error.contains("missing field"))
+    }) {
+        recommendations.push(
+            "MCP schema validation errors observed; verify Claude Desktop restarted after the latest Homebrew upgrade.".into(),
+        );
+    }
+
+    SessionDiagnosticsReport {
+        sessions_analyzed: sessions.len(),
+        sessions,
+        recommendations,
+    }
+}
+
 pub fn run_doctor(db_path: &Path, managed_docs_dir: &Path, live_probe: bool) -> DoctorReport {
+    run_doctor_with_sessions(db_path, managed_docs_dir, live_probe, false, 5)
+}
+
+pub fn run_doctor_with_sessions(
+    db_path: &Path,
+    managed_docs_dir: &Path,
+    live_probe: bool,
+    include_sessions: bool,
+    session_limit: usize,
+) -> DoctorReport {
     let current_ver = env!("CARGO_PKG_VERSION").to_string();
     let checks = vec![
         check_versions(&current_ver),
@@ -552,11 +893,18 @@ pub fn run_doctor(db_path: &Path, managed_docs_dir: &Path, live_probe: bool) -> 
         CheckStatus::Ok
     };
 
+    let session_diagnostics = if include_sessions {
+        Some(analyze_recent_cowork_sessions(session_limit))
+    } else {
+        None
+    };
+
     DoctorReport {
         overall,
         binary_version: current_ver,
         expected_skill_version: LATEST_EXPECTED_SKILL_VERSION.to_string(),
         checks,
+        session_diagnostics,
     }
 }
 
@@ -577,5 +925,32 @@ mod tests {
             extract_skill_version("Run /daily-dashboard (v2.14) using yarvis"),
             Some("2.14".into())
         );
+    }
+
+    #[test]
+    fn analyze_session_dir_extracts_errors_compactions_and_version() {
+        let dir = std::env::temp_dir().join(format!("yarvis_doc_sess_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let audit = [
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Running daily-dashboard v2.12. Run type: morning"}]}}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Agent","input":{"description":"Gmail triage","model":"sonnet"}}]}}"#,
+            r#"{"type":"user","message":{"content":[{"type":"tool_result","is_error":true,"content":"Error: Request timed out"}]}}"#,
+            r#"{"type":"system","subtype":"compact_boundary"}"#,
+            r#"{"type":"assistant","message":{"content":[{"type":"text","text":"Done.\n\nWarnings:\n- Timeout on Slack."}]}}"#,
+        ]
+        .join("\n");
+        fs::write(dir.join("audit.jsonl"), audit).unwrap();
+
+        let rep = analyze_session_dir(&dir).unwrap();
+        assert_eq!(rep.skill_version.as_deref(), Some("2.12"));
+        assert_eq!(rep.compactions, 1);
+        assert_eq!(rep.error_count, 1);
+        assert_eq!(rep.subagents.len(), 1);
+        assert_eq!(rep.subagents[0].model.as_deref(), Some("sonnet"));
+        assert!(rep.warnings_excerpt.as_deref().unwrap_or("").contains("Timeout on Slack"));
+        assert!(rep.findings.iter().any(|f| f.contains("compacted")));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

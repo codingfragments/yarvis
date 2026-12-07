@@ -14,9 +14,12 @@ use yarvis_core::db::{
     open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
-use yarvis_core::doctor::{run_doctor, CheckStatus};
+use yarvis_core::doctor::{run_doctor_with_sessions, CheckStatus};
 use yarvis_core::feedback::{
     export_feedback_markdown, get_feedback, list_feedback, update_feedback, UpdateFeedbackInput,
+};
+use yarvis_core::instructions::{
+    create_instruction, dismiss_instruction, list_instructions, CreateInstructionInput,
 };
 use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
@@ -117,12 +120,20 @@ enum Commands {
         /// Run live read-only Google Calendar & Gmail API probes via gws
         #[arg(long)]
         live: bool,
+        /// Also analyze the newest N Cowork daily-dashboard sessions for errors, compactions & skill drift
+        #[arg(long)]
+        sessions: Option<usize>,
         /// Optional managed Markdown docs directory
         #[arg(long)]
         docs_dir: Option<String>,
         /// Output JSON
         #[arg(long)]
         json: bool,
+    },
+    /// Manage per-item instructions for Claude's next scheduled briefing run
+    Instructions {
+        #[command(subcommand)]
+        action: InstructionsAction,
     },
     /// Deterministic local Google Calendar & Gmail pre-collector via gws ($0 LLM cost)
     Sync {
@@ -408,6 +419,44 @@ enum QuestionsAction {
         older_than: String,
         #[arg(long)]
         include_pending: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum InstructionsAction {
+    /// List Claude instructions (default: all)
+    List {
+        /// Filter by status: pending | applied | dismissed | all
+        #[arg(long)]
+        status: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add an instruction for Claude on a specific entity or globally
+    Add {
+        /// Instruction text for Claude
+        instruction: String,
+        /// Target entity type: calendar_event | email_item | slack_channel | slack_message | slack_dm | tracked_topic | action_item | global
+        #[arg(long, default_value = "global")]
+        entity_type: String,
+        /// Optional target entity ID
+        #[arg(long)]
+        entity_id: Option<i64>,
+        /// Optional human-readable entity title
+        #[arg(long)]
+        title: Option<String>,
+        /// Scope: next_run (one-shot) | recurring (always)
+        #[arg(long, default_value = "next_run")]
+        scope: String,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Dismiss an instruction so Claude stops applying it
+    Dismiss {
+        /// Instruction ID
+        id: i64,
     },
 }
 
@@ -1440,12 +1489,24 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        Commands::Doctor { live, docs_dir, json } => {
+        Commands::Doctor {
+            live,
+            sessions,
+            docs_dir,
+            json,
+        } => {
             let docs_path = docs_dir
                 .as_deref()
                 .map(expand_tilde)
                 .unwrap_or_else(default_managed_docs_dir);
-            let rep = run_doctor(&db_path, &docs_path, live);
+            let include_sessions = sessions.is_some();
+            let rep = run_doctor_with_sessions(
+                &db_path,
+                &docs_path,
+                live,
+                include_sessions,
+                sessions.unwrap_or(5),
+            );
             if json {
                 println!("{}", serde_json::to_string_pretty(&rep)?);
             } else {
@@ -1464,9 +1525,94 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         println!("       -> Fix: {hint}");
                     }
                 }
+                if let Some(ref sd) = rep.session_diagnostics {
+                    println!("\nRecent Cowork Sessions ({} analyzed):", sd.sessions_analyzed);
+                    for s in &sd.sessions {
+                        println!(
+                            "  {}  {}  skill=v{}  subs={}  errs={}  compacts={}  payload={}KB",
+                            s.session_id,
+                            &s.modified_at[..s.modified_at.len().min(19)],
+                            s.skill_version.as_deref().unwrap_or("?"),
+                            s.subagents.len(),
+                            s.error_count,
+                            s.compactions,
+                            s.tool_payload_kb
+                        );
+                        for f in &s.findings {
+                            println!("     - {f}");
+                        }
+                    }
+                    if !sd.recommendations.is_empty() {
+                        println!("\nRecommendations:");
+                        for r in &sd.recommendations {
+                            println!("  * {r}");
+                        }
+                    }
+                }
             }
             if rep.overall == CheckStatus::Fail {
                 return Err("One or more doctor checks failed".into());
+            }
+        }
+        Commands::Instructions { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                InstructionsAction::List { status, json } => {
+                    let items = list_instructions(&conn, None, None, status.as_deref())?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&items)?);
+                    } else if items.is_empty() {
+                        println!("No matching Claude instructions.");
+                    } else {
+                        for it in items {
+                            println!(
+                                "#{:<3} [{:<9}] [{:<9}] ({}{}) {}",
+                                it.id,
+                                it.status,
+                                it.scope,
+                                it.entity_type,
+                                if it.entity_title.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(": {}", it.entity_title)
+                                },
+                                it.instruction
+                            );
+                        }
+                    }
+                }
+                InstructionsAction::Add {
+                    instruction,
+                    entity_type,
+                    entity_id,
+                    title,
+                    scope,
+                    json,
+                } => {
+                    let created = create_instruction(
+                        &conn,
+                        &CreateInstructionInput {
+                            entity_type,
+                            entity_id,
+                            entity_title: title,
+                            date: None,
+                            instruction,
+                            scope: Some(scope),
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&created)?);
+                    } else {
+                        println!(
+                            "Added instruction #{} [{}] ({})",
+                            created.id, created.scope, created.entity_type
+                        );
+                    }
+                }
+                InstructionsAction::Dismiss { id } => {
+                    let updated = dismiss_instruction(&conn, id)?;
+                    println!("#{} → {} ({})", updated.id, updated.status, updated.instruction);
+                }
             }
         }
         Commands::Sync { action } => {

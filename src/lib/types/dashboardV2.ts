@@ -723,3 +723,37 @@ export type SlackInspectSelectionV2 =
 	| { kind: 'channel'; channel: SlackChannelPreviewV2 }
 	| { kind: 'message'; channel: SlackChannelPreviewV2; message: SlackMessagePreviewV2 }
 	| { kind: 'dm'; dm: SlackDmPreviewV2 };
+
+export type ClaudeInstructionEntityTypeV2 =
+	| 'calendar_event'
+	| 'email_item'
+	| 'slack_channel'
+	| 'slack_message'
+	| 'slack_dm'
+	| 'tracked_topic'
+	| 'action_item'
+	| 'global';
+
+export interface ClaudeInstructionV2 {
+	id: number;
+	entity_type: ClaudeInstructionEntityTypeV2 | string;
+	entity_id: number | null;
+	entity_title: string;
+	date: string | null;
+	instruction: string;
+	scope: 'next_run' | 'recurring' | string;
+	status: 'pending' | 'applied' | 'dismissed' | string;
+	applied_note: string;
+	applied_at: string | null;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface CreateClaudeInstructionInputV2 {
+	entity_type: ClaudeInstructionEntityTypeV2;
+	entity_id?: number | null;
+	entity_title?: string;
+	date?: string | null;
+	instruction: string;
+	scope?: 'next_run' | 'recurring';
+}
