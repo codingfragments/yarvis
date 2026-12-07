@@ -23,6 +23,8 @@ use yarvis_core::docs::{
     match_briefs_for_events, read_local_document_snippet, register_document, scan_local_briefs,
     RegisterDocumentInput,
 };
+use yarvis_core::doctor::run_doctor;
+use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -1040,6 +1042,42 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "sync_calendar_gws",
+            "description": "Deterministic local Google Calendar sync via read-only `gws` CLI ($0 LLM cost for Calendar JSON). Fetches today + tomorrow, maps attendees/RSVPs, filters personal blocks, collapses duplicate travel, writes straight to SQLite, runs clustered conflict detection, and runs match_briefs_for_events (auto-linking prep_doc_id) — returning a compact ~2 KB summary.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "date": { "type": "string", "description": "Logical date YYYY-MM-DD in active local timezone" },
+                    "tz": { "type": "string", "description": "Active IANA timezone (e.g. Europe/Berlin)" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "fetch_gmail_delta_gws",
+            "description": "Deterministic local Gmail pre-collector via read-only `gws` CLI. Fetches threads since watermark, applies reply-safe filter_candidates (drops auto-file noise & unchanged threads, keeps new & new_reply threads), reads ONLY the latest message body per thread (zero oversized-thread failures), strips HTML & quoted reply chains, and returns a compact clean text digest ready for LLM triage.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": { "type": "string", "description": "RFC 3339 lower bound (defaults to bootstrap email_since)" },
+                    "max_threads": { "type": "integer", "minimum": 1, "maximum": 50, "default": 25 },
+                    "extra_queries": { "type": "array", "items": { "type": "string" }, "description": "Optional extra Gmail search queries (e.g. active deal names)" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "run_doctor",
+            "description": "Run full Yarvis environment health checks: binary/app version alignment, SQLite WAL & cached Slack ID coverage, gws OAuth & scopes (optional live API probe), Claude Desktop MCP config & stale process check, skill/schedule version alignment, and brief folders.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "live": { "type": "boolean", "default": false, "description": "Also run live read-only Calendar & Gmail API probes via gws" }
+                },
+                "additionalProperties": false
+            }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -1683,6 +1721,54 @@ pub fn handle_request_with_docs(
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rep| text_result(&rep))
                     })
+                }
+                "sync_calendar_gws" => {
+                    #[derive(serde::Deserialize)]
+                    struct SyncCalArgs {
+                        date: Option<String>,
+                        tz: Option<String>,
+                    }
+                    parse_args::<SyncCalArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                sync_calendar_gws(
+                                    &c,
+                                    managed_docs_dir,
+                                    a.date.as_deref(),
+                                    a.tz.as_deref(),
+                                )
+                            })
+                            .map_err(|e| (-32000, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
+                    })
+                }
+                "fetch_gmail_delta_gws" => {
+                    #[derive(serde::Deserialize)]
+                    struct GmailDeltaArgs {
+                        since: Option<String>,
+                        max_threads: Option<usize>,
+                        #[serde(default)]
+                        extra_queries: Vec<String>,
+                    }
+                    parse_args::<GmailDeltaArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                fetch_gmail_delta_gws(
+                                    &c,
+                                    managed_docs_dir,
+                                    a.since.as_deref(),
+                                    a.max_threads.unwrap_or(25),
+                                    &a.extra_queries,
+                                )
+                            })
+                            .map_err(|e| (-32000, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
+                    })
+                }
+                "run_doctor" => {
+                    let live = args.get("live").and_then(Value::as_bool).unwrap_or(false);
+                    let rep = run_doctor(db_path, managed_docs_dir, live);
+                    text_result(&rep)
                 }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
