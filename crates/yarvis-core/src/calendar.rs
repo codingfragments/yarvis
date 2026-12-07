@@ -83,6 +83,11 @@ pub struct UpsertDeepBriefInput {
     pub date: Option<String>,
     #[serde(default)]
     pub event_external_id: Option<String>,
+    /// Optional concise 1-page quick brief Markdown. When provided, yarvis mcp atomically writes
+    /// ~/.yarvis/docs/briefs/<date>-<subject_type>-<slug>.md (ownership: managed), registers it,
+    /// indexes it in FTS5, and links it to this brief & calendar event.
+    #[serde(default)]
+    pub quick_brief_markdown: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1035,6 +1040,15 @@ pub fn upsert_deep_brief(
     conn: &Connection,
     input: &UpsertDeepBriefInput,
 ) -> Result<DeepBriefRecord> {
+    let docs_dir = crate::db::default_managed_docs_dir();
+    upsert_deep_brief_with_docs(conn, &docs_dir, input)
+}
+
+pub fn upsert_deep_brief_with_docs(
+    conn: &Connection,
+    managed_docs_dir: &std::path::Path,
+    input: &UpsertDeepBriefInput,
+) -> Result<DeepBriefRecord> {
     let subject_type = input.subject_type.trim().to_lowercase();
     if !VALID_SUBJECT_TYPES.contains(&subject_type.as_str()) {
         return Err(CoreError::Message(format!(
@@ -1062,6 +1076,34 @@ pub fn upsert_deep_brief(
             if !incoming_doc_ids.contains(&id) {
                 incoming_doc_ids.push(id);
             }
+        }
+    }
+
+    // If quick_brief_markdown is provided, atomically write a managed brief .md under
+    // <managed_docs_dir>/briefs/ and link it (after any external full deep dives).
+    if let Some(md) = input
+        .quick_brief_markdown
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let brief_date = input
+            .date
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(crate::time::today_utc_date);
+        let reg = crate::docs::write_managed_brief_markdown(
+            conn,
+            managed_docs_dir,
+            &brief_date,
+            &subject_type,
+            subject_name,
+            md,
+        )?;
+        if !incoming_doc_ids.contains(&reg.id) {
+            incoming_doc_ids.push(reg.id);
         }
     }
     let primary_doc_id = incoming_doc_ids.first().copied();
@@ -1492,6 +1534,7 @@ mod tests {
                 event_id: Some(acme_id),
                 date: None,
                 event_external_id: None,
+                quick_brief_markdown: None,
             },
         )
         .unwrap();

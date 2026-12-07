@@ -7,7 +7,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-pub const LATEST_EXPECTED_SKILL_VERSION: &str = "2.14.0";
+pub const LATEST_EXPECTED_SKILL_VERSION: &str = "2.15.0";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
