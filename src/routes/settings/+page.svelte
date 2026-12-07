@@ -5,6 +5,7 @@
 	import DashboardSettings from '$lib/components/settings/DashboardSettings.svelte';
 	import NotificationsSettings from '$lib/components/settings/NotificationsSettings.svelte';
 	import AutoRefreshSettings from '$lib/components/settings/AutoRefreshSettings.svelte';
+	import DatabaseMaintenanceSettings from '$lib/components/settings/DatabaseMaintenanceSettings.svelte';
 	import LearningSettings from '$lib/components/settings/LearningSettings.svelte';
 	import SystemStatusSection from '$lib/components/settings/SystemStatusSection.svelte';
 
@@ -39,6 +40,7 @@
 	<DashboardSettings />
 	<NotificationsSettings />
 	<AutoRefreshSettings />
+	<DatabaseMaintenanceSettings onMessage={flash} />
 	<LearningSettings onMessage={flash} />
 	<SystemStatusSection />
 

@@ -206,6 +206,29 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
         [],
     )?;
 
+    // Oli Ask Tracker items (if table exists)
+    let has_oli: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'oli_asks'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if has_oli > 0 {
+        conn.execute(
+            "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+             SELECT
+                'oli_ask',
+                o.seq_id,
+                o.ask_date,
+                CASE WHEN o.topic != '' THEN o.topic || ' — ' || o.subject ELSE o.subject END,
+                TRIM(o.summary || ' ' || o.quote || ' ' || COALESCE(o.company, '') || ' ' || o.owner || ' ' || o.triage_note),
+                'oli ' || o.state || ' ' || o.owner_group || ' ' || o.theme
+             FROM oli_asks o",
+            [],
+        )?;
+    }
+
     Ok(())
 }
 
@@ -447,6 +470,30 @@ fn resolve_hit_metadata(
                 None => ("Tracked Topic".into(), None),
             };
             Ok(("research".into(), sub, None, doc))
+        }
+        "oli_ask" => {
+            let row: Option<(String, String, String, Option<String>)> = conn
+                .query_row(
+                    "SELECT state, owner, owner_group, url FROM oli_asks WHERE seq_id = ?1",
+                    params![entity_id],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                )
+                .optional()?;
+            let (sub, url) = match row {
+                Some((st, owner, grp, u)) => (
+                    format!(
+                        "Oli Ask · {st}{}",
+                        if owner.is_empty() {
+                            format!(" · {grp}")
+                        } else {
+                            format!(" · {owner} ({grp})")
+                        }
+                    ),
+                    u,
+                ),
+                None => ("Oli Ask".into(), None),
+            };
+            Ok(("oli".into(), sub, url, None))
         }
         _ => Ok(("summary".into(), entity_type.to_string(), None, None)),
     }

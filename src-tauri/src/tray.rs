@@ -184,6 +184,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let cal_item = MenuItemBuilder::with_id("calendar", "Calendar").build(app)?;
     let review_item = MenuItemBuilder::with_id("review", "Weekly Review").build(app)?;
     let tasks_item = MenuItemBuilder::with_id("tasks", "Tasks & Qs").build(app)?;
+    let oli_item = MenuItemBuilder::with_id("oli", "Oli Tracker").build(app)?;
     let learning_item = MenuItemBuilder::with_id("learning", "Learning").build(app)?;
     let setup_item = MenuItemBuilder::with_id("config", "Briefing Setup").build(app)?;
     let feedback_item = MenuItemBuilder::with_id("feedback", "Capture Feedback…").build(app)?;
@@ -202,6 +203,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &cal_item,
             &review_item,
             &tasks_item,
+            &oli_item,
             &learning_item,
             &setup_item,
             &settings_item,
@@ -232,6 +234,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "calendar" => focus_main_and_navigate(app, "/dashboard#calendar", None),
             "review" => focus_main_and_navigate(app, "/dashboard/review", None),
             "tasks" => focus_main_and_navigate(app, "/dashboard#tasks", None),
+            "oli" => focus_main_and_navigate(app, "/oli", None),
             "learning" => focus_main_and_navigate(app, "/learning", None),
             "config" => focus_main_and_navigate(app, "/dashboard/config?from=dashboard", None),
             "settings" => focus_main_and_navigate(app, "/settings", None),
@@ -271,6 +274,7 @@ pub fn tray_open_search_hit(app: AppHandle, hit: SearchHit) {
         "email_item" => "/dashboard#email",
         "slack_channel" | "slack_message" | "slack_dm" => "/dashboard#slack",
         "intel_item" | "tracked_topic" => "/dashboard#research",
+        "oli_ask" => "/oli",
         _ => "/dashboard",
     };
     focus_main_and_navigate(&app, route, Some(hit));

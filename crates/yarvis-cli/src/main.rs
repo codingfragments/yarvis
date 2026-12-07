@@ -23,8 +23,12 @@ use yarvis_core::instructions::{
 };
 use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
-    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, restore_db,
-    vacuum_db, PurgeOptions,
+    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, reset_oli_data,
+    restore_db, vacuum_db, PurgeOptions,
+};
+use yarvis_core::oli::{
+    get_oli_recheck, get_oli_status, import_oli_json_dir, list_oli_unknown_people, set_oli_people,
+    OliPersonInput,
 };
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -139,6 +143,11 @@ enum Commands {
     Sync {
         #[command(subcommand)]
         action: SyncAction,
+    },
+    /// Manage the native Oli Ask Tracker (import legacy state, status, recheck, people, reset)
+    Oli {
+        #[command(subcommand)]
+        action: OliAction,
     },
     /// Aggregate multi-day / weekly review rollup (meetings, actions, questions, Watchlist deltas)
     Review {
@@ -419,6 +428,58 @@ enum QuestionsAction {
         older_than: String,
         #[arg(long)]
         include_pending: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum OliAction {
+    /// Import legacy JSON state from ~/claude-chats/apps/oli-ask-tracker/state into SQLite
+    Import {
+        /// Path to state directory (default: ~/claude-chats/apps/oli-ask-tracker/state)
+        #[arg(default_value = "~/claude-chats/apps/oli-ask-tracker/state")]
+        dir: String,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show Oli Ask Tracker counts, cursors & last run
+    Status {
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Output recheck payload (cursors, live asks, unseen notes, known_ids) for refresh skills
+    Recheck {
+        /// Include stale open/in_progress asks (sweep mode)
+        #[arg(long)]
+        include_stale: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// List people referenced in asks/updates without a group assignment
+    UnknownPeople {
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Assign a group to a person (corpdev|product|eng|sales|other|exec)
+    SetPerson {
+        name: String,
+        group: String,
+        #[arg(long)]
+        title: Option<String>,
+        #[arg(long)]
+        basis: Option<String>,
+    },
+    /// Wipe ONLY Oli Tracker tables while keeping Daily Briefings & all Yarvis config intact
+    Reset {
+        /// Required confirmation flag
+        #[arg(long)]
+        yes: bool,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1685,6 +1746,96 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!("{}", rep.summary);
+                    }
+                }
+            }
+        }
+        Commands::Oli { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                OliAction::Import { dir, json } => {
+                    let rep = import_oli_json_dir(&conn, &dir)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Imported Oli Tracker from {}: {} asks, {} updates, {} people, {} runs, {} triage entries",
+                            rep.source_dir,
+                            rep.asks_imported,
+                            rep.updates_imported,
+                            rep.people_imported,
+                            rep.runs_imported,
+                            rep.triage_imported
+                        );
+                    }
+                }
+                OliAction::Status { json } => {
+                    let st = get_oli_status(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "Oli Tracker: {} asks ({:?}), {} updates, {} people ({} unknown), {} unseen notes",
+                            st.total_asks,
+                            st.by_state,
+                            st.total_updates,
+                            st.total_people,
+                            st.unknown_people_count,
+                            st.unseen_notes_count
+                        );
+                        println!("Cursors: {:?}", st.cursors);
+                    }
+                }
+                OliAction::Recheck { include_stale, json } => {
+                    let rec = get_oli_recheck(&conn, include_stale)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Recheck: {} live asks, {} unseen notes, {} known_ids, {} unknown people",
+                            rec.live.len(),
+                            rec.unseen_notes.len(),
+                            rec.known_ids.len(),
+                            rec.unknown_people.len()
+                        );
+                    }
+                }
+                OliAction::UnknownPeople { json } => {
+                    let ppl = list_oli_unknown_people(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&ppl)?);
+                    } else if ppl.is_empty() {
+                        println!("No unknown people.");
+                    } else {
+                        for p in ppl {
+                            println!("  {p}");
+                        }
+                    }
+                }
+                OliAction::SetPerson { name, group, title, basis } => {
+                    set_oli_people(
+                        &conn,
+                        &[OliPersonInput {
+                            name: name.clone(),
+                            group: group.clone(),
+                            title,
+                            basis,
+                        }],
+                    )?;
+                    println!("Set '{name}' -> {group}");
+                }
+                OliAction::Reset { yes, json } => {
+                    if !yes {
+                        return Err("Refusing to wipe Oli Tracker data without --yes".into());
+                    }
+                    let rep = reset_oli_data(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Reset Oli Tracker: {} asks, {} updates, {} people, {} runs deleted (Briefings & config preserved)",
+                            rep.asks_deleted, rep.updates_deleted, rep.people_deleted, rep.runs_deleted
+                        );
                     }
                 }
             }

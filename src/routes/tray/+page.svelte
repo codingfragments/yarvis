@@ -17,6 +17,7 @@
 		Settings,
 		SlidersHorizontal,
 		Sparkles,
+		Target,
 		X
 	} from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
@@ -92,6 +93,13 @@
 			route: '/dashboard#tasks',
 			icon: CheckSquare,
 			accent: 'text-accent'
+		},
+		{
+			label: 'Oli Tracker',
+			hint: 'CEO asks & updates',
+			route: '/oli',
+			icon: Target,
+			accent: 'text-error'
 		},
 		{
 			label: 'Briefing Setup',
