@@ -447,6 +447,37 @@ export function getDashboardV2Store() {
 			}
 		},
 
+		async openMemoryDocument(docsDir?: string | null) {
+			if (!activeDbPath || !isTauri()) return;
+			docViewer = {
+				open: true,
+				docId: null,
+				title: 'Yarvis Memory (memory.md)',
+				subtitle: null,
+				content: null,
+				loading: true,
+				error: null
+			};
+			try {
+				const res = await v2Service.readMemoryDocument(activeDbPath, docsDir);
+				docViewer = {
+					open: true,
+					docId: res.document.id,
+					title: res.document.title,
+					subtitle: `${res.document.ownership} · ${res.document.path}`,
+					content: res.content,
+					loading: false,
+					error: null
+				};
+			} catch (e) {
+				docViewer = {
+					...docViewer,
+					loading: false,
+					error: String(e)
+				};
+			}
+		},
+
 		async openDocumentExternal(docId: number, reveal = false) {
 			if (!activeDbPath || !isTauri()) return;
 			try {

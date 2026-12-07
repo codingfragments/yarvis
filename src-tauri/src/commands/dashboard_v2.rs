@@ -367,6 +367,55 @@ pub fn dashboard_v2_read_document(
 }
 
 #[tauri::command]
+pub fn dashboard_v2_read_memory(
+    db_path: String,
+    docs_dir: Option<String>,
+) -> Result<DocumentContent, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+
+    // 1. Prefer an already-registered memory document that exists on disk
+    let registered = yarvis_core::docs::list_documents(&conn, Some("memory"))
+        .map_err(|e| e.to_string())?;
+    if let Some(doc) = registered.into_iter().find(|d| d.exists) {
+        return read_document_markdown(&conn, doc.id).map_err(|e| e.to_string());
+    }
+
+    // 2. Fall back to well-known memory.md paths, auto-registering if found
+    let managed_dir = docs_dir
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(expand_tilde)
+        .unwrap_or_else(yarvis_core::db::default_managed_docs_dir);
+
+    let candidates = [
+        (managed_dir.join("memory.md"), "managed"),
+        (expand_tilde("~/claude-chats/memory.md"), "external"),
+        (expand_tilde("~/claude-chats/briefings/memory.md"), "external"),
+    ];
+
+    for (cand, ownership) in candidates {
+        if cand.is_file() {
+            let reg = yarvis_core::docs::register_document(
+                &conn,
+                &yarvis_core::docs::RegisterDocumentInput {
+                    kind: "memory".into(),
+                    title: "Yarvis Memory (memory.md)".into(),
+                    path: cand.to_string_lossy().to_string(),
+                    ownership: ownership.into(),
+                    summary: Some("Persistent briefing memory document".into()),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            return read_document_markdown(&conn, reg.id).map_err(|e| e.to_string());
+        }
+    }
+
+    Err("No memory.md found yet (checked registered docs, ~/.yarvis/docs/memory.md, and ~/claude-chats/memory.md).".into())
+}
+
+#[tauri::command]
 pub fn dashboard_v2_open_document(
     db_path: String,
     doc_id: i64,

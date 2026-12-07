@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { Database, Sparkles } from 'lucide-svelte';
+	import { Database, Keyboard, Sparkles, X } from 'lucide-svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import { isTauri, openUrl } from '$lib/services/tauri';
@@ -32,6 +32,7 @@
 	const latestRun = $derived(store.overview?.runs[0] ?? null);
 
 	let paletteOpen = $state(false);
+	let shortcutsOpen = $state(false);
 	let stopWatch: (() => void) | null = null;
 	let watchedPath = '';
 
@@ -46,7 +47,53 @@
 				// Defer to MarkdownViewer or QuestionEditor when a modal is already open
 				if (store.docViewer.open || store.questionEditor.open) return;
 				e.preventDefault();
+				shortcutsOpen = false;
 				paletteOpen = !paletteOpen;
+				return;
+			}
+
+			if (e.key === 'Escape' && shortcutsOpen) {
+				e.preventDefault();
+				shortcutsOpen = false;
+				return;
+			}
+
+			// Single-key dashboard shortcuts: ignore when modifiers are held, typing, or a modal is open
+			if (e.metaKey || e.ctrlKey || e.altKey) return;
+			if (paletteOpen || shortcutsOpen || store.docViewer.open || store.questionEditor.open) {
+				return;
+			}
+			const target = e.target as HTMLElement | null;
+			const tag = target?.tagName;
+			if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+				return;
+			}
+
+			if (e.key >= '1' && e.key <= '5') {
+				const idx = Number(e.key) - 1;
+				const next = V2_TAB_KEYS[idx];
+				if (next) {
+					e.preventDefault();
+					store.activeTab = next;
+				}
+			} else if (e.key === '[' && store.canGoPrev) {
+				e.preventDefault();
+				void store.prevDate();
+			} else if (e.key === ']' && store.canGoNext) {
+				e.preventDefault();
+				void store.nextDate();
+			} else if (e.key === 't' || e.key === 'T') {
+				e.preventDefault();
+				void store.goToToday(todayStr);
+			} else if (e.key === 'r' || e.key === 'R') {
+				e.preventDefault();
+				void handleRefresh();
+			} else if (e.key === 'a' || e.key === 'A') {
+				e.preventDefault();
+				store.toggleRightRail();
+			} else if (e.key === '?') {
+				e.preventDefault();
+				shortcutsOpen = true;
 			}
 		};
 		window.addEventListener('keydown', onKey);
@@ -182,6 +229,8 @@
 			onGoToToday={() => void store.goToToday(todayStr)}
 			onToggleTimezoneMode={() => void toggleTimezoneMode()}
 			onOpenSearch={() => (paletteOpen = true)}
+			onOpenMemory={() => void store.openMemoryDocument(settings.current.managed_docs_dir)}
+			onOpenShortcuts={() => (shortcutsOpen = true)}
 			onRefresh={() => void handleRefresh()}
 			onToggleRightRail={() => store.toggleRightRail()}
 		/>
@@ -402,3 +451,54 @@
 	onSelect={(hit, ext) => void handleSearchSelect(hit, ext)}
 	onClose={() => (paletteOpen = false)}
 />
+
+<!-- Keyboard Shortcuts Cheat Sheet (?) -->
+{#if shortcutsOpen}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4">
+		<button
+			type="button"
+			class="absolute inset-0 bg-base-300/65 backdrop-blur-xs cursor-default"
+			aria-label="Close shortcuts dialog"
+			onclick={() => (shortcutsOpen = false)}
+		></button>
+		<div
+			role="dialog"
+			aria-modal="true"
+			aria-label="Dashboard keyboard shortcuts"
+			class="relative w-full max-w-md rounded-xl bg-base-100 border border-base-content/15 shadow-2xl overflow-hidden"
+		>
+			<div class="flex items-center justify-between px-4 py-3 border-b border-base-content/10 bg-base-200/40">
+				<div class="flex items-center gap-2 text-sm font-semibold text-base-content">
+					<Keyboard class="w-4 h-4 text-primary" />
+					<span>Keyboard Shortcuts</span>
+				</div>
+				<button
+					type="button"
+					class="btn btn-ghost btn-xs btn-square"
+					aria-label="Close"
+					onclick={() => (shortcutsOpen = false)}
+				>
+					<X class="w-4 h-4" />
+				</button>
+			</div>
+			<div class="p-4 flex flex-col gap-2 text-xs">
+				{#each [
+					['1 – 5', 'Switch tabs (Summary, Calendar, Email, Slack, Research)'],
+					['[ / ]', 'Previous / Next briefing day'],
+					['T', 'Jump to Today'],
+					['R', 'Refresh Dashboard from SQLite'],
+					['A', 'Toggle Right Rail (Actions & Event Inspector)'],
+					['F', 'Toggle Tag Filter dropdown'],
+					['⌘K', 'Open FTS5 Search Command Palette'],
+					['⌘⇧F', 'Capture contextual feedback'],
+					['?', 'Show this shortcut guide']
+				] as [key, desc] (key)}
+					<div class="flex items-center justify-between gap-3 py-1 border-b border-base-content/5 last:border-b-0">
+						<span class="text-base-content/75">{desc}</span>
+						<kbd class="kbd kbd-xs font-mono shrink-0">{key}</kbd>
+					</div>
+				{/each}
+			</div>
+		</div>
+	</div>
+{/if}

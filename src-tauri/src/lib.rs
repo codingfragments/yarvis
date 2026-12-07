@@ -1,3 +1,4 @@
+mod calendar_sync;
 mod commands;
 mod tray;
 mod watcher;
@@ -10,6 +11,7 @@ use yarvis_core::notifications::baseline_existing_notifications;
 pub fn run() {
     let app = tauri::Builder::default()
         .manage(watcher::DbWatcherState::default())
+        .manage(calendar_sync::CalendarSyncState::default())
         .manage(tray::AppQuitFlag::default())
         .manage(tray::TrayPopoverState::default())
         .plugin(tauri_plugin_shell::init())
@@ -32,6 +34,9 @@ pub fn run() {
                 let watcher_state = app.state::<watcher::DbWatcherState>();
                 let _ = watcher_state.watch(handle.clone(), db_path);
             }
+
+            // 3. Start lightweight zero-LLM-cost background Google Calendar sync loop (default 15m)
+            calendar_sync::start_calendar_sync_loop(handle.clone());
 
             Ok(())
         })
@@ -94,6 +99,7 @@ pub fn run() {
             commands::dashboard_v2::dashboard_v2_purge_questions,
             commands::dashboard_v2::dashboard_v2_search,
             commands::dashboard_v2::dashboard_v2_read_document,
+            commands::dashboard_v2::dashboard_v2_read_memory,
             commands::dashboard_v2::dashboard_v2_open_document,
             commands::dashboard_v2::dashboard_v2_list_tags,
             commands::dashboard_v2::dashboard_v2_set_tag_pinned,
@@ -130,6 +136,8 @@ pub fn run() {
             tray::tray_hide_popover,
             tray::tray_open_feedback,
             tray::send_test_notification,
+            calendar_sync::calendar_sync_now,
+            calendar_sync::calendar_sync_status,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Yarvis");

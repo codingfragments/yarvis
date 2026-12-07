@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onDestroy, tick } from 'svelte';
+	import { ChevronDown, ChevronUp, List, Search, X } from 'lucide-svelte';
 	import MarkdownRenderer from '$lib/components/MarkdownRenderer.svelte';
 	import Overlay from './Overlay.svelte';
 	import EmptyState from './EmptyState.svelte';
@@ -277,23 +278,23 @@
 			aria-pressed={navOpen}
 			title="Toggle outline"
 		>
-			☰
+			<List class="w-4 h-4" />
 		</button>
 		<button
-			class="btn btn-ghost btn-sm h-8 min-h-8 w-8 px-0 text-base"
+			class="btn btn-ghost btn-sm h-8 min-h-8 w-8 px-0"
 			class:btn-active={searchOpen}
 			onclick={() => (searchOpen ? closeSearch() : void openSearch())}
 			aria-pressed={searchOpen}
 			title="Search (⌘K)"
 		>
-			🔎
+			<Search class="w-4 h-4" />
 		</button>
 	{/snippet}
 
 	{#if searchOpen}
 				{@const tooShort = query.trim().length > 0 && query.trim().length < MIN_QUERY_LENGTH}
 				<div class="shrink-0 flex items-center gap-2 px-5 py-2 border-b border-base-content/10 bg-base-200/40">
-					<span class="text-base-content/50 text-sm">🔎</span>
+					<Search class="w-3.5 h-3.5 text-base-content/50 shrink-0" />
 					<input
 						bind:this={searchInputEl}
 						bind:value={query}
@@ -313,25 +314,25 @@
 						{/if}
 					</span>
 					<button
-						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0 text-base"
+						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0"
 						onclick={prevMatch}
 						disabled={matches.length === 0}
 						title="Previous (Shift+Enter)"
 						aria-label="Previous match"
-					>↑</button>
+					><ChevronUp class="w-3.5 h-3.5" /></button>
 					<button
-						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0 text-base"
+						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0"
 						onclick={nextMatch}
 						disabled={matches.length === 0}
 						title="Next (Enter)"
 						aria-label="Next match"
-					>↓</button>
+					><ChevronDown class="w-3.5 h-3.5" /></button>
 					<button
-						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0 text-base leading-none"
+						class="btn btn-ghost btn-xs h-7 min-h-7 w-7 px-0"
 						onclick={closeSearch}
 						title="Close search bar"
 						aria-label="Close search"
-					>×</button>
+					><X class="w-3.5 h-3.5" /></button>
 				</div>
 			{/if}
 

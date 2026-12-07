@@ -23,6 +23,8 @@ export interface Settings {
 	notify_vip_messages: boolean;
 	notify_conflicts: boolean;
 	hide_to_tray_on_close: boolean;
+	calendar_sync_enabled: boolean;
+	calendar_sync_interval_minutes: number;
 }
 
 export * from './dashboardV2';

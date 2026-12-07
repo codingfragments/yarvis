@@ -26,7 +26,9 @@ const DEFAULT_SETTINGS: Settings = {
 	notify_critical_actions: true,
 	notify_vip_messages: true,
 	notify_conflicts: true,
-	hide_to_tray_on_close: true
+	hide_to_tray_on_close: true,
+	calendar_sync_enabled: true,
+	calendar_sync_interval_minutes: 15
 };
 
 let settings = $state<Settings>({ ...DEFAULT_SETTINGS });
