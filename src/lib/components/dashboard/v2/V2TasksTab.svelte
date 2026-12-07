@@ -134,7 +134,7 @@
 	}
 </script>
 
-<div class="grid grid-cols-1 xl:grid-cols-2 gap-5 w-full">
+<div class="grid grid-cols-1 min-[1800px]:grid-cols-2 gap-6 w-full">
 	<!-- LEFT COLUMN: Collected Todos & Actions -->
 	<section class="flex flex-col gap-3">
 		<div class="flex items-center justify-between gap-2 flex-wrap">
