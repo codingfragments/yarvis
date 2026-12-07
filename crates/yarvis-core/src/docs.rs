@@ -197,6 +197,7 @@ pub struct EventBriefMatch {
     pub external_id: String,
     pub title: String,
     pub matched_tokens: Vec<String>,
+    pub prep_doc_id: Option<i64>,
     pub docs: Vec<MatchedBriefDoc>,
     pub top_excerpt: Option<String>,
 }
@@ -764,12 +765,24 @@ pub fn match_briefs_for_events_in_roots(
                     .map(|s| s.content)
             });
 
+            // Auto-link newest matched prep document directly onto calendar_events.prep_doc_id
+            let auto_prep_doc_id = docs.iter().find(|doc| doc.kind == "prep").map(|doc| doc.doc_id);
+            if let Some(pid) = auto_prep_doc_id {
+                let _ = conn.execute(
+                    "UPDATE calendar_events
+                     SET prep_doc_id = COALESCE(prep_doc_id, ?1), updated_at = ?2
+                     WHERE id = ?3",
+                    params![pid, now_utc(), ev_id],
+                );
+            }
+
             matched_events.push(EventBriefMatch {
                 event_id: ev_id,
                 date: d.clone(),
                 external_id: ext_id,
                 title,
                 matched_tokens,
+                prep_doc_id: auto_prep_doc_id,
                 docs,
                 top_excerpt,
             });

@@ -1162,6 +1162,144 @@ pub fn upsert_deep_brief(
     Ok(rec)
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachEventUpdateBatchItem {
+    pub date: Option<String>,
+    pub event_id: Option<i64>,
+    pub event_external_id: Option<String>,
+    /// Case-insensitive title substring/token hint when event_id & event_external_id are unknown.
+    pub event_title_hint: Option<String>,
+    pub run_id: Option<i64>,
+    pub source: String,
+    pub title: String,
+    pub summary: String,
+    pub link_url: Option<String>,
+    pub created_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AttachEventUpdatesBatchReport {
+    pub written: usize,
+    pub ids: Vec<i64>,
+    pub errors: Vec<serde_json::Value>,
+}
+
+/// Resolve an event by numeric ID, `(date, event_external_id)`, or fuzzy `event_title_hint`
+/// and attach a batch of event updates cleanly in Phase 4 (after Calendar has written all events).
+pub fn attach_event_updates_batch(
+    conn: &Connection,
+    items: &[AttachEventUpdateBatchItem],
+) -> Result<AttachEventUpdatesBatchReport> {
+    let mut ids = Vec::new();
+    let mut errors = Vec::new();
+
+    for (idx, item) in items.iter().enumerate() {
+        let resolved_id = if item.event_id.is_some()
+            || item
+                .event_external_id
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false)
+        {
+            resolve_event_id(
+                conn,
+                item.event_id,
+                item.date.as_deref(),
+                item.event_external_id.as_deref(),
+            )
+        } else if let Some(hint) = item
+            .event_title_hint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let target_date = match item.date.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(d) => validate_date(d)?,
+                None => conn
+                    .query_row("SELECT MAX(date) FROM briefing_days", [], |r| r.get(0))
+                    .optional()?
+                    .flatten()
+                    .ok_or_else(|| CoreError::Message("No briefing days exist yet".into()))?,
+            };
+            let hint_lower = hint.to_lowercase();
+            let hint_tokens: Vec<&str> = hint_lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|t| t.len() >= 3)
+                .collect();
+
+            let mut stmt = conn.prepare(
+                "SELECT id, title FROM calendar_events WHERE date = ?1 ORDER BY start_at ASC",
+            )?;
+            let candidates: Vec<(i64, String)> = stmt
+                .query_map(params![target_date], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .flatten()
+                .collect();
+
+            // Prefer full substring match, else highest token overlap (>= 1 meaningful token)
+            let direct = candidates
+                .iter()
+                .find(|(_, t)| t.to_lowercase().contains(&hint_lower))
+                .map(|(id, _)| *id);
+
+            let best = direct.or_else(|| {
+                candidates
+                    .iter()
+                    .filter_map(|(id, t)| {
+                        let tl = t.to_lowercase();
+                        let score = hint_tokens.iter().filter(|tok| tl.contains(**tok)).count();
+                        if score > 0 {
+                            Some((*id, score))
+                        } else {
+                            None
+                        }
+                    })
+                    .max_by_key(|(_, score)| *score)
+                    .map(|(id, _)| id)
+            });
+
+            best.ok_or_else(|| {
+                CoreError::Message(format!(
+                    "No calendar event on '{target_date}' matched title hint '{hint}'"
+                ))
+            })
+        } else {
+            Err(CoreError::Message(
+                "Provide event_id, event_external_id, or event_title_hint".into(),
+            ))
+        };
+
+        match resolved_id.and_then(|ev_id| {
+            add_event_update(
+                conn,
+                &AddEventUpdateInput {
+                    event_id: Some(ev_id),
+                    date: item.date.clone(),
+                    event_external_id: None,
+                    run_id: item.run_id,
+                    source: item.source.clone(),
+                    title: item.title.clone(),
+                    summary: item.summary.clone(),
+                    link_url: item.link_url.clone(),
+                    created_at: item.created_at.clone(),
+                },
+            )
+        }) {
+            Ok(rec) => ids.push(rec.id),
+            Err(e) => errors.push(serde_json::json!({
+                "index": idx,
+                "title": item.title,
+                "error": e.to_string()
+            })),
+        }
+    }
+
+    Ok(AttachEventUpdatesBatchReport {
+        written: ids.len(),
+        ids,
+        errors,
+    })
+}
+
 pub fn add_event_update(conn: &Connection, input: &AddEventUpdateInput) -> Result<EventUpdateRecord> {
     let source = input.source.trim().to_lowercase();
     if !VALID_UPDATE_SOURCES.contains(&source.as_str()) {
