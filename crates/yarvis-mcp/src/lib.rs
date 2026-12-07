@@ -13,7 +13,7 @@ use yarvis_core::bootstrap::{
 };
 use yarvis_core::calendar::{
     add_event_update, attach_event_updates_batch, detect_and_upsert_conflicts,
-    upsert_calendar_event, upsert_conflict, upsert_deep_brief, AddEventUpdateInput,
+    upsert_calendar_event, upsert_conflict, upsert_deep_brief_with_docs, AddEventUpdateInput,
     AttachEventUpdateBatchItem, UpsertCalendarEventInput, UpsertConflictInput,
     UpsertDeepBriefInput,
 };
@@ -351,7 +351,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_deep_brief",
-            "description": "Create or update a company, candidate, or person deep brief (inline summary + one or more doc_ids + optional external_url) and link it to a calendar event by event_id or (date + event_external_id). Multiple briefs per subject (e.g. quick brief + -v2 deep dive) are preserved and displayed together.",
+            "description": "Create or update a company, candidate, or person deep brief (inline summary + one or more doc_ids + optional managed quick_brief_markdown + optional external_url) and link it to a calendar event by event_id or (date + event_external_id). When quick_brief_markdown is provided, yarvis mcp atomically writes ~/.yarvis/docs/briefs/<date>-<type>-<slug>.md, registers it as managed, indexes it in FTS5, and links it directly to the meeting.",
             "inputSchema": {
                 "type": "object",
                 "required": ["subject_type", "subject_name", "summary"],
@@ -363,8 +363,9 @@ fn tools_list() -> Value {
                     "doc_ids": { "type": "array", "items": { "type": "integer" }, "description": "All registered document IDs for this subject (newest/primary first). All are linked and shown in Yarvis." },
                     "external_url": { "type": "string" },
                     "event_id": { "type": "integer", "description": "Optional numeric calendar event ID to link to." },
-                    "date": { "type": "string", "description": "Optional YYYY-MM-DD when linking via event_external_id." },
-                    "event_external_id": { "type": "string", "description": "Optional calendar event external_id alternative to numeric event_id." }
+                    "date": { "type": "string", "description": "Optional YYYY-MM-DD when linking via event_external_id or naming a managed quick_brief_markdown file." },
+                    "event_external_id": { "type": "string", "description": "Optional calendar event external_id alternative to numeric event_id." },
+                    "quick_brief_markdown": { "type": "string", "description": "Optional concise 1-page quick brief Markdown written atomically to ~/.yarvis/docs/briefs/<date>-<type>-<slug>.md, registered as managed, indexed in FTS5, and linked to the event." }
                 },
                 "additionalProperties": false
             }
@@ -1202,7 +1203,7 @@ pub fn handle_request_with_docs(
                 "upsert_deep_brief" => {
                     parse_args::<UpsertDeepBriefInput>(args).and_then(|input| {
                         open_and_migrate(db_path)
-                            .and_then(|c| upsert_deep_brief(&c, &input))
+                            .and_then(|c| upsert_deep_brief_with_docs(&c, managed_docs_dir, &input))
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|brief| text_result(&brief))
                     })
@@ -2361,7 +2362,8 @@ mod tests {
                         "summary": "Fast-growing AI infra startup meeting today.",
                         "doc_ids": [doc_id],
                         "date": "2026-12-07",
-                        "event_external_id": "gcal-rizz-1"
+                        "event_external_id": "gcal-rizz-1",
+                        "quick_brief_markdown": "# Rizz Quick Brief\n\n- Product: AI infra\n- Questions: ask about enterprise traction"
                     }
                 }
             }),
@@ -2369,10 +2371,13 @@ mod tests {
             &docs_dir,
         )
         .unwrap();
-        assert!(db_res["result"]["content"][0]["text"]
-            .as_str()
+        let db_txt = db_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(db_txt.contains("Fast-growing AI infra startup"));
+        let managed_quick = docs_dir.join("briefs/2026-12-07-company-rizz.md");
+        assert!(managed_quick.is_file());
+        assert!(std::fs::read_to_string(&managed_quick)
             .unwrap()
-            .contains("Fast-growing AI infra startup"));
+            .contains("enterprise traction"));
 
         // Verify event now shows deep_brief_count == 1
         let day_res = handle_request_with_docs(

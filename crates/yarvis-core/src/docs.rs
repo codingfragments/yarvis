@@ -141,6 +141,84 @@ pub fn read_document_markdown(conn: &Connection, doc_id: i64) -> Result<Document
     })
 }
 
+fn slugify_filename(raw: &str) -> String {
+    let mut out = String::new();
+    let mut prev_dash = false;
+    for ch in raw.trim().to_lowercase().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+            prev_dash = false;
+        } else if !out.is_empty() && !prev_dash {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    while out.ends_with('-') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "brief".into()
+    } else {
+        out
+    }
+}
+
+/// Atomically write a managed quick-brief Markdown file under `<managed_docs_dir>/briefs/`,
+/// register it in `documents` (`kind = "deep_brief"`, `ownership = "managed"`), and index it in FTS5.
+pub fn write_managed_brief_markdown(
+    conn: &Connection,
+    managed_docs_dir: &Path,
+    date: &str,
+    subject_type: &str,
+    subject_name: &str,
+    markdown: &str,
+) -> Result<DocumentRecord> {
+    let briefs_dir = managed_docs_dir.join("briefs");
+    fs::create_dir_all(&briefs_dir)?;
+    let slug = slugify_filename(subject_name);
+    let safe_date = crate::time::validate_date(date).unwrap_or_else(|_| crate::time::today_utc_date());
+    let filename = format!("{safe_date}-{subject_type}-{slug}.md");
+    let target = briefs_dir.join(&filename);
+    let tmp = briefs_dir.join(format!(".{filename}.tmp.{}", std::process::id()));
+
+    fs::write(&tmp, markdown)?;
+    fs::rename(&tmp, &target)?;
+
+    let title = format!("{subject_name} Quick Brief ({safe_date})");
+    let first_summary: String = markdown
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .unwrap_or("")
+        .chars()
+        .take(240)
+        .collect();
+
+    let reg = register_document(
+        conn,
+        &RegisterDocumentInput {
+            kind: "deep_brief".into(),
+            title: title.clone(),
+            path: target.to_string_lossy().to_string(),
+            ownership: "managed".into(),
+            summary: Some(first_summary),
+        },
+    )?;
+
+    // Index full managed brief text into FTS5 so ⌘K & Tray Search find it immediately
+    conn.execute(
+        "DELETE FROM search_fts WHERE entity_type = 'document' AND entity_id = ?1",
+        params![reg.id],
+    )?;
+    conn.execute(
+        "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
+         VALUES ('document', ?1, ?2, ?3, ?4, ?5)",
+        params![reg.id, safe_date, title, markdown, format!("deep_brief {subject_type} {slug}")],
+    )?;
+
+    Ok(reg)
+}
+
 pub fn ensure_markdown_file(path: &Path) -> Result<()> {
     let ext = path
         .extension()
@@ -535,6 +613,8 @@ const BRIEF_STOPWORDS: &[&str] = &[
     "stefan", "marx", "all", "hands", "global", "sales", "pod", "sec", "eng", "epd", "gtm",
     "security", "internal", "external", "office", "hours", "lunch", "hold", "focus", "block",
     "optional", "series", "session", "workshop", "discussion", "planning", "alignment",
+    "corp", "architecture", "inc", "llc", "ltd", "labs", "tech", "systems", "solutions",
+    "group", "partners",
 ];
 
 const GENERIC_EMAIL_DOMAINS: &[&str] = &[
