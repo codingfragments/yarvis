@@ -121,6 +121,19 @@ fn configure_connection(conn: &Connection) -> Result<()> {
 
 /// Apply all pending schema migrations inside transactions. Returns the latest applied version.
 pub fn migrate(conn: &Connection) -> Result<i64> {
+    // Fast read-only check first so routine opens do not acquire a write lock
+    // or touch WAL/SHM when the database is already at the latest schema version.
+    let latest_defined = MIGRATIONS.last().map(|(v, _, _)| *v).unwrap_or(0);
+    if let Ok(existing) = conn.query_row(
+        "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+        [],
+        |r| r.get::<_, i64>(0),
+    ) {
+        if existing >= latest_defined {
+            return Ok(existing);
+        }
+    }
+
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
