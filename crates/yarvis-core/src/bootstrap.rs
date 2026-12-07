@@ -3,7 +3,7 @@ use crate::config::{
     get_harness_config, CalendarClassificationConfig, EmailAutoFilePattern, UserProfileConfig,
 };
 use crate::tags::list_tags;
-use crate::time::{now_utc, today_utc_date, validate_date};
+use crate::time::{normalize_utc, now_utc, today_utc_date, validate_date};
 use crate::Result;
 use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc, Weekday};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -498,6 +498,195 @@ pub fn get_run_bootstrap(
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CandidateItemInput {
+    pub external_id: String,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub sender: Option<String>,
+    /// Latest message timestamp on the thread (RFC 3339). Omit if unknown (fail-open).
+    #[serde(default)]
+    pub latest_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeptCandidate {
+    pub external_id: String,
+    pub reason: String, // "new" | "new_reply" | "unknown_timestamp"
+    pub prev_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FilterCandidatesReport {
+    pub kind: String,
+    pub keep: Vec<KeptCandidate>,
+    pub skipped_unchanged: usize,
+    pub skipped_noise: usize,
+}
+
+fn matches_auto_file_pattern(pattern: &str, subject: &str, sender: &str) -> bool {
+    let p = pattern.trim().to_lowercase();
+    if p.is_empty() {
+        return false;
+    }
+    let hay = format!("{} {}", sender.to_lowercase(), subject.to_lowercase());
+    if p.contains('*') {
+        let parts: Vec<&str> = p.split('*').filter(|s| !s.is_empty()).collect();
+        if parts.is_empty() {
+            return false;
+        }
+        let mut cursor = 0usize;
+        for part in parts {
+            if let Some(pos) = hay[cursor..].find(part) {
+                cursor += pos + part.len();
+            } else {
+                return false;
+            }
+        }
+        true
+    } else {
+        hay.contains(&p)
+    }
+}
+
+/// Reply-safe deterministic pre-filter for Gmail threads & Slack DMs.
+/// Drops configured auto-file noise and unchanged already-stored items,
+/// while ALWAYS keeping new items, items with newer replies (`latest_at > stored`),
+/// and items with missing/unparseable timestamps (fail-open).
+pub fn filter_candidates(
+    conn: &Connection,
+    managed_docs_dir: &Path,
+    kind: &str,
+    candidates: &[CandidateItemInput],
+) -> Result<FilterCandidatesReport> {
+    let k = kind.trim().to_lowercase();
+    if k != "email" && k != "slack_dm" {
+        return Err(crate::CoreError::Message(format!(
+            "Invalid filter_candidates kind '{kind}': expected 'email' or 'slack_dm'"
+        )));
+    }
+
+    let noise_patterns: Vec<String> = if k == "email" {
+        get_harness_config(conn, managed_docs_dir, true)?
+            .email_auto_file_patterns
+            .into_iter()
+            .map(|p| p.pattern)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut keep = Vec::new();
+    let mut skipped_unchanged = 0usize;
+    let mut skipped_noise = 0usize;
+
+    for cand in candidates {
+        let ext_id = cand.external_id.trim();
+        if ext_id.is_empty() {
+            continue;
+        }
+        let subj = cand.subject.as_deref().unwrap_or("");
+        let sender = cand.sender.as_deref().unwrap_or("");
+
+        if k == "email"
+            && noise_patterns
+                .iter()
+                .any(|pat| matches_auto_file_pattern(pat, subj, sender))
+        {
+            skipped_noise += 1;
+            continue;
+        }
+
+        let stored_ts: Option<String> = if k == "email" {
+            conn.query_row(
+                "SELECT MAX(received_at) FROM email_items WHERE external_id = ?1",
+                params![ext_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+        } else {
+            conn.query_row(
+                "SELECT MAX(posted_at) FROM slack_dms WHERE external_id = ?1",
+                params![ext_id],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?
+            .flatten()
+        };
+
+        let Some(prev_raw) = stored_ts.filter(|s| !s.trim().is_empty()) else {
+            // Check whether the external_id exists at all with NULL timestamp -> fail-open if no ts
+            let exists_without_ts: bool = if k == "email" {
+                conn.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM email_items WHERE external_id = ?1)",
+                    params![ext_id],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                    != 0
+            } else {
+                false
+            };
+            keep.push(KeptCandidate {
+                external_id: ext_id.to_string(),
+                reason: if exists_without_ts {
+                    "unknown_timestamp".into()
+                } else {
+                    "new".into()
+                },
+                prev_at: None,
+            });
+            continue;
+        };
+
+        let Some(latest_norm) = cand
+            .latest_at
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .and_then(|s| normalize_utc(s).ok())
+        else {
+            // Fail-open when caller omitted latest_at so we never miss a reply
+            keep.push(KeptCandidate {
+                external_id: ext_id.to_string(),
+                reason: "unknown_timestamp".into(),
+                prev_at: Some(prev_raw),
+            });
+            continue;
+        };
+
+        let prev_dt = parse_utc_rfc3339(&prev_raw);
+        let latest_dt = parse_utc_rfc3339(&latest_norm);
+        match (prev_dt, latest_dt) {
+            (Some(p), Some(l)) if l <= p => {
+                skipped_unchanged += 1;
+            }
+            (Some(_), Some(_)) => {
+                keep.push(KeptCandidate {
+                    external_id: ext_id.to_string(),
+                    reason: "new_reply".into(),
+                    prev_at: Some(prev_raw),
+                });
+            }
+            _ => {
+                keep.push(KeptCandidate {
+                    external_id: ext_id.to_string(),
+                    reason: "unknown_timestamp".into(),
+                    prev_at: Some(prev_raw),
+                });
+            }
+        }
+    }
+
+    Ok(FilterCandidatesReport {
+        kind: k,
+        keep,
+        skipped_unchanged,
+        skipped_noise,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -553,5 +742,101 @@ mod tests {
         let b2 = get_run_bootstrap(&conn, &docs_dir, Some("2026-12-07"), None, None).unwrap();
         assert_eq!(b2.run_type, "update");
         assert!(b2.lookback_windows.clamped);
+    }
+
+    #[test]
+    fn filter_candidates_is_reply_safe_and_drops_noise() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        let docs_dir = std::env::temp_dir();
+
+        // Store an existing email at 08:40Z
+        crate::streams::upsert_email_item(
+            &conn,
+            &crate::streams::UpsertEmailItemInput {
+                date: "2026-12-07".into(),
+                external_id: "thr-meticulous".into(),
+                bucket: "act_today".into(),
+                subject: "Meticulous Update".into(),
+                sender: "brian@datadoghq.com".into(),
+                summary: "Initial summary".into(),
+                action_needed: None,
+                urgency: Some("high".into()),
+                link_url: None,
+                thread_id: Some("thr-meticulous".into()),
+                received_at: Some("2026-12-07T08:40:00Z".into()),
+                tags: None,
+            },
+        )
+        .unwrap();
+
+        // Configure an auto-file noise pattern
+        crate::config::save_harness_rules(
+            &conn,
+            &docs_dir,
+            &crate::config::HarnessRulesInput {
+                user_profile: None,
+                briefing_schedule: None,
+                email_auto_file_patterns: Some(vec![crate::config::EmailAutoFilePattern {
+                    pattern: "noreply@newsletter".into(),
+                    category: "newsletter".into(),
+                }]),
+                calendar_classification: None,
+                intel_search_categories: None,
+            },
+        )
+        .unwrap();
+
+        let rep = filter_candidates(
+            &conn,
+            &docs_dir,
+            "email",
+            &[
+                // 1. Brand new thread -> kept as "new"
+                CandidateItemInput {
+                    external_id: "thr-new".into(),
+                    subject: Some("New deal memo".into()),
+                    sender: Some("ceo@startup.ai".into()),
+                    latest_at: Some("2026-12-07T09:00:00Z".into()),
+                },
+                // 2. Existing thread with NO newer reply -> skipped_unchanged
+                CandidateItemInput {
+                    external_id: "thr-meticulous".into(),
+                    subject: Some("Meticulous Update".into()),
+                    sender: Some("brian@datadoghq.com".into()),
+                    latest_at: Some("2026-12-07T08:40:00Z".into()),
+                },
+                // 3. Existing thread WITH a new reply at 10:15Z -> kept as "new_reply"
+                CandidateItemInput {
+                    external_id: "thr-meticulous".into(),
+                    subject: Some("Re: Meticulous Update".into()),
+                    sender: Some("sesh@datadoghq.com".into()),
+                    latest_at: Some("2026-12-07T10:15:00Z".into()),
+                },
+                // 4. Existing thread with missing timestamp -> fail-open kept as "unknown_timestamp"
+                CandidateItemInput {
+                    external_id: "thr-meticulous".into(),
+                    subject: Some("Meticulous Update".into()),
+                    sender: Some("brian@datadoghq.com".into()),
+                    latest_at: None,
+                },
+                // 5. Auto-file newsletter noise -> skipped_noise
+                CandidateItemInput {
+                    external_id: "thr-spam".into(),
+                    subject: Some("Weekly Digest".into()),
+                    sender: Some("noreply@newsletter.io".into()),
+                    latest_at: Some("2026-12-07T09:30:00Z".into()),
+                },
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(rep.skipped_unchanged, 1);
+        assert_eq!(rep.skipped_noise, 1);
+        assert_eq!(rep.keep.len(), 3);
+        assert_eq!(rep.keep[0].reason, "new");
+        assert_eq!(rep.keep[1].reason, "new_reply");
+        assert_eq!(rep.keep[1].prev_at.as_deref(), Some("2026-12-07T08:40:00Z"));
+        assert_eq!(rep.keep[2].reason, "unknown_timestamp");
     }
 }

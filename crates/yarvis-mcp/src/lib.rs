@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -5,10 +7,14 @@ use yarvis_core::actions::{
     list_answered_questions, list_open_actions, mark_question_processed, upsert_action_item,
     upsert_question, UpsertActionItemInput, UpsertQuestionInput,
 };
-use yarvis_core::bootstrap::{cache_slack_channels, get_run_bootstrap, SlackChannelCacheInput};
+use yarvis_core::bootstrap::{
+    cache_slack_channels, filter_candidates, get_run_bootstrap, CandidateItemInput,
+    SlackChannelCacheInput,
+};
 use yarvis_core::calendar::{
-    add_event_update, detect_and_upsert_conflicts, upsert_calendar_event, upsert_conflict,
-    upsert_deep_brief, AddEventUpdateInput, UpsertCalendarEventInput, UpsertConflictInput,
+    add_event_update, attach_event_updates_batch, detect_and_upsert_conflicts,
+    upsert_calendar_event, upsert_conflict, upsert_deep_brief, AddEventUpdateInput,
+    AttachEventUpdateBatchItem, UpsertCalendarEventInput, UpsertConflictInput,
     UpsertDeepBriefInput,
 };
 use yarvis_core::config::get_harness_config;
@@ -796,7 +802,50 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["events"],
                 "properties": {
-                    "events": { "type": "array", "items": { "type": "object" } },
+                    "events": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["date", "external_id", "title", "start_at", "end_at"],
+                            "properties": {
+                                "date": { "type": "string", "description": "YYYY-MM-DD in active local timezone" },
+                                "external_id": { "type": "string", "description": "Google Calendar event id" },
+                                "series_id": { "type": "string" },
+                                "title": { "type": "string" },
+                                "start_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                "end_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                "event_type": { "type": "string", "enum": ["meeting", "external", "interview", "1on1", "all_day", "focus", "personal", "travel"] },
+                                "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                                "location": { "type": "string" },
+                                "meeting_url": { "type": "string" },
+                                "doc_url": { "type": "string" },
+                                "calendar_url": { "type": "string" },
+                                "objective": { "type": "string" },
+                                "talking_points": { "type": "array", "items": { "type": "string" } },
+                                "prior_recap": { "type": "string" },
+                                "prep_doc_id": { "type": "integer" },
+                                "notes": { "type": "string" },
+                                "attendees": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["name"],
+                                        "properties": {
+                                            "name": { "type": "string" },
+                                            "email": { "type": "string" },
+                                            "rsvp_status": { "type": "string", "enum": ["accepted", "tentative", "declined", "needs_action"] },
+                                            "is_external": { "type": "boolean" },
+                                            "is_organizer": { "type": "boolean" },
+                                            "role": { "type": "string" },
+                                            "company": { "type": "string" }
+                                        }
+                                    }
+                                },
+                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "deep_brief_ids": { "type": "array", "items": { "type": "integer" } }
+                            }
+                        }
+                    },
                     "auto_detect_conflicts": { "type": "boolean", "default": true }
                 },
                 "additionalProperties": false
@@ -809,7 +858,27 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["items"],
                 "properties": {
-                    "items": { "type": "array", "items": { "type": "object" } }
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["date", "external_id", "bucket", "subject", "sender", "summary"],
+                            "properties": {
+                                "date": { "type": "string" },
+                                "external_id": { "type": "string", "description": "Gmail thread or message id" },
+                                "bucket": { "type": "string", "enum": ["act_today", "fyi"] },
+                                "subject": { "type": "string" },
+                                "sender": { "type": "string" },
+                                "summary": { "type": "string" },
+                                "action_needed": { "type": "string" },
+                                "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                                "link_url": { "type": "string" },
+                                "thread_id": { "type": "string" },
+                                "received_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                "tags": { "type": "array", "items": { "type": "string" } }
+                            }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -821,7 +890,38 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["channels"],
                 "properties": {
-                    "channels": { "type": "array", "items": { "type": "object" } }
+                    "channels": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["date", "channel_name", "summary"],
+                            "properties": {
+                                "date": { "type": "string" },
+                                "channel_name": { "type": "string" },
+                                "activity_level": { "type": "string", "enum": ["quiet", "normal", "busy", "urgent"] },
+                                "summary": { "type": "string" },
+                                "message_count": { "type": "integer" },
+                                "link_url": { "type": "string" },
+                                "tags": { "type": "array", "items": { "type": "string" } },
+                                "messages": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "required": ["external_ts", "author", "summary", "posted_at"],
+                                        "properties": {
+                                            "external_ts": { "type": "string", "description": "Slack message_ts" },
+                                            "author": { "type": "string" },
+                                            "summary": { "type": "string" },
+                                            "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                                            "link_url": { "type": "string" },
+                                            "posted_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                            "tags": { "type": "array", "items": { "type": "string" } }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -833,7 +933,25 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["items"],
                 "properties": {
-                    "items": { "type": "array", "items": { "type": "object" } }
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["date", "external_id", "category_slug", "title", "summary"],
+                            "properties": {
+                                "date": { "type": "string" },
+                                "external_id": { "type": "string" },
+                                "category_slug": { "type": "string" },
+                                "category_label": { "type": "string" },
+                                "title": { "type": "string" },
+                                "summary": { "type": "string" },
+                                "source_name": { "type": "string" },
+                                "link_url": { "type": "string" },
+                                "published_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
+                                "tags": { "type": "array", "items": { "type": "string" } }
+                            }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -845,7 +963,79 @@ fn tools_list() -> Value {
                 "type": "object",
                 "required": ["items"],
                 "properties": {
-                    "items": { "type": "array", "items": { "type": "object" } }
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["title"],
+                            "properties": {
+                                "external_key": { "type": "string", "description": "Stable idempotency slug (recommended)" },
+                                "title": { "type": "string" },
+                                "details": { "type": "string" },
+                                "source": { "type": "string", "enum": ["email", "slack", "calendar", "manual", "research"] },
+                                "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
+                                "due_date": { "type": "string" },
+                                "event_id": { "type": "integer" },
+                                "first_seen_date": { "type": "string" },
+                                "tags": { "type": "array", "items": { "type": "string" } }
+                            }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "filter_candidates",
+            "description": "Reply-safe deterministic pre-filter for Gmail threads or Slack DMs. Drops configured auto-file noise and unchanged already-stored items, while ALWAYS keeping new items, threads with a newer reply (latest_at > stored), and items with missing timestamps (fail-open).",
+            "inputSchema": {
+                "type": "object",
+                "required": ["kind", "candidates"],
+                "properties": {
+                    "kind": { "type": "string", "enum": ["email", "slack_dm"] },
+                    "candidates": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["external_id"],
+                            "properties": {
+                                "external_id": { "type": "string" },
+                                "subject": { "type": "string" },
+                                "sender": { "type": "string" },
+                                "latest_at": { "type": "string", "description": "RFC 3339 timestamp of the newest message on the thread (omit if unknown to fail-open)" }
+                            }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "attach_event_updates_batch",
+            "description": "Batch-attach meeting-relevant Slack/Email updates to calendar events in Phase 4 (after Calendar has written all events). Targets each event by event_id, (date + event_external_id), or fuzzy case-insensitive event_title_hint.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["updates"],
+                "properties": {
+                    "updates": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["source", "title", "summary"],
+                            "properties": {
+                                "date": { "type": "string" },
+                                "event_id": { "type": "integer" },
+                                "event_external_id": { "type": "string" },
+                                "event_title_hint": { "type": "string", "description": "Fuzzy meeting title hint (e.g. 'Wiz', 'Timberlake') when event_id is unknown" },
+                                "run_id": { "type": "integer" },
+                                "source": { "type": "string", "enum": ["slack", "email", "calendar", "note"] },
+                                "title": { "type": "string" },
+                                "summary": { "type": "string" },
+                                "link_url": { "type": "string" },
+                                "created_at": { "type": "string" }
+                            }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -1465,6 +1655,33 @@ pub fn handle_request_with_docs(
                             "ids": ids,
                             "errors": errors
                         }))
+                    })
+                }
+                "filter_candidates" => {
+                    #[derive(serde::Deserialize)]
+                    struct FilterArgs {
+                        kind: String,
+                        candidates: Vec<CandidateItemInput>,
+                    }
+                    parse_args::<FilterArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| {
+                                filter_candidates(&c, managed_docs_dir, &a.kind, &a.candidates)
+                            })
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
+                    })
+                }
+                "attach_event_updates_batch" => {
+                    #[derive(serde::Deserialize)]
+                    struct AttachArgs {
+                        updates: Vec<AttachEventUpdateBatchItem>,
+                    }
+                    parse_args::<AttachArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| attach_event_updates_batch(&c, &a.updates))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
                     })
                 }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
@@ -2207,6 +2424,63 @@ mod tests {
         let boot_txt = boot["result"]["content"][0]["text"].as_str().unwrap();
         assert!(boot_txt.contains("G010P3AFD2M"));
         assert!(boot_txt.contains("\"run_type\": \"morning\""));
+
+        // Attach event update via fuzzy title hint ("Wiz" -> "Meticulous Wiz")
+        let attached = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 74,
+                "method": "tools/call",
+                "params": {
+                    "name": "attach_event_updates_batch",
+                    "arguments": {
+                        "updates": [
+                            {
+                                "date": "2026-12-07",
+                                "event_title_hint": "Wiz",
+                                "source": "slack",
+                                "title": "#int-corpdev-meticulous-prodeng",
+                                "summary": "Brian shared updated margin questions before the Wiz call."
+                            }
+                        ]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let att_body: Value = serde_json::from_str(
+            attached["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(att_body["written"], 1);
+        assert_eq!(att_body["errors"].as_array().unwrap().len(), 0);
+
+        // Reply-safe filter_candidates check via MCP
+        let fc = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 75,
+                "method": "tools/call",
+                "params": {
+                    "name": "filter_candidates",
+                    "arguments": {
+                        "kind": "email",
+                        "candidates": [
+                            { "external_id": "new-1", "subject": "Urgent", "sender": "vp@co.com", "latest_at": "2026-12-07T09:00:00Z" }
+                        ]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(fc["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"reason\": \"new\""));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
