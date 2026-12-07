@@ -87,10 +87,10 @@
 			accent: 'text-warning'
 		},
 		{
-			label: 'Briefings',
-			hint: 'Markdown archive',
-			route: '/briefings',
-			icon: FileText,
+			label: 'Tasks & Qs',
+			hint: 'Todos & questions',
+			route: '/dashboard#tasks',
+			icon: CheckSquare,
 			accent: 'text-accent'
 		},
 		{

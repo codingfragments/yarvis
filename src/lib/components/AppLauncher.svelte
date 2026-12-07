@@ -16,15 +16,6 @@
 			description: 'Today at a glance'
 		},
 		{
-			id: 'briefings',
-			label: 'Briefings',
-			icon: '📋',
-			href: '/briefings',
-			accent: '#8aadf4',
-			available: true,
-			description: 'Daily briefings viewer'
-		},
-		{
 			id: 'learning',
 			label: 'Learning',
 			icon: '📚',
@@ -37,7 +28,7 @@
 			id: 'feedback',
 			label: 'Feedback',
 			icon: '💡',
-			href: '/feedback',
+			href: '/feedback?from=/',
 			accent: '#eed49f',
 			available: true,
 			description: 'Feature & bug backlog'

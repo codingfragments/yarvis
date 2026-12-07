@@ -5,7 +5,6 @@
 	import DashboardSettings from '$lib/components/settings/DashboardSettings.svelte';
 	import NotificationsSettings from '$lib/components/settings/NotificationsSettings.svelte';
 	import AutoRefreshSettings from '$lib/components/settings/AutoRefreshSettings.svelte';
-	import BriefingsSettings from '$lib/components/settings/BriefingsSettings.svelte';
 	import LearningSettings from '$lib/components/settings/LearningSettings.svelte';
 	import SystemStatusSection from '$lib/components/settings/SystemStatusSection.svelte';
 
@@ -40,7 +39,6 @@
 	<DashboardSettings />
 	<NotificationsSettings />
 	<AutoRefreshSettings />
-	<BriefingsSettings />
 	<LearningSettings onMessage={flash} />
 	<SystemStatusSection />
 

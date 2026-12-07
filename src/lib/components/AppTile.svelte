@@ -1,7 +1,6 @@
 <script lang="ts">
 	import {
 		BookOpen,
-		FileText,
 		Info,
 		LayoutDashboard,
 		MessageSquarePlus,
@@ -19,8 +18,6 @@
 		switch (tile.id) {
 			case 'dashboard':
 				return LayoutDashboard;
-			case 'briefings':
-				return FileText;
 			case 'learning':
 				return BookOpen;
 			case 'feedback':
