@@ -13,20 +13,24 @@
 
 	interface Props {
 		emails: EmailPreviewV2[];
+		selectedEmailId?: number | null;
 		highlightedItem?: { entityType: string; entityId: number } | null;
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
+		onInspectEmail: (email: EmailPreviewV2) => void;
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 	}
 
 	let {
 		emails,
+		selectedEmailId = null,
 		highlightedItem = null,
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
+		onInspectEmail,
 		onToggleTag,
 		onClearTags
 	}: Props = $props();
@@ -94,11 +98,17 @@
 				<div class="flex flex-col gap-2">
 					{#each actToday as em (em.id)}
 						{@const isFound = highlightedItem?.entityType === 'email_item' && highlightedItem?.entityId === em.id}
+						{@const isSelected = selectedEmailId === em.id}
+						<!-- svelte-ignore a11y_click_events_have_key_events -->
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 						<article
 							data-v2-item="email_item-{em.id}"
-							class="rounded-xl border px-3.5 py-3 flex flex-col gap-1.5 transition-all {isFound
+							onclick={() => onInspectEmail(em)}
+							class="rounded-xl border px-3.5 py-3 flex flex-col gap-1.5 transition-all cursor-pointer {isFound
 								? 'bg-primary/15 border-primary ring-2 ring-primary/50'
-								: 'bg-base-200/55 border-warning/25'}"
+								: isSelected
+									? 'bg-primary/10 border-primary/50'
+									: 'bg-base-200/55 border-warning/25 hover:border-warning/50'}"
 						>
 							<div class="flex items-start justify-between gap-3">
 								<div class="flex items-start gap-2 min-w-0">
@@ -125,10 +135,10 @@
 									<button
 										type="button"
 										class="btn btn-xs btn-ghost border border-base-content/15 gap-1 shrink-0 text-base-content/70 hover:text-primary"
-										onclick={() => void openUrl(em.link_url)}
+										onclick={(e) => { e.stopPropagation(); void openUrl(em.link_url); }}
 									>
 										<ExternalLink class="w-3 h-3" />
-										<span>Open</span>
+										<span>Gmail</span>
 									</button>
 								{/if}
 							</div>
@@ -174,11 +184,17 @@
 					<div class="flex flex-col gap-1.5">
 						{#each fyi as em (em.id)}
 							{@const isFound = highlightedItem?.entityType === 'email_item' && highlightedItem?.entityId === em.id}
+							{@const isSelected = selectedEmailId === em.id}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 							<article
 								data-v2-item="email_item-{em.id}"
-								class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all {isFound
+								onclick={() => onInspectEmail(em)}
+								class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all cursor-pointer {isFound
 									? 'bg-primary/15 border-primary ring-2 ring-primary/50'
-									: 'bg-base-200/35 border-base-content/10'}"
+									: isSelected
+										? 'bg-primary/10 border-primary/50'
+										: 'bg-base-200/35 border-base-content/10 hover:border-base-content/25'}"
 							>
 								<div class="flex items-start justify-between gap-3">
 									<div class="min-w-0">
@@ -198,7 +214,8 @@
 										<button
 											type="button"
 											class="btn btn-xs btn-ghost text-base-content/55 hover:text-primary gap-1 shrink-0"
-											onclick={() => void openUrl(em.link_url)}
+											onclick={(e) => { e.stopPropagation(); void openUrl(em.link_url); }}
+											title="Open in Gmail"
 										>
 											<ExternalLink class="w-3 h-3" />
 										</button>

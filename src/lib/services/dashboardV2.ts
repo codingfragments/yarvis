@@ -18,6 +18,7 @@ import type {
 	HarnessRulesInputV2,
 	PeriodSummaryV2,
 	QuestionPreviewV2,
+	RelatedContextV2,
 	ResetDataReportV2,
 	RestoreReportV2,
 	SearchHitV2,
@@ -46,6 +47,18 @@ export async function getDayOverview(
 		managedDocsDir: managedDocsDir ?? null,
 		date: date ?? null,
 		tagIds: tagIds && tagIds.length > 0 ? tagIds : null
+	});
+}
+
+export async function getRelatedContext(
+	dbPath: string,
+	entityType: string,
+	entityId: number
+): Promise<RelatedContextV2> {
+	return invoke<RelatedContextV2>('dashboard_v2_related_context', {
+		dbPath,
+		entityType,
+		entityId
 	});
 }
 

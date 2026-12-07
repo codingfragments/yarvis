@@ -11,7 +11,7 @@ use crate::tags::{
 use crate::topics::list_tracked_topics;
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension, ToSql};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// List all briefing dates in descending chronological order (`YYYY-MM-DD`).
@@ -716,6 +716,465 @@ pub fn get_day_overview_response<P: AsRef<Path>>(
     })
 }
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelatedEventItem {
+    pub id: i64,
+    pub date: String,
+    pub title: String,
+    pub start_at: String,
+    pub event_type: String,
+    pub match_reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelatedEmailItem {
+    pub id: i64,
+    pub date: String,
+    pub subject: String,
+    pub sender: String,
+    pub bucket: String,
+    pub urgency: String,
+    pub summary: String,
+    pub received_at: Option<String>,
+    pub link_url: Option<String>,
+    pub match_reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelatedSlackItem {
+    pub id: i64,
+    pub channel_id: i64,
+    pub date: String,
+    pub channel_name: String,
+    pub author: String,
+    pub summary: String,
+    pub urgency: String,
+    pub posted_at: String,
+    pub link_url: Option<String>,
+    pub match_reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelatedActionItem {
+    pub id: i64,
+    pub title: String,
+    pub details: Option<String>,
+    pub source: String,
+    pub urgency: String,
+    pub status: String,
+    pub due_date: Option<String>,
+    pub things_dedup_key: Option<String>,
+    pub match_reason: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct RelatedTopicItem {
+    pub id: i64,
+    pub slug: String,
+    pub title: String,
+    pub kind: String,
+    pub stage: Option<String>,
+    pub latest_headline: Option<String>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+pub struct RelatedContext {
+    pub entity_type: String,
+    pub entity_id: i64,
+    pub related_events: Vec<RelatedEventItem>,
+    pub related_emails: Vec<RelatedEmailItem>,
+    pub related_slack_messages: Vec<RelatedSlackItem>,
+    pub related_actions: Vec<RelatedActionItem>,
+    pub related_topics: Vec<RelatedTopicItem>,
+}
+
+const RELATED_STOPWORDS: &[&str] = &[
+    "the", "and", "for", "with", "from", "this", "that", "your", "have", "will", "about",
+    "into", "re:", "fwd:", "update", "sync", "call", "meeting", "weekly", "monthly",
+    "daily", "datadog", "stefan", "marx", "corpdev", "corp", "team", "review", "follow",
+    "action", "required", "today", "tomorrow", "slack", "email", "thread", "channel",
+    "message", "notes", "check", "quick", "intro", "demo", "please", "thanks", "hello",
+];
+
+fn extract_related_keywords(texts: &[&str]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for t in texts {
+        for part in t.split(|c: char| !c.is_ascii_alphanumeric()) {
+            let w = part.trim().to_lowercase();
+            if w.len() >= 4
+                && !w.chars().all(|c| c.is_ascii_digit())
+                && !RELATED_STOPWORDS.contains(&w.as_str())
+                && !out.contains(&w)
+            {
+                out.push(w);
+                if out.len() >= 6 {
+                    return out;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Cross-link related meetings, emails, Slack messages, actions, and tracked topics
+/// for any Email or Slack item using shared tags (highest precision) plus sender/subject/channel keywords.
+pub fn get_related_context(
+    conn: &Connection,
+    entity_type: &str,
+    entity_id: i64,
+) -> Result<RelatedContext> {
+    let mut ctx = RelatedContext {
+        entity_type: entity_type.to_string(),
+        entity_id,
+        ..Default::default()
+    };
+
+    // 1. Gather item tags + seed text for keyword fallback
+    let mut tag_ids: Vec<i64> = Vec::new();
+    let mut seed_texts: Vec<String> = Vec::new();
+    let mut parent_channel_id: Option<i64> = None;
+
+    let mut load_tags = |etype: &str, eid: i64, dest: &mut Vec<i64>| -> Result<()> {
+        let mut s = conn.prepare(
+            "SELECT t.id FROM entity_tags et
+             JOIN tags t ON t.id = et.tag_id
+             WHERE et.entity_type = ?1 AND et.entity_id = ?2 AND t.archived = 0",
+        )?;
+        for id in s.query_map(params![etype, eid], |r| r.get::<_, i64>(0))?.flatten() {
+            if !dest.contains(&id) {
+                dest.push(id);
+            }
+        }
+        Ok(())
+    };
+
+    load_tags(entity_type, entity_id, &mut tag_ids)?;
+
+    match entity_type {
+        "email_item" => {
+            if let Ok((subj, sender, summary)) = conn.query_row(
+                "SELECT subject, sender, summary FROM email_items WHERE id = ?1",
+                params![entity_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+            ) {
+                seed_texts.push(subj);
+                seed_texts.push(sender);
+                seed_texts.push(summary);
+            }
+        }
+        "slack_channel" => {
+            parent_channel_id = Some(entity_id);
+            if let Ok((name, summary)) = conn.query_row(
+                "SELECT channel_name, summary FROM slack_channels WHERE id = ?1",
+                params![entity_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            ) {
+                seed_texts.push(name);
+                seed_texts.push(summary);
+            }
+        }
+        "slack_message" => {
+            if let Ok((ch_id, ch_name, author, summary)) = conn.query_row(
+                "SELECT sm.channel_id, sc.channel_name, sm.author, sm.summary
+                 FROM slack_messages sm
+                 JOIN slack_channels sc ON sc.id = sm.channel_id
+                 WHERE sm.id = ?1",
+                params![entity_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                    ))
+                },
+            ) {
+                parent_channel_id = Some(ch_id);
+                load_tags("slack_channel", ch_id, &mut tag_ids)?;
+                seed_texts.push(ch_name);
+                seed_texts.push(author);
+                seed_texts.push(summary);
+            }
+        }
+        "slack_dm" => {
+            if let Ok((sender, summary)) = conn.query_row(
+                "SELECT sender, summary FROM slack_dms WHERE id = ?1",
+                params![entity_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            ) {
+                seed_texts.push(sender);
+                seed_texts.push(summary);
+            }
+        }
+        _ => return Ok(ctx),
+    }
+
+    let seed_refs: Vec<&str> = seed_texts.iter().map(String::as_str).collect();
+    let keywords = extract_related_keywords(&seed_refs);
+    let tag_set: HashSet<i64> = tag_ids.iter().copied().collect();
+
+    // Helper: check shared tags or keyword match
+    let entity_tag_map = |etype: &str| -> Result<HashMap<i64, Vec<i64>>> {
+        let mut m: HashMap<i64, Vec<i64>> = HashMap::new();
+        if tag_set.is_empty() {
+            return Ok(m);
+        }
+        let mut s = conn.prepare(
+            "SELECT entity_id, tag_id FROM entity_tags WHERE entity_type = ?1",
+        )?;
+        for row in s
+            .query_map(params![etype], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .flatten()
+        {
+            if tag_set.contains(&row.1) {
+                m.entry(row.0).or_default().push(row.1);
+            }
+        }
+        Ok(m)
+    };
+
+    let kw_hit = |haystack: &str| -> Option<String> {
+        let low = haystack.to_lowercase();
+        keywords.iter().find(|k| low.contains(k.as_str())).cloned()
+    };
+
+    // 2. Related Calendar Events (recent 21 days + upcoming)
+    let ev_tags = entity_tag_map("calendar_event")?;
+    let mut ev_stmt = conn.prepare(
+        "SELECT id, date, title, start_at, event_type
+         FROM calendar_events
+         ORDER BY date DESC, start_at ASC
+         LIMIT 120",
+    )?;
+    for row in ev_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?
+        .flatten()
+    {
+        let reason = if ev_tags.contains_key(&row.0) {
+            Some("shared tag".to_string())
+        } else {
+            kw_hit(&row.2).map(|k| format!("matches '{k}'"))
+        };
+        if let Some(match_reason) = reason {
+            ctx.related_events.push(RelatedEventItem {
+                id: row.0,
+                date: row.1,
+                title: row.2,
+                start_at: row.3,
+                event_type: row.4,
+                match_reason,
+            });
+            if ctx.related_events.len() >= 6 {
+                break;
+            }
+        }
+    }
+
+    // 3. Related Emails (excluding self)
+    let em_tags = entity_tag_map("email_item")?;
+    let mut em_stmt = conn.prepare(
+        "SELECT id, date, subject, sender, bucket, urgency, summary, received_at, link_url
+         FROM email_items
+         ORDER BY date DESC, COALESCE(received_at, '') DESC
+         LIMIT 120",
+    )?;
+    for row in em_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+            ))
+        })?
+        .flatten()
+    {
+        if entity_type == "email_item" && row.0 == entity_id {
+            continue;
+        }
+        let reason = if em_tags.contains_key(&row.0) {
+            Some("shared tag".to_string())
+        } else {
+            kw_hit(&format!("{} {} {}", row.2, row.3, row.6)).map(|k| format!("matches '{k}'"))
+        };
+        if let Some(match_reason) = reason {
+            ctx.related_emails.push(RelatedEmailItem {
+                id: row.0,
+                date: row.1,
+                subject: row.2,
+                sender: row.3,
+                bucket: row.4,
+                urgency: row.5,
+                summary: row.6,
+                received_at: row.7,
+                link_url: row.8,
+                match_reason,
+            });
+            if ctx.related_emails.len() >= 6 {
+                break;
+            }
+        }
+    }
+
+    // 4. Related Slack Messages (excluding self & same channel if inspecting a channel)
+    let sm_tags = entity_tag_map("slack_message")?;
+    let sc_tags = entity_tag_map("slack_channel")?;
+    let mut sm_stmt = conn.prepare(
+        "SELECT sm.id, sm.channel_id, sc.date, sc.channel_name, sm.author, sm.summary, sm.urgency, sm.posted_at, COALESCE(sm.link_url, sc.link_url)
+         FROM slack_messages sm
+         JOIN slack_channels sc ON sc.id = sm.channel_id
+         ORDER BY sc.date DESC, sm.posted_at DESC
+         LIMIT 150",
+    )?;
+    for row in sm_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+                r.get::<_, String>(7)?,
+                r.get::<_, Option<String>>(8)?,
+            ))
+        })?
+        .flatten()
+    {
+        if entity_type == "slack_message" && row.0 == entity_id {
+            continue;
+        }
+        if entity_type == "slack_channel" && Some(row.1) == parent_channel_id {
+            continue;
+        }
+        let reason = if sm_tags.contains_key(&row.0) || sc_tags.contains_key(&row.1) {
+            Some("shared tag".to_string())
+        } else {
+            kw_hit(&format!("{} {} {}", row.3, row.4, row.5)).map(|k| format!("matches '{k}'"))
+        };
+        if let Some(match_reason) = reason {
+            ctx.related_slack_messages.push(RelatedSlackItem {
+                id: row.0,
+                channel_id: row.1,
+                date: row.2,
+                channel_name: row.3,
+                author: row.4,
+                summary: row.5,
+                urgency: row.6,
+                posted_at: row.7,
+                link_url: row.8,
+                match_reason,
+            });
+            if ctx.related_slack_messages.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    // 5. Related Actions (open + recent completed)
+    let act_tags = entity_tag_map("action_item")?;
+    let mut act_stmt = conn.prepare(
+        "SELECT id, title, details, source, urgency, status, due_date, things_dedup_key
+         FROM action_items
+         WHERE status != 'dismissed'
+         ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC
+         LIMIT 100",
+    )?;
+    for row in act_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<String>>(7)?,
+            ))
+        })?
+        .flatten()
+    {
+        let reason = if act_tags.contains_key(&row.0) {
+            Some("shared tag".to_string())
+        } else {
+            kw_hit(&format!("{} {}", row.1, row.2.as_deref().unwrap_or("")))
+                .map(|k| format!("matches '{k}'"))
+        };
+        if let Some(match_reason) = reason {
+            ctx.related_actions.push(RelatedActionItem {
+                id: row.0,
+                title: row.1,
+                details: row.2,
+                source: row.3,
+                urgency: row.4,
+                status: row.5,
+                due_date: row.6,
+                things_dedup_key: row.7,
+                match_reason,
+            });
+            if ctx.related_actions.len() >= 8 {
+                break;
+            }
+        }
+    }
+
+    // 6. Related Watchlist Topics
+    let mut top_stmt = conn.prepare(
+        "SELECT tt.id, tt.slug, tt.title, tt.kind, tt.stage, tt.tag_id,
+                (SELECT tu.headline FROM topic_updates tu WHERE tu.topic_id = tt.id ORDER BY tu.created_at DESC LIMIT 1)
+         FROM tracked_topics tt
+         WHERE tt.active = 1
+         ORDER BY tt.sort_order ASC, tt.id ASC",
+    )?;
+    for row in top_stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, Option<i64>>(5)?,
+                r.get::<_, Option<String>>(6)?,
+            ))
+        })?
+        .flatten()
+    {
+        let by_tag = row.5.map(|tid| tag_set.contains(&tid)).unwrap_or(false);
+        let by_kw = kw_hit(&format!("{} {}", row.1, row.2)).is_some();
+        if by_tag || by_kw {
+            ctx.related_topics.push(RelatedTopicItem {
+                id: row.0,
+                slug: row.1,
+                title: row.2,
+                kind: row.3,
+                stage: row.4,
+                latest_headline: row.6,
+            });
+            if ctx.related_topics.len() >= 4 {
+                break;
+            }
+        }
+    }
+
+    Ok(ctx)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,5 +1292,34 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(fallback.day.date, "2026-12-01");
+    }
+
+    #[test]
+    fn get_related_context_cross_links_events_slack_actions_and_topics() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        seed_demo(
+            &conn,
+            &std::env::temp_dir(),
+            &SeedDemoOpts {
+                days: 2,
+                tags: 12,
+                write_sample_docs: false,
+                reset: true,
+                anchor_date: Some("2026-12-02".into()),
+            },
+        )
+        .unwrap();
+
+        let email_id: i64 = conn
+            .query_row("SELECT id FROM email_items ORDER BY id ASC LIMIT 1", [], |r| r.get(0))
+            .unwrap();
+        let ctx = get_related_context(&conn, "email_item", email_id).unwrap();
+        assert_eq!(ctx.entity_type, "email_item");
+        assert!(
+            !ctx.related_events.is_empty()
+                || !ctx.related_slack_messages.is_empty()
+                || !ctx.related_actions.is_empty()
+        );
     }
 }

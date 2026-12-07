@@ -26,7 +26,7 @@ use yarvis_core::models::{
     DocumentContent, FilterPresetRecord, PeriodSummary, QuestionPreview, SearchHit, TagRecord,
     TrackedTopicDetail, TrackedTopicRecord,
 };
-use yarvis_core::queries::get_day_overview_response;
+use yarvis_core::queries::{get_day_overview_response, get_related_context, RelatedContext};
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
 use yarvis_core::seed::{seed_demo, seed_midday_update, seed_tag_stress, SeedDemoOpts, SeedReport};
@@ -76,6 +76,17 @@ pub fn dashboard_v2_overview(
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     let ids = tag_ids.unwrap_or_default();
     get_day_overview_response(&conn, &path, &docs, date.as_deref(), &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_related_context(
+    db_path: String,
+    entity_type: String,
+    entity_id: i64,
+) -> Result<RelatedContext, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    get_related_context(&conn, &entity_type, entity_id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
