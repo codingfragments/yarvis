@@ -25,10 +25,10 @@ use yarvis_core::docs::{
 };
 use yarvis_core::doctor::run_doctor_with_sessions;
 use yarvis_core::instructions::{list_instructions, mark_instruction_applied};
-use yarvis_core::oli::{
-    get_oli_recheck, get_oli_status, list_ask_trackers, list_oli_unknown_people,
-    list_tracker_asks_filtered, merge_oli_delta, set_oli_people_with_backfill,
-    update_ask_tracker_identity, OliListAsksFilter, OliPersonInput, DEFAULT_TRACKER_SLUG,
+use yarvis_core::trackers::{
+    get_tracker_recheck, get_tracker_status, list_ask_trackers, list_tracker_asks_filtered,
+    list_tracker_unknown_people, merge_tracker_delta, set_tracker_people_with_backfill,
+    update_ask_tracker_identity, ListTrackerAsksFilter, TrackerPersonInput, DEFAULT_TRACKER_SLUG,
 };
 use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
@@ -2093,7 +2093,7 @@ pub fn handle_request_with_docs(
                             .and_then(|rec| text_result(&rec))
                     })
                 }
-                "oli_get_recheck" | "ask_tracker_get_recheck" => {
+                "ask_tracker_get_recheck" => {
                     let tracker = args
                         .get("tracker")
                         .and_then(Value::as_str)
@@ -2103,11 +2103,11 @@ pub fn handle_request_with_docs(
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     open_and_migrate(db_path)
-                        .and_then(|c| get_oli_recheck(&c, tracker, include_stale))
+                        .and_then(|c| get_tracker_recheck(&c, tracker, include_stale))
                         .map_err(|e| (-32602, e.to_string()))
                         .and_then(|rec| text_result(&rec))
                 }
-                "oli_merge_delta" | "ask_tracker_merge_delta" => {
+                "ask_tracker_merge_delta" => {
                     let tracker = args
                         .get("tracker")
                         .and_then(Value::as_str)
@@ -2117,24 +2117,22 @@ pub fn handle_request_with_docs(
                         .ok_or_else(|| (-32602, "Missing required 'delta' object".to_string()));
                     delta.and_then(|d| {
                         open_and_migrate(db_path)
-                            .and_then(|c| merge_oli_delta(&c, tracker, d))
+                            .and_then(|c| merge_tracker_delta(&c, tracker, d))
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rep| text_result(&rep))
                     })
                 }
-                "ask_tracker_list_unknown_people" | "oli_list_unknown_people" => {
-                    open_and_migrate(db_path)
-                        .and_then(|c| list_oli_unknown_people(&c))
-                        .map_err(|e| (-32000, e.to_string()))
-                        .and_then(|ppl| text_result(&ppl))
-                }
+                "ask_tracker_list_unknown_people" => open_and_migrate(db_path)
+                    .and_then(|c| list_tracker_unknown_people(&c))
+                    .map_err(|e| (-32000, e.to_string()))
+                    .and_then(|ppl| text_result(&ppl)),
                 "ask_tracker_list_asks" => {
                     let tracker = args
                         .get("tracker")
                         .and_then(Value::as_str)
                         .ok_or_else(|| (-32602, "Missing required 'tracker'".to_string()));
                     tracker.and_then(|slug| {
-                        let filter = OliListAsksFilter {
+                        let filter = ListTrackerAsksFilter {
                             tracker_slug: slug.to_string(),
                             include_closed: args
                                 .get("include_closed")
@@ -2166,22 +2164,22 @@ pub fn handle_request_with_docs(
                             .and_then(|list| text_result(&list))
                     })
                 }
-                "ask_tracker_set_people" | "oli_set_people" => {
+                "ask_tracker_set_people" => {
                     #[derive(serde::Deserialize)]
                     struct SetPeopleArgs {
-                        people: Vec<OliPersonInput>,
+                        people: Vec<TrackerPersonInput>,
                     }
                     parse_args::<SetPeopleArgs>(args).and_then(|a| {
                         open_and_migrate(db_path)
-                            .and_then(|c| set_oli_people_with_backfill(&c, &a.people))
+                            .and_then(|c| set_tracker_people_with_backfill(&c, &a.people))
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rep| text_result(&rep))
                     })
                 }
-                "oli_get_status" | "ask_tracker_get_status" => {
+                "ask_tracker_get_status" => {
                     let tracker = args.get("tracker").and_then(Value::as_str);
                     open_and_migrate(db_path)
-                        .and_then(|c| get_oli_status(&c, tracker))
+                        .and_then(|c| get_tracker_status(&c, tracker))
                         .map_err(|e| (-32602, e.to_string()))
                         .and_then(|st| text_result(&st))
                 }
@@ -3101,7 +3099,7 @@ mod tests {
     }
 
     #[test]
-    fn mcp_multi_principal_ask_trackers_and_oli_aliases() {
+    fn mcp_multi_principal_ask_trackers_contract() {
         let tmp = std::env::temp_dir().join(format!("yarvis_mcp_trackers_{}.db", std::process::id()));
         let docs_dir =
             std::env::temp_dir().join(format!("yarvis_mcp_trackers_docs_{}", std::process::id()));
@@ -3209,7 +3207,7 @@ mod tests {
                 "jsonrpc": "2.0",
                 "id": 84,
                 "method": "tools/call",
-                "params": { "name": "oli_get_recheck", "arguments": {} }
+                "params": { "name": "ask_tracker_get_recheck", "arguments": { "tracker": "oli" } }
             }),
             &tmp,
             &docs_dir,
@@ -3306,7 +3304,8 @@ mod tests {
             .unwrap()
             .contains("\"saved\": 1"));
 
-        let legacy_unk = handle_request_with_docs(
+        // Legacy oli_* tools are cleanly removed (unknown tool error)
+        let legacy_call = handle_request_with_docs(
             &json!({
                 "jsonrpc": "2.0",
                 "id": 88,
@@ -3317,10 +3316,7 @@ mod tests {
             &docs_dir,
         )
         .unwrap();
-        assert!(!legacy_unk["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Stefan Marx"));
+        assert!(legacy_call.get("error").is_some());
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));

@@ -2,9 +2,9 @@
 	import { onMount } from 'svelte';
 	import { Edit3, Home, Plus, Save, Target, Trash2, X } from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
-	import * as oliService from '$lib/services/oli';
+	import * as trackerService from '$lib/services/trackers';
 	import { isTauri } from '$lib/services/tauri';
-	import type { AskTrackerRecord, UpsertAskTrackerInput } from '$lib/types/oli';
+	import type { AskTrackerRecord, UpsertAskTrackerInput } from '$lib/types/trackers';
 
 	interface Props {
 		onMessage?: (msg: string) => void;
@@ -53,7 +53,7 @@
 		loading = true;
 		errorText = '';
 		try {
-			trackers = await oliService.listAskTrackers(dbPath, false);
+			trackers = await trackerService.listAskTrackers(dbPath, false);
 		} catch (e) {
 			errorText = String(e);
 		} finally {
@@ -139,7 +139,7 @@
 				sort_order: Number(formSortOrder) || 100,
 				active: formActive
 			};
-			await oliService.upsertAskTracker(dbPath, input);
+			await trackerService.upsertAskTracker(dbPath, input);
 			closeEditor();
 			await loadTrackers();
 			onMessage?.(`Saved ask tracker "${input.display_name}"`);
@@ -154,7 +154,7 @@
 		saving = true;
 		errorText = '';
 		try {
-			await oliService.upsertAskTracker(dbPath, {
+			await trackerService.upsertAskTracker(dbPath, {
 				slug: tr.slug,
 				display_name: tr.display_name,
 				person_name: tr.person_name,
@@ -181,7 +181,7 @@
 		saving = true;
 		errorText = '';
 		try {
-			await oliService.deleteAskTracker(dbPath, slug);
+			await trackerService.deleteAskTracker(dbPath, slug);
 			confirmDeleteSlug = null;
 			await loadTrackers();
 			onMessage?.(`Deleted tracker "${slug}"`);

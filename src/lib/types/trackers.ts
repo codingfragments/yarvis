@@ -1,7 +1,7 @@
-export type OliAskState = 'open' | 'in_progress' | 'answered' | 'passed' | 'fyi';
-export type OliGroup = 'corpdev' | 'product' | 'eng' | 'sales' | 'other';
-export type OliPersonGroup = OliGroup | 'exec';
-export type OliTriageState = 'snooze' | 'mute' | 'answered';
+export type TrackerAskState = 'open' | 'in_progress' | 'answered' | 'passed' | 'fyi';
+export type TrackerGroup = 'corpdev' | 'product' | 'eng' | 'sales' | 'other';
+export type TrackerPersonGroup = TrackerGroup | 'exec';
+export type TrackerTriageState = 'snooze' | 'mute' | 'answered';
 
 export interface AskTrackerRecord {
 	slug: string;
@@ -36,14 +36,14 @@ export interface UpsertAskTrackerInput {
 	active?: boolean;
 }
 
-export interface OliResponseItem {
+export interface TrackerResponseItem {
 	who: string;
 	group?: string | null;
 	date: string;
 	summary: string;
 }
 
-export interface OliAskRecord {
+export interface TrackerAskRecord {
 	seq_id: number;
 	tracker_slug: string;
 	id: string;
@@ -62,23 +62,23 @@ export interface OliAskRecord {
 	to: string[];
 	owner: string;
 	owner_title: string | null;
-	owner_group: OliGroup | string;
-	state: OliAskState | string;
+	owner_group: TrackerGroup | string;
+	state: TrackerAskState | string;
 	interest: 'high' | 'medium' | 'low' | string;
 	reaction: string | null;
 	next_step: string | null;
 	first_seen: string;
 	last_activity: string;
 	last_changed: string;
-	oli_seen_at: string | null;
+	principal_seen_at: string | null;
 	first_response_days: number | null;
-	responses: OliResponseItem[];
+	responses: TrackerResponseItem[];
 	followups: string[];
 	followup_notes: string[];
 	aliases: string[];
 	history: unknown[];
 	thread: unknown;
-	triage_state: OliTriageState | null;
+	triage_state: TrackerTriageState | null;
 	triage_snooze_until: string | null;
 	triage_pinned: boolean;
 	triage_note: string;
@@ -87,7 +87,7 @@ export interface OliAskRecord {
 	updated_at: string;
 }
 
-export interface OliTopicTriageRecord {
+export interface TrackerTopicTriageRecord {
 	tracker_slug: string;
 	topic: string;
 	pinned: boolean;
@@ -97,7 +97,7 @@ export interface OliTopicTriageRecord {
 	updated_at: string;
 }
 
-export interface OliUpdateRecord {
+export interface TrackerUpdateRecord {
 	id: number;
 	tracker_slug: string;
 	dedup_key: string;
@@ -113,16 +113,16 @@ export interface OliUpdateRecord {
 	first_seen: string;
 }
 
-export interface OliPersonRecord {
+export interface TrackerPersonRecord {
 	name: string;
-	owner_group: OliPersonGroup | string;
+	owner_group: TrackerPersonGroup | string;
 	title: string | null;
 	basis: string | null;
 	notes: string;
 	updated_at: string;
 }
 
-export interface OliRunRecord {
+export interface TrackerRunRecord {
 	id: number;
 	tracker_slug: string;
 	run_at: string;
@@ -134,20 +134,20 @@ export interface OliRunRecord {
 	cursors: Record<string, string>;
 }
 
-export interface OliDashboardState {
+export interface TrackerDashboardState {
 	tracker_slug: string | null;
 	trackers: AskTrackerRecord[];
-	asks: OliAskRecord[];
-	topic_triage: OliTopicTriageRecord[];
-	updates: OliUpdateRecord[];
-	people: OliPersonRecord[];
-	runs: OliRunRecord[];
+	asks: TrackerAskRecord[];
+	topic_triage: TrackerTopicTriageRecord[];
+	updates: TrackerUpdateRecord[];
+	people: TrackerPersonRecord[];
+	runs: TrackerRunRecord[];
 	cursors: Record<string, string>;
 	window: Record<string, unknown>;
 	unknown_people: string[];
 }
 
-export interface OliImportReport {
+export interface TrackerImportReport {
 	tracker_slug: string;
 	source_dir: string;
 	asks_imported: number;
@@ -157,7 +157,7 @@ export interface OliImportReport {
 	triage_imported: number;
 }
 
-export interface OliExportReport {
+export interface TrackerExportReport {
 	tracker_slug: string;
 	export_path: string;
 	asks_count: number;
@@ -166,7 +166,7 @@ export interface OliExportReport {
 	runs_count: number;
 }
 
-export interface ResetOliReport {
+export interface ResetTrackersReport {
 	asks_deleted: number;
 	updates_deleted: number;
 	people_deleted: number;
@@ -179,23 +179,41 @@ export interface DbDomainCounts {
 	open_actions: number;
 	watchlist_items: number;
 	vip_slack_channels: number;
-	oli_asks: number;
-	oli_updates: number;
-	oli_people: number;
+	tracker_asks: number;
+	tracker_updates: number;
+	tracker_people: number;
 	feedback_items: number;
 	claude_instructions: number;
 }
 
-export interface OliSetAskTriageInput {
+export interface SchemaChangelogEntry {
+	id: number;
+	schema_version: number;
+	migration_name: string;
+	domain: string;
+	app_version: string;
+	event_kind: string;
+	summary: string;
+	checksum: string;
+	applied_at: string;
+}
+
+export interface DbMetadataAndChangelog {
+	latest_schema_version: number;
+	metadata: Record<string, string>;
+	changelog: SchemaChangelogEntry[];
+}
+
+export interface SetTrackerAskTriageInput {
 	tracker_slug?: string | null;
 	id: string;
-	triage_state?: OliTriageState | null;
+	triage_state?: TrackerTriageState | null;
 	triage_snooze_until?: string | null;
 	triage_pinned?: boolean;
 	triage_note?: string;
 }
 
-export interface OliSetTopicTriageInput {
+export interface SetTrackerTopicTriageInput {
 	tracker_slug?: string | null;
 	topic: string;
 	pinned?: boolean;
@@ -203,9 +221,9 @@ export interface OliSetTopicTriageInput {
 	note?: string;
 }
 
-export interface OliPersonInput {
+export interface TrackerPersonInput {
 	name: string;
-	group: OliPersonGroup;
+	group: TrackerPersonGroup;
 	title?: string | null;
 	basis?: string | null;
 	notes?: string | null;

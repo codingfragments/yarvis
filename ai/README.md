@@ -56,8 +56,7 @@ Optional overrides:
 ```fish
 mise run skill:build
 # → ai/dist/daily-dashboard.skill  & .zip
-# → ai/dist/ask-tracker.skill      & .zip  (Multi-Principal Executive Ask Trackers: Oli, Bharat, Alexis, Sesh, ...)
-# → ai/dist/oli-tracker.skill      & .zip  (backwards-compatible Oli alias)
+# → ai/dist/ask-tracker.skill      & .zip  (Multi-Principal Executive Ask Trackers: Oli, Bharat, Alexis, Sesh, Erhan, ...)
 ```
 
 - **Claude Desktop:** Open **Customize → Skills → `+`** and import `ai/dist/daily-dashboard.skill` and `ai/dist/ask-tracker.skill` directly.

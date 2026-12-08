@@ -9,28 +9,28 @@
 		StickyNote
 	} from 'lucide-svelte';
 	import { openUrl } from '$lib/services/tauri';
-	import OliAskInspector from './OliAskInspector.svelte';
-	import OliTopicSparkline from './OliTopicSparkline.svelte';
+	import TrackerAskInspector from './TrackerAskInspector.svelte';
+	import TrackerTopicSparkline from './TrackerTopicSparkline.svelte';
 	import type {
-		OliAskRecord,
-		OliSetAskTriageInput,
-		OliSetTopicTriageInput,
-		OliTopicTriageRecord,
-		OliUpdateRecord
-	} from '$lib/types/oli';
+		TrackerAskRecord,
+		SetTrackerAskTriageInput,
+		SetTrackerTopicTriageInput,
+		TrackerTopicTriageRecord,
+		TrackerUpdateRecord
+	} from '$lib/types/trackers';
 
 	interface Props {
 		topic: string;
-		asks: OliAskRecord[];
-		updates: OliUpdateRecord[];
-		triage: OliTopicTriageRecord | null;
+		asks: TrackerAskRecord[];
+		updates: TrackerUpdateRecord[];
+		triage: TrackerTopicTriageRecord | null;
 		isTopicFiltered: boolean;
 		sparkStartIso: string;
 		sparkTodayIso: string;
 		onToggleTopicFilter: (topic: string) => void;
-		onSetTopicTriage: (input: OliSetTopicTriageInput) => Promise<void>;
-		onSetAskTriage: (input: OliSetAskTriageInput) => Promise<void>;
-		onPromoteToAction: (ask: OliAskRecord) => Promise<void>;
+		onSetTopicTriage: (input: SetTrackerTopicTriageInput) => Promise<void>;
+		onSetAskTriage: (input: SetTrackerAskTriageInput) => Promise<void>;
+		onPromoteToAction: (ask: TrackerAskRecord) => Promise<void>;
 		onSelectPerson: (name: string) => void;
 	}
 
@@ -89,8 +89,8 @@
 	}
 
 	type StackItem =
-		| { kind: 'ask'; sortDate: string; ask: OliAskRecord }
-		| { kind: 'update'; sortDate: string; update: OliUpdateRecord };
+		| { kind: 'ask'; sortDate: string; ask: TrackerAskRecord }
+		| { kind: 'update'; sortDate: string; update: TrackerUpdateRecord };
 
 	const mergedStack = $derived.by(() => {
 		const out: StackItem[] = [
@@ -134,7 +134,7 @@
 					{asks.length} ask{asks.length === 1 ? '' : 's'} · {updates.length} update{updates.length === 1 ? '' : 's'}
 				</div>
 			</div>
-			<OliTopicSparkline
+			<TrackerTopicSparkline
 				{asks}
 				{updates}
 				startDateIso={sparkStartIso}
@@ -283,7 +283,7 @@
 
 					{#if isOpen}
 						<div class="border-t border-base-content/10">
-							<OliAskInspector
+							<TrackerAskInspector
 								ask={a}
 								compact={true}
 								onSetTriage={onSetAskTriage}

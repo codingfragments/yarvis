@@ -23,8 +23,6 @@
 				return LayoutDashboard;
 			case 'trackers':
 				return Layers;
-			case 'oli':
-				return Target;
 			case 'learning':
 				return BookOpen;
 			case 'feedback':

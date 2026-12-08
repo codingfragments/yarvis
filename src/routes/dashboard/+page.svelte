@@ -221,7 +221,7 @@
 			return;
 		}
 
-		if (hit.entity_type === 'oli_ask') {
+		if (hit.entity_type === 'tracker_ask') {
 			const dest = hit.tab.startsWith('trackers/') ? `/${hit.tab}` : '/trackers';
 			await goto(dest);
 			return;

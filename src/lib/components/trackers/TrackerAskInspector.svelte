@@ -11,18 +11,18 @@
 	} from 'lucide-svelte';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
-		OliAskRecord,
-		OliSetAskTriageInput,
-		OliUpdateRecord
-	} from '$lib/types/oli';
+		TrackerAskRecord,
+		SetTrackerAskTriageInput,
+		TrackerUpdateRecord
+	} from '$lib/types/trackers';
 
 	interface Props {
-		ask: OliAskRecord;
-		topicUpdates?: OliUpdateRecord[];
+		ask: TrackerAskRecord;
+		topicUpdates?: TrackerUpdateRecord[];
 		compact?: boolean;
 		principalLabel?: string;
-		onSetTriage: (input: OliSetAskTriageInput) => Promise<void>;
-		onPromoteToAction: (ask: OliAskRecord) => Promise<void>;
+		onSetTriage: (input: SetTrackerAskTriageInput) => Promise<void>;
+		onPromoteToAction: (ask: TrackerAskRecord) => Promise<void>;
 		onSelectPerson?: (name: string) => void;
 	}
 
@@ -130,7 +130,7 @@
 		actor: string;
 		actorClickable: boolean;
 		text: string;
-		isOli: boolean;
+		isPrincipal: boolean;
 	}
 
 	const timeline = $derived.by(() => {
@@ -146,7 +146,7 @@
 			actor: `${principalLabel} ${ask.ask_type} to ${recipients}`,
 			actorClickable: false,
 			text: '',
-			isOli: true
+			isPrincipal: true
 		});
 
 		// 2. Team responses
@@ -161,7 +161,7 @@
 				actor: r.who,
 				actorClickable: true,
 				text: r.summary,
-				isOli: false
+				isPrincipal: false
 			});
 		}
 
@@ -179,7 +179,7 @@
 				actor: `${principalLabel} follow-up`,
 				actorClickable: false,
 				text: fuText,
-				isOli: true
+				isPrincipal: true
 			});
 		}
 
@@ -189,7 +189,7 @@
 			if (cmp !== 0) return cmp;
 			if (a.deltaLabel === 'ask') return -1;
 			if (b.deltaLabel === 'ask') return 1;
-			return a.isOli === b.isOli ? 0 : a.isOli ? -1 : 1;
+			return a.isPrincipal === b.isPrincipal ? 0 : a.isPrincipal ? -1 : 1;
 		});
 
 		return entries;
@@ -210,7 +210,7 @@
 		return parts.join(' · ');
 	});
 
-	async function updateTriage(patch: Omit<OliSetAskTriageInput, 'id'>) {
+	async function updateTriage(patch: Omit<SetTrackerAskTriageInput, 'id'>) {
 		savingTriage = true;
 		try {
 			await onSetTriage({ id: ask.id, ...patch });

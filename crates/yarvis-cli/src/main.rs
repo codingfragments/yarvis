@@ -10,8 +10,8 @@ use yarvis_core::config::{
     export_config_json, get_harness_config, import_briefing_config_yaml, import_config_json,
 };
 use yarvis_core::db::{
-    db_status, default_db_path, default_managed_docs_dir, expand_tilde, migrate, open_and_migrate,
-    open_db,
+    db_status, default_db_path, default_managed_docs_dir, expand_tilde, get_db_metadata,
+    list_schema_changelog, migrate, open_and_migrate, open_db,
 };
 use yarvis_core::docs::{list_documents, register_document, RegisterDocumentInput};
 use yarvis_core::doctor::{run_doctor_with_sessions, CheckStatus};
@@ -23,13 +23,13 @@ use yarvis_core::instructions::{
 };
 use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
-    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data,
-    reset_oli_data, reset_tracker_data, restore_db, vacuum_db, PurgeOptions,
+    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_all_trackers_data,
+    reset_briefing_data, reset_tracker_data, restore_db, vacuum_db, PurgeOptions,
 };
-use yarvis_core::oli::{
-    export_oli_json_file, get_oli_recheck, get_oli_status, import_oli_from_path, list_ask_trackers,
-    list_oli_unknown_people, list_tracker_asks_filtered, set_oli_people, OliListAsksFilter,
-    OliPersonInput, DEFAULT_TRACKER_SLUG,
+use yarvis_core::trackers::{
+    export_tracker_json_file, get_tracker_recheck, get_tracker_status, import_tracker_from_path,
+    list_ask_trackers, list_tracker_asks_filtered, list_tracker_unknown_people,
+    set_tracker_people_with_backfill, ListTrackerAsksFilter, TrackerPersonInput,
 };
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -145,12 +145,7 @@ enum Commands {
         #[command(subcommand)]
         action: SyncAction,
     },
-    /// Manage the native Oli Ask Tracker (alias for `tracker --tracker oli`)
-    Oli {
-        #[command(subcommand)]
-        action: OliAction,
-    },
-    /// Manage multi-principal Executive Ask Trackers (oli, bharat, alexis, sesh, ...)
+    /// Manage multi-principal Executive Ask Trackers (oli, bharat, alexis, sesh, erhan, ...)
     Tracker {
         #[command(subcommand)]
         action: TrackerAction,
@@ -187,8 +182,17 @@ enum DbAction {
     Init,
     /// Apply any pending schema migrations
     Migrate,
-    /// Show SQLite WAL health, schema version, and table counts
+    /// Show SQLite WAL health, schema version, metadata, and table counts
     Status {
+        /// Output machine-readable JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show DB metadata (global & per-domain versions) and schema_changelog migration/restore history
+    History {
+        /// Max changelog entries to display
+        #[arg(long, default_value_t = 30)]
+        limit: usize,
         /// Output machine-readable JSON
         #[arg(long)]
         json: bool,
@@ -482,58 +486,12 @@ enum TrackerAction {
         #[arg(long)]
         json: bool,
     },
-    /// Wipe ONLY a single tracker's asks, updates, runs & cursors (preserves other trackers & Briefings)
-    Reset {
-        slug: String,
-        #[arg(long)]
-        yes: bool,
-        #[arg(long)]
-        json: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-enum OliAction {
-    /// Import Oli Tracker data from either an exported JSON bundle or legacy state/ directory
-    Import {
-        /// Path to JSON bundle or legacy state/ directory
-        #[arg(default_value = "~/claude-chats/apps/oli-ask-tracker/state")]
-        dir: String,
-        /// Output JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Export all Oli Tracker asks, triage, updates, people, runs & cursors to a portable JSON file
-    Export {
-        /// Destination JSON path (default: ~/.yarvis/oli-backup.json)
-        #[arg(default_value = "~/.yarvis/oli-backup.json")]
-        path: String,
-        /// Output JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Show Oli Ask Tracker counts, cursors & last run
-    Status {
-        /// Output JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// Output recheck payload (cursors, live asks, unseen notes, known_ids) for refresh skills
-    Recheck {
-        /// Include stale open/in_progress asks (sweep mode)
-        #[arg(long)]
-        include_stale: bool,
-        /// Output JSON
-        #[arg(long)]
-        json: bool,
-    },
-    /// List people referenced in asks/updates without a group assignment
+    /// List people referenced across trackers without a group assignment
     UnknownPeople {
-        /// Output JSON
         #[arg(long)]
         json: bool,
     },
-    /// Assign a group to a person (corpdev|product|eng|sales|other|exec)
+    /// Assign a group to a person (corpdev|product|eng|sales|other|exec) & backfill asks
     SetPerson {
         name: String,
         group: String,
@@ -542,12 +500,11 @@ enum OliAction {
         #[arg(long)]
         basis: Option<String>,
     },
-    /// Wipe ONLY Oli Tracker tables while keeping Daily Briefings & all Yarvis config intact
+    /// Wipe ONLY a single tracker's asks, updates, runs & cursors (or pass 'all' to wipe all trackers)
     Reset {
-        /// Required confirmation flag
+        slug: String,
         #[arg(long)]
         yes: bool,
-        /// Output JSON
         #[arg(long)]
         json: bool,
     },
@@ -1362,19 +1319,34 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             DbAction::Status { json } => {
                 let conn = open_and_migrate(&db_path)?;
                 let st = db_status(&conn, &db_path)?;
+                let meta = get_db_metadata(&conn)?;
                 if json {
-                    println!("{}", serde_json::to_string_pretty(&st)?);
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "status": st,
+                            "metadata": meta,
+                        }))?
+                    );
                 } else {
                     println!("DB:        {}", st.db_path);
                     println!(
-                        "Journal:   {} (schema v{})",
-                        st.journal_mode, st.schema_version
+                        "Journal:   {} (schema v{}, app {})",
+                        st.journal_mode,
+                        st.schema_version,
+                        meta.get("app_version").map(String::as_str).unwrap_or("unknown")
                     );
                     println!("Size:      {} bytes", st.file_size_bytes);
                     println!(
                         "Latest:    {} (last run: {})",
                         st.latest_date.as_deref().unwrap_or("none"),
                         st.latest_run_at.as_deref().unwrap_or("none")
+                    );
+                    println!(
+                        "Domains:   dashboard=v{} trackers=v{} feedback=v{}",
+                        meta.get("domain_version.dashboard").map(String::as_str).unwrap_or("?"),
+                        meta.get("domain_version.trackers").map(String::as_str).unwrap_or("?"),
+                        meta.get("domain_version.feedback").map(String::as_str).unwrap_or("?")
                     );
                     println!(
                         "Rows:      days={} runs={} tags={} events={} updates={} deep_briefs={} actions={} questions={} emails={} slack={} intel={} docs={}",
@@ -1391,6 +1363,32 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         st.counts.intel_items,
                         st.counts.documents,
                     );
+                }
+            }
+            DbAction::History { limit, json } => {
+                let conn = open_and_migrate(&db_path)?;
+                let meta = get_db_metadata(&conn)?;
+                let log = list_schema_changelog(&conn, limit)?;
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "metadata": meta,
+                            "changelog": log,
+                        }))?
+                    );
+                } else {
+                    println!("=== DB Metadata ===");
+                    for (k, v) in &meta {
+                        println!("  {:<26} {}", k, v);
+                    }
+                    println!("\n=== Schema Changelog (latest {}) ===", log.len());
+                    for e in &log {
+                        println!(
+                            "  v{:<3} [{:<15}] ({:<9} / app {}) {} — {}",
+                            e.schema_version, e.event_kind, e.domain, e.app_version, e.applied_at, e.summary
+                        );
+                    }
                 }
             }
             DbAction::Seed {
@@ -1820,116 +1818,6 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         }
-        Commands::Oli { action } => {
-            let conn = open_and_migrate(&db_path)?;
-            match action {
-                OliAction::Import { dir, json } => {
-                    let rep = import_oli_from_path(&conn, DEFAULT_TRACKER_SLUG, &dir)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&rep)?);
-                    } else {
-                        println!(
-                            "Imported tracker '{}' from {}: {} asks, {} updates, {} people, {} runs, {} triage entries",
-                            rep.tracker_slug,
-                            rep.source_dir,
-                            rep.asks_imported,
-                            rep.updates_imported,
-                            rep.people_imported,
-                            rep.runs_imported,
-                            rep.triage_imported
-                        );
-                    }
-                }
-                OliAction::Export { path, json } => {
-                    let rep = export_oli_json_file(&conn, DEFAULT_TRACKER_SLUG, &path)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&rep)?);
-                    } else {
-                        println!(
-                            "Exported tracker '{}' to {}: {} asks, {} updates, {} people, {} runs",
-                            rep.tracker_slug,
-                            rep.export_path,
-                            rep.asks_count,
-                            rep.updates_count,
-                            rep.people_count,
-                            rep.runs_count
-                        );
-                    }
-                }
-                OliAction::Status { json } => {
-                    let st = get_oli_status(&conn, Some(DEFAULT_TRACKER_SLUG))?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&st)?);
-                    } else {
-                        println!(
-                            "Tracker '{}': {} asks ({:?}), {} updates, {} people ({} unknown), {} unseen notes",
-                            st.tracker_slug,
-                            st.total_asks,
-                            st.by_state,
-                            st.total_updates,
-                            st.total_people,
-                            st.unknown_people_count,
-                            st.unseen_notes_count
-                        );
-                        println!("Cursors: {:?}", st.cursors);
-                    }
-                }
-                OliAction::Recheck { include_stale, json } => {
-                    let rec = get_oli_recheck(&conn, DEFAULT_TRACKER_SLUG, include_stale)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&rec)?);
-                    } else {
-                        println!(
-                            "Recheck '{}': {} live asks, {} unseen notes, {} known_ids, {} unknown people",
-                            rec.tracker_slug,
-                            rec.live.len(),
-                            rec.unseen_notes.len(),
-                            rec.known_ids.len(),
-                            rec.unknown_people.len()
-                        );
-                    }
-                }
-                OliAction::UnknownPeople { json } => {
-                    let ppl = list_oli_unknown_people(&conn)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&ppl)?);
-                    } else if ppl.is_empty() {
-                        println!("No unknown people.");
-                    } else {
-                        for p in ppl {
-                            println!("  {p}");
-                        }
-                    }
-                }
-                OliAction::SetPerson { name, group, title, basis } => {
-                    set_oli_people(
-                        &conn,
-                        &[OliPersonInput {
-                            name: name.clone(),
-                            group: group.clone(),
-                            title,
-                            basis,
-                            notes: None,
-                        }],
-                    )?;
-                    println!("Set '{name}' -> {group}");
-                }
-                OliAction::Reset { yes, json } => {
-                    if !yes {
-                        return Err("Refusing to wipe Oli Tracker data without --yes".into());
-                    }
-                    let rep = reset_oli_data(&conn)?;
-                    if json {
-                        println!("{}", serde_json::to_string_pretty(&rep)?);
-                    } else {
-                        println!(
-                            "Reset ALL Ask Tracker data: {} asks, {} updates, {} people, {} runs deleted (Briefings & config preserved)",
-                            rep.asks_deleted, rep.updates_deleted, rep.people_deleted, rep.runs_deleted
-                        );
-                    }
-                }
-            }
-        }
         Commands::Tracker { action } => {
             let conn = open_and_migrate(&db_path)?;
             match action {
@@ -1947,7 +1835,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 TrackerAction::Status { slug, json } => {
-                    let st = get_oli_status(&conn, Some(&slug))?;
+                    let st = get_tracker_status(&conn, Some(&slug))?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&st)?);
                     } else {
@@ -1958,7 +1846,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 TrackerAction::Recheck { slug, include_stale, json } => {
-                    let rec = get_oli_recheck(&conn, &slug, include_stale)?;
+                    let rec = get_tracker_recheck(&conn, &slug, include_stale)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rec)?);
                     } else {
@@ -1969,7 +1857,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 TrackerAction::Export { slug, path, json } => {
-                    let rep = export_oli_json_file(&conn, &slug, &path)?;
+                    let rep = export_tracker_json_file(&conn, &slug, &path)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
@@ -1980,7 +1868,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 TrackerAction::Import { slug, path, json } => {
-                    let rep = import_oli_from_path(&conn, &slug, &path)?;
+                    let rep = import_tracker_from_path(&conn, &slug, &path)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
@@ -1993,7 +1881,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 TrackerAction::Audit { slug, json } => {
                     let list = list_tracker_asks_filtered(
                         &conn,
-                        &OliListAsksFilter {
+                        &ListTrackerAsksFilter {
                             tracker_slug: slug.clone(),
                             include_closed: true,
                             only_missing_fields: true,
@@ -2024,17 +1912,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
+                TrackerAction::UnknownPeople { json } => {
+                    let ppl = list_tracker_unknown_people(&conn)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&ppl)?);
+                    } else if ppl.is_empty() {
+                        println!("No unknown people.");
+                    } else {
+                        for p in ppl {
+                            println!("  {p}");
+                        }
+                    }
+                }
+                TrackerAction::SetPerson { name, group, title, basis } => {
+                    let rep = set_tracker_people_with_backfill(
+                        &conn,
+                        &[TrackerPersonInput {
+                            name: name.clone(),
+                            group: group.clone(),
+                            title,
+                            basis,
+                            notes: None,
+                        }],
+                    )?;
+                    println!(
+                        "Set '{name}' -> {group} (saved={}, asks_backfilled={})",
+                        rep.saved, rep.asks_backfilled
+                    );
+                }
                 TrackerAction::Reset { slug, yes, json } => {
                     if !yes {
                         return Err("Refusing to wipe tracker data without --yes".into());
                     }
-                    let rep = reset_tracker_data(&conn, &slug)?;
+                    let rep = if slug.eq_ignore_ascii_case("all") {
+                        reset_all_trackers_data(&conn)?
+                    } else {
+                        reset_tracker_data(&conn, &slug)?
+                    };
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!(
-                            "Reset tracker '{}': {} asks, {} updates, {} runs deleted (other trackers, people & briefings preserved)",
-                            slug, rep.asks_deleted, rep.updates_deleted, rep.runs_deleted
+                            "Reset tracker '{}': {} asks, {} updates, {} people, {} runs deleted (Briefings & config preserved)",
+                            slug, rep.asks_deleted, rep.updates_deleted, rep.people_deleted, rep.runs_deleted
                         );
                     }
                 }
