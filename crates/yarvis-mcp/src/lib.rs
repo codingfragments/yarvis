@@ -1235,7 +1235,8 @@ fn tools_list() -> Value {
                                         "id": { "type": "string" },
                                         "source": { "type": "string", "enum": ["gmail", "slack", "granola"] },
                                         "source_id": { "type": "string" },
-                                        "url": { "type": "string" },
+                                        "source_link": { "type": "string", "description": "Optional (highly recommended): direct permalink to the source message, Slack thread, Gmail thread, or Granola meeting (also accepts url / sourceLink; auto-derived for Slack/Gmail/Granola IDs when omitted)." },
+                                        "url": { "type": "string", "description": "Alias for source_link." },
                                         "subject": { "type": "string" },
                                         "topic": { "type": "string" },
                                         "theme": { "type": "string" },
@@ -1266,7 +1267,7 @@ fn tools_list() -> Value {
                                     "required": ["id"],
                                     "properties": {
                                         "id": { "type": "string" },
-                                        "set": { "type": "object", "description": "Any of: state, ask_date, subject, quote, ask_type, topic, theme, company, summary, owner, owner_title, owner_group, interest, last_activity, next_step, reaction, url." },
+                                        "set": { "type": "object", "description": "Any of: state, ask_date, subject, quote, ask_type, topic, theme, company, summary, owner, owner_title, owner_group, interest, last_activity, next_step, reaction, source_link (or url)." },
                                         "add_responses": { "type": "array", "items": { "type": "object" } },
                                         "add_followup_notes": { "type": "array", "items": { "type": "string" } },
                                         "add_aliases": { "type": "array", "items": { "type": "string" } }

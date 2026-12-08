@@ -1,6 +1,6 @@
 ---
 name: ask-tracker
-version: 3.1.0
+version: 3.2.0
 description: Refresh one or all Executive Ask Trackers (Oli, Bharat, Alexis, Sesh, Erhan, or any principal configured in Yarvis Settings) directly into Yarvis SQLite via yarvis mcp. Covers Gmail, Slack, and Granola with strict write safety, closed-ask audit support, and post-write verification.
 ---
 
@@ -22,8 +22,10 @@ If `tracker=all` or multiple slugs are requested, call `ask_tracker_list(active_
 
 ## Core Write & Data Integrity Rules
 
-1. **Canonical `snake_case` field names everywhere:** Always use `ask_date`, `owner_group`, `owner_title`, `ask_type`, `last_activity`, `next_step`, `followup_notes`, `source_id` on both `upserts[]` and `patches[].set`. (Yarvis also accepts legacy aliases, and flags any unknown patch key in `problems[]`.)
-2. **Use `patches[]` to edit existing asks; never re-upsert blindly:** `upserts[]` is for brand-new asks. To fix an existing ask's `ask_date`, `owner_group`, `state`, `topic`, `summary`, `next_step`, or `responses`, inspect it first with `ask_tracker_list_asks` and send a targeted entry in `patches[]`.
+1. **Canonical `snake_case` field names everywhere:** Always use `ask_date`, `source_link`, `owner_group`, `owner_title`, `ask_type`, `last_activity`, `next_step`, `followup_notes`, `source_id` on both `upserts[]` and `patches[].set`. (Yarvis also accepts `url` and legacy aliases, and flags any unknown patch key in `problems[]`.)
+2. **Always include `source_link` when available (optional, highly recommended):** Populate `source_link` on every ask pointing directly to the originating Slack message/thread permalink (`https://dd.enterprise.slack.com/archives/<channel>/p<ts>`), Gmail thread (`https://mail.google.com/mail/u/0/#all/<thread_id>`), or Granola meeting (`https://notes.granola.ai/d/<meeting_id>`) so the user can jump straight to the exact source context.
+3. **Use `patches[]` to edit existing asks; never re-upsert blindly:** `upserts[]` is for brand-new asks. To fix an existing ask's `ask_date`, `source_link`, `owner_group`, `state`, `topic`, `summary`, `next_step`, or `responses`, inspect it first with `ask_tracker_list_asks` and send a targeted entry in `patches[]`.
+4. **Auto-wake on new activity:** Whenever new activity (`add_responses`, `add_followup_notes`, or a newer `last_activity`) is merged onto an ask that was manually marked answered, silenced/muted, or snoozed, Yarvis automatically wakes it back to active and reports the count in `woken`. Always report new thread activity even on asks that were previously answered or silenced.
 3. **Inspect closed asks before auditing or repairing:** `ask_tracker_get_recheck` returns live asks (`open`, `in_progress`, recent `fyi`). Whenever repairing missing fields or checking closed asks (`answered`, `passed`, `fyi`), call `ask_tracker_list_asks({ tracker, include_closed: true, only_missing_fields: true })` (or pass `ids: [...]`) so existing summaries and response details are preserved.
 4. **State transitions on replied threads:** Whenever an ask has team replies (`responses.length > 0`), never leave `state = "open"`. Set `"in_progress"` if follow-up work remains, or `"answered"` once substantively resolved.
 5. **Team-lead principals (e.g. Bharat, Erhan):** Count only **direct requests or explicit questions** from the principal as asks. Routine status reports, newsletters, and passive FYIs belong in `updates[]` or `state: "fyi"`.
@@ -89,7 +91,7 @@ For every new or changed ask:
   - Slack: `s:<channel_id>:<ts_clean>`
   - Granola: `m:<meeting_id>#1`
   - Reuse existing IDs from `known_ids` / `aliases` rather than creating duplicates.
-- **Required fields on new upserts:** Always provide `ask_date` (`YYYY-MM-DD`), `owner`, `owner_group` (`corpdev|product|eng|sales|other`), `topic`, `theme`, `state`, `interest`, `summary`, and `last_activity`.
+- **Required fields on new upserts:** Always provide `ask_date` (`YYYY-MM-DD`), `owner`, `owner_group` (`corpdev|product|eng|sales|other`), `topic`, `theme`, `state`, `interest`, `summary`, and `last_activity`. **Strongly recommended:** include `source_link` pointing to the originating Slack thread, Gmail thread, or Granola meeting.
 - **Topic & Theme:** Reuse an exact string from `existing_topics` whenever it fits. Themes: `M&A deal`, `Strategy`, `Product`, `Competitive`, `Partner / GTM`, `Org / Team`, `Operations`, `Other`.
 - **State:** `open` (no team reply yet), `in_progress` (acknowledged/replied/working, not closed), `answered` (substantively answered or resolved), `passed` (declined/dropped), `fyi` (informational, no action expected).
 - **Interest:** `high` (urgent, repeated follow-up, or explicit strategic priority), `medium` (standard ask), `low` (lightweight question/FYI).
@@ -110,6 +112,7 @@ ask_tracker_merge_delta({
       {
         "id": "g:...",
         "source": "gmail",
+        "source_link": "https://mail.google.com/mail/u/0/#all/...",
         "subject": "...",
         "topic": "Exact Topic",
         "theme": "M&A deal",
@@ -191,7 +194,7 @@ If any ask is returned with a blank `ask_date`, unresolved `owner_group`, blank 
 
 Output a short summary per refreshed tracker:
 - Tracker name & mode (`incremental`, `sweep`, or `audit`)
-- Counts: `added`, `changed`, `updates_added`, `notes_seen_marked`, `asks_backfilled`
+- Counts: `added`, `changed`, `updates_added`, `woken`, `notes_seen_marked`, `asks_backfilled`
 - Cursor state (`gmail`, `slack`, `granola`) and whether any source gap remains
 - Verification result (0 missing-field asks remaining, or exact list of any unresolvable items)
 - Top 3-5 notable new or changed items (with owner and state)

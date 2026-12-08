@@ -212,7 +212,30 @@
 									{a.topic || a.subject}
 								</span>
 							</div>
-							<span class="text-[11px] font-mono text-base-content/45 shrink-0">{a.ask_date}</span>
+							<div class="flex items-center gap-1.5 text-[11px] font-mono text-base-content/45 shrink-0">
+								{#if a.url}
+									<span
+										role="link"
+										tabindex="0"
+										class="text-primary/80 hover:text-primary"
+										title="Open original source thread ({a.url})"
+										onclick={(e) => {
+											e.stopPropagation();
+											void openUrl(a.url);
+										}}
+										onkeydown={(e) => {
+											if (e.key === 'Enter' || e.key === ' ') {
+												e.preventDefault();
+												e.stopPropagation();
+												void openUrl(a.url);
+											}
+										}}
+									>
+										<ExternalLink class="w-3 h-3" />
+									</span>
+								{/if}
+								<span>{a.ask_date}</span>
+							</div>
 						</div>
 						<p class="text-[11px] text-base-content/65 line-clamp-2">{a.summary}</p>
 					</button>

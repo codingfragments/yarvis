@@ -89,6 +89,14 @@
 		}
 	}
 
+	function sourceLabel(src: string): string {
+		const s = (src || '').toLowerCase();
+		if (s === 'slack') return 'Slack';
+		if (s === 'granola') return 'Granola';
+		if (s === 'gmail') return 'Gmail';
+		return 'Source';
+	}
+
 	function stateBadgeClass(st: string): string {
 		switch (st) {
 			case 'open':
@@ -233,6 +241,17 @@
 				</span>
 				<span class="badge badge-xs badge-ghost uppercase font-mono">{ask.ask_type}</span>
 				<span class="badge badge-xs badge-ghost">{ask.theme}</span>
+				{#if ask.url}
+					<button
+						type="button"
+						class="btn btn-xs btn-ghost h-5 min-h-5 px-1.5 gap-1 text-[11px] font-mono text-primary hover:bg-primary/10"
+						onclick={() => void openUrl(ask.url)}
+						title="Open original source message / thread ({ask.url})"
+					>
+						<ExternalLink class="w-3 h-3" />
+						<span>Open in {sourceLabel(ask.source)}</span>
+					</button>
+				{/if}
 			</div>
 			<h3 class="text-sm font-semibold text-base-content leading-snug">
 				{ask.topic || ask.subject}
@@ -311,17 +330,19 @@
 				type="button"
 				class="btn btn-xs gap-1 {ask.triage_state === 'mute' ? 'btn-neutral' : 'btn-ghost border border-base-content/15'}"
 				disabled={savingTriage}
+				title="Silence this ask until any new activity is tracked"
 				onclick={() =>
 					void updateTriage({ triage_state: ask.triage_state === 'mute' ? null : 'mute' })}
 			>
 				<BellOff class="w-3 h-3" />
-				<span>{ask.triage_state === 'mute' ? 'Muted' : `Mute until ${principalLabel} writes`}</span>
+				<span>{ask.triage_state === 'mute' ? 'Silenced' : 'Silence'}</span>
 			</button>
 
 			<button
 				type="button"
 				class="btn btn-xs gap-1 {ask.triage_state === 'answered' ? 'btn-success' : 'btn-ghost border border-base-content/15'}"
 				disabled={savingTriage}
+				title="Mark manually answered (automatically wakes back to active if new activity is tracked)"
 				onclick={() =>
 					void updateTriage({
 						triage_state: ask.triage_state === 'answered' ? null : 'answered'
