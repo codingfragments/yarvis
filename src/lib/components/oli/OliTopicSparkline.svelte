@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import type { OliAskRecord, OliUpdateRecord } from '$lib/types/oli';
 
 	interface Props {
@@ -9,6 +10,39 @@
 	}
 
 	let { asks, updates, startDateIso, todayIso }: Props = $props();
+
+	const settings = getSettingsStore();
+	const isLight = $derived(
+		settings.current.theme === 'light' ||
+			(settings.current.theme === 'auto' &&
+				typeof window !== 'undefined' &&
+				!window.matchMedia('(prefers-color-scheme: dark)').matches)
+	);
+	const pal = $derived(
+		isLight
+			? {
+					red: '#d20f39',
+					yellow: '#df8e1d',
+					green: '#40a02b',
+					blue: '#1e66f5',
+					slate: '#6c6f85',
+					mauve: '#8839ef',
+					teal: '#179299',
+					peach: '#fe640b',
+					pink: '#ea76cb'
+				}
+			: {
+					red: '#ed8796',
+					yellow: '#eed49f',
+					green: '#a6da95',
+					blue: '#8aadf4',
+					slate: '#8087a2',
+					mauve: '#c6a0f6',
+					teal: '#8bd5ca',
+					peach: '#f5a97f',
+					pink: '#f5bde6'
+				}
+	);
 
 	const W = 132;
 	const H = 20;
@@ -28,30 +62,30 @@
 	function stateColor(st: string): string {
 		switch (st) {
 			case 'open':
-				return '#ed8796'; // Catppuccin red
+				return pal.red;
 			case 'in_progress':
-				return '#eed49f'; // yellow
+				return pal.yellow;
 			case 'answered':
-				return '#a6da95'; // green
+				return pal.green;
 			case 'passed':
-				return '#8087a2'; // overlay1
+				return pal.slate;
 			default:
-				return '#8aadf4'; // blue (fyi)
+				return pal.blue;
 		}
 	}
 
 	function groupColor(g: string): string {
 		switch (g) {
 			case 'corpdev':
-				return '#c6a0f6';
+				return pal.blue;
 			case 'product':
-				return '#8aadf4';
+				return pal.mauve;
 			case 'eng':
-				return '#8bd5ca';
+				return pal.teal;
 			case 'sales':
-				return '#f5a97f';
+				return pal.pink;
 			default:
-				return '#939ab7';
+				return pal.peach;
 		}
 	}
 
@@ -100,9 +134,9 @@
 				cx={xPos(fu)}
 				cy={H / 2}
 				r="2.8"
-				fill="none"
-				stroke="#c6a0f6"
-				stroke-width="1.3"
+				class="fill-base-100"
+				stroke={pal.mauve}
+				stroke-width="1.4"
 			/>
 		{/each}
 	{/each}

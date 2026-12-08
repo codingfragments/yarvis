@@ -1,10 +1,48 @@
 <script lang="ts">
 	import { Clock, Flame, Pin, Users } from 'lucide-svelte';
+	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import type {
 		OliAskRecord,
 		OliTopicTriageRecord,
 		OliUpdateRecord
 	} from '$lib/types/oli';
+
+	const settings = getSettingsStore();
+	const isLight = $derived(
+		settings.current.theme === 'light' ||
+			(settings.current.theme === 'auto' &&
+				typeof window !== 'undefined' &&
+				!window.matchMedia('(prefers-color-scheme: dark)').matches)
+	);
+
+	// Theme-aware Catppuccin palettes: rich saturated Latte in light mode, luminous Macchiato in dark mode
+	const pal = $derived(
+		isLight
+			? {
+					red: '#d20f39',
+					yellow: '#df8e1d',
+					green: '#40a02b',
+					blue: '#1e66f5',
+					slate: '#6c6f85',
+					mauve: '#8839ef',
+					teal: '#179299',
+					peach: '#fe640b',
+					pink: '#ea76cb',
+					sapphire: '#209fb5'
+				}
+			: {
+					red: '#ed8796',
+					yellow: '#eed49f',
+					green: '#a6da95',
+					blue: '#8aadf4',
+					slate: '#8087a2',
+					mauve: '#c6a0f6',
+					teal: '#8bd5ca',
+					peach: '#f5a97f',
+					pink: '#f5bde6',
+					sapphire: '#7dc4e4'
+				}
+	);
 
 	interface Props {
 		asks: OliAskRecord[];
@@ -35,7 +73,34 @@
 	let windowDays = $state<30 | 60 | 90 | 180>(60);
 	let showAllLanes = $state(false);
 	let attTab = $state<'waiting' | 'hot' | 'pinned'>('waiting');
-	let hoveredTip = $state<{ x: number; y: number; lines: string[] } | null>(null);
+	let hoveredTip = $state<{
+		x: number;
+		y: number;
+		header: string;
+		body: string;
+		meta?: string;
+	} | null>(null);
+
+	const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+	function fmtShortDate(iso: string): string {
+		const parts = iso.split('-');
+		if (parts.length !== 3) return iso;
+		const m = Number(parts[1]) - 1;
+		const d = Number(parts[2]);
+		if (m < 0 || m > 11 || Number.isNaN(d)) return iso;
+		return `${MONTHS_SHORT[m]} ${d}`;
+	}
+
+	function setTip(e: MouseEvent, header: string, body: string, meta?: string) {
+		hoveredTip = { x: e.clientX, y: e.clientY, header, body, meta };
+	}
+
+	function moveTip(e: MouseEvent) {
+		if (hoveredTip) {
+			hoveredTip = { ...hoveredTip, x: e.clientX, y: e.clientY };
+		}
+	}
 
 	function parseMs(d: string): number {
 		const ms = Date.parse(d + 'T12:00:00Z');
@@ -75,30 +140,30 @@
 	function stateColor(st: string): string {
 		switch (st) {
 			case 'open':
-				return '#ed8796';
+				return pal.red;
 			case 'in_progress':
-				return '#eed49f';
+				return pal.yellow;
 			case 'answered':
-				return '#a6da95';
+				return pal.green;
 			case 'passed':
-				return '#8087a2';
+				return pal.slate;
 			default:
-				return '#8aadf4';
+				return pal.blue;
 		}
 	}
 
 	function groupColor(g: string): string {
 		switch (g) {
 			case 'corpdev':
-				return '#c6a0f6';
+				return pal.blue;
 			case 'product':
-				return '#8aadf4';
+				return pal.mauve;
 			case 'eng':
-				return '#8bd5ca';
+				return pal.teal;
 			case 'sales':
-				return '#f5a97f';
+				return pal.pink;
 			default:
-				return '#939ab7';
+				return pal.peach;
 		}
 	}
 
@@ -165,11 +230,27 @@
 	interface TopicLane {
 		name: string;
 		asks: OliAskRecord[];
-		touches: Array<{ date: string; state: string; isFollowup: boolean; subject: string }>;
-		replies: Array<{ date: string; group: string; who: string }>;
+		touches: Array<{
+			askId: string;
+			date: string;
+			state: string;
+			interest: string;
+			owner: string;
+			isFollowup: boolean;
+			subject: string;
+			detail: string;
+		}>;
+		replies: Array<{
+			date: string;
+			group: string;
+			who: string;
+			kind: 'response' | 'update';
+			summary: string;
+		}>;
 		firstDate: string;
 		lastDate: string;
 		lastTouchDate: string;
+		idleDays: number;
 		heat: 'hot' | 'warm' | 'cool' | 'dorm';
 		parked: boolean;
 		openCount: number;
@@ -189,6 +270,7 @@
 					firstDate: a.ask_date,
 					lastDate: a.last_activity || a.ask_date,
 					lastTouchDate: a.ask_date,
+					idleDays: 0,
 					heat: 'dorm',
 					parked: Boolean(topicTriageMap.get(key)?.muted),
 					openCount: 0
@@ -198,23 +280,38 @@
 			lane.asks.push(a);
 			if (isLive(a) && !isParked(a)) lane.openCount++;
 			lane.touches.push({
+				askId: a.id,
 				date: a.ask_date,
 				state: effectiveState(a),
+				interest: a.interest,
+				owner: a.owner || a.owner_group,
 				isFollowup: false,
-				subject: a.subject
+				subject: a.subject,
+				detail: a.summary || a.quote || a.subject
 			});
 			for (const fu of a.followups) {
+				const matchingNote = a.followup_notes.find((n) => n.startsWith(fu));
 				lane.touches.push({
+					askId: a.id,
 					date: fu,
 					state: effectiveState(a),
+					interest: a.interest,
+					owner: a.owner || a.owner_group,
 					isFollowup: true,
-					subject: a.subject
+					subject: a.subject,
+					detail: matchingNote || `Oli follow-up on "${a.subject}"`
 				});
 				if (fu > lane.lastTouchDate) lane.lastTouchDate = fu;
 			}
 			for (const r of a.responses) {
 				if (r.date) {
-					lane.replies.push({ date: r.date, group: r.group || a.owner_group, who: r.who });
+					lane.replies.push({
+						date: r.date,
+						group: r.group || a.owner_group,
+						who: r.who,
+						kind: 'response',
+						summary: r.summary || `Response from ${r.who}`
+					});
 					if (r.date > lane.lastDate) lane.lastDate = r.date;
 				}
 			}
@@ -226,12 +323,19 @@
 		for (const u of updates) {
 			const lane = map.get(u.topic);
 			if (lane && u.update_date) {
-				lane.replies.push({ date: u.update_date, group: u.owner_group, who: u.who });
+				lane.replies.push({
+					date: u.update_date,
+					group: u.owner_group,
+					who: u.who,
+					kind: 'update',
+					summary: u.summary
+				});
 				if (u.update_date > lane.lastDate) lane.lastDate = u.update_date;
 			}
 		}
 		for (const lane of map.values()) {
 			const idle = daysAgo(lane.lastDate);
+			lane.idleDays = idle;
 			lane.heat = idle <= 7 ? 'hot' : idle <= 21 ? 'warm' : idle <= 45 ? 'cool' : 'dorm';
 			if (lane.asks.every((a) => isParked(a))) lane.parked = true;
 		}
@@ -258,7 +362,7 @@
 	// SVG geometry
 	const W = 1000;
 	const LBL = 215;
-	const RIGHT = 86;
+	const RIGHT = 112;
 	const X0 = LBL;
 	const X1 = W - RIGHT;
 	const TOP = 26;
@@ -368,13 +472,13 @@
 	function heatBadge(heat: TopicLane['heat']): { label: string; color: string } {
 		switch (heat) {
 			case 'hot':
-				return { label: 'Hot', color: '#ed8796' };
+				return { label: 'Hot', color: pal.peach };
 			case 'warm':
-				return { label: 'Warm', color: '#f5a97f' };
+				return { label: 'Warm', color: pal.yellow };
 			case 'cool':
-				return { label: 'Cooling', color: '#8aadf4' };
+				return { label: 'Cooling', color: pal.blue };
 			default:
-				return { label: 'Dormant', color: '#8087a2' };
+				return { label: 'Dormant', color: pal.slate };
 		}
 	}
 </script>
@@ -403,27 +507,27 @@
 		</div>
 
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1">
-			<div class="text-2xl font-mono font-bold leading-none" style:color="#ed8796">{kpiStats.open}</div>
+			<div class="text-2xl font-mono font-bold leading-none" style:color={pal.red}>{kpiStats.open}</div>
 			<div class="text-[11px] text-base-content/55">open, no answer yet</div>
 		</div>
 
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1">
-			<div class="text-2xl font-mono font-bold leading-none" style:color="#eed49f">{kpiStats.inProgress}</div>
+			<div class="text-2xl font-mono font-bold leading-none" style:color={pal.yellow}>{kpiStats.inProgress}</div>
 			<div class="text-[11px] text-base-content/55">in progress</div>
 		</div>
 
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1">
-			<div class="text-2xl font-mono font-bold leading-none" style:color="#a6da95">{kpiStats.resolved}</div>
+			<div class="text-2xl font-mono font-bold leading-none" style:color={pal.green}>{kpiStats.resolved}</div>
 			<div class="text-[11px] text-base-content/55">answered or passed</div>
 		</div>
 
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1">
-			<div class="text-2xl font-mono font-bold leading-none" style:color="#f5a97f">{kpiStats.staleCount}</div>
+			<div class="text-2xl font-mono font-bold leading-none" style:color={pal.peach}>{kpiStats.staleCount}</div>
 			<div class="text-[11px] text-base-content/55">stale (idle 14d+)</div>
 		</div>
 
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1">
-			<div class="text-2xl font-mono font-bold leading-none" style:color="#8bd5ca">{kpiStats.median}d</div>
+			<div class="text-2xl font-mono font-bold leading-none" style:color={pal.teal}>{kpiStats.median}d</div>
 			<div class="text-[11px] text-base-content/55">
 				median 1st reply · {kpiStats.sameDayPct}% ≤1d
 			</div>
@@ -473,11 +577,11 @@
 				</span>
 			{/each}
 			<span class="inline-flex items-center gap-1">
-				<span class="w-2.5 h-2.5 rounded-full inline-block border-2" style:border-color="#c6a0f6"></span>
+				<span class="w-2.5 h-2.5 rounded-full inline-block border-2" style:border-color={pal.mauve}></span>
 				Oli follow-up
 			</span>
 			<span class="inline-flex items-center gap-1">
-				<span class="w-1 h-3 rounded-xs inline-block" style:background="#8bd5ca"></span>
+				<span class="w-1 h-3 rounded-xs inline-block" style:background={pal.teal}></span>
 				Team reply / update
 			</span>
 		</div>
@@ -513,17 +617,17 @@
 					x2={xForDate(todayIso)}
 					y1={TOP - 6}
 					y2={svgHeight - 6}
-					stroke="#c6a0f6"
+					stroke={pal.mauve}
 					stroke-width="1"
 					stroke-dasharray="3 3"
-					opacity="0.7"
+					opacity="0.75"
 				/>
 				<text
 					x={xForDate(todayIso) - 4}
 					y={TOP - 10}
 					font-size="10"
 					text-anchor="end"
-					fill="#c6a0f6"
+					fill={pal.mauve}
 					font-family="ui-monospace, monospace"
 				>
 					today
@@ -533,10 +637,10 @@
 				<text x={LBL - 12} y={TOP + 14} font-size="11" text-anchor="end" fill="currentColor" fill-opacity="0.65">
 					Weekly touches
 				</text>
-				<text x={LBL - 12} y={TOP + 30} font-size="10" text-anchor="end" fill="#c6a0f6">
+				<text x={LBL - 12} y={TOP + 30} font-size="10" font-weight="600" text-anchor="end" fill={pal.mauve}>
 					Oli asks / fu
 				</text>
-				<text x={LBL - 12} y={TOP + 45} font-size="10" text-anchor="end" fill="#8bd5ca">
+				<text x={LBL - 12} y={TOP + 45} font-size="10" font-weight="600" text-anchor="end" fill={pal.teal}>
 					Team replies
 				</text>
 				<text x={LBL - 12} y={TOP + 59} font-size="9.5" text-anchor="end" fill="currentColor" fill-opacity="0.4" font-family="ui-monospace, monospace">
@@ -551,11 +655,12 @@
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<g
 						onmouseenter={(e) =>
-							(hoveredTip = {
-								x: e.clientX,
-								y: e.clientY,
-								lines: [`Week of ${wk.label}`, `Oli touches: ${wk.oli}`, `Team replies/updates: ${wk.team}`]
-							})}
+							setTip(
+								e,
+								`Week of ${wk.label}`,
+								`Oli touches: ${wk.oli} · Team replies & updates: ${wk.team}`
+							)}
+						onmousemove={moveTip}
 						onmouseleave={() => (hoveredTip = null)}
 					>
 						<rect x={wk.x} y={TOP} width={wk.w} height={HIST} fill="transparent" />
@@ -565,7 +670,7 @@
 							width={bw}
 							height={oliH}
 							rx="2"
-							fill="#c6a0f6"
+							fill={pal.mauve}
 							opacity="0.9"
 						/>
 						<rect
@@ -574,16 +679,17 @@
 							width={bw}
 							height={teamH}
 							rx="2"
-							fill="#8bd5ca"
-							opacity="0.75"
+							fill={pal.teal}
+							opacity="0.82"
 						/>
 						{#if wk.oli > 0}
 							<text
 								x={wk.x + wk.w / 2 - bw / 2 - 1.5}
 								y={BASE_Y - oliH - 3}
 								font-size="9.5"
+								font-weight="600"
 								text-anchor="middle"
-								fill="#c6a0f6"
+								fill={pal.mauve}
 								font-family="ui-monospace, monospace"
 							>
 								{wk.oli}
@@ -606,15 +712,12 @@
 						opacity={lane.parked ? 0.45 : 1}
 						onclick={() => onJumpTopic(lane.name)}
 						onmouseenter={(e) =>
-							(hoveredTip = {
-								x: e.clientX,
-								y: e.clientY,
-								lines: [
-									lane.name,
-									`${lane.asks.length} ask(s) · ${lane.openCount} live · ${lane.replies.length} replies/updates`,
-									`Last activity: ${lane.lastDate}`
-								]
-							})}
+							setTip(
+								e,
+								`${lane.name} · ${hb.label.toUpperCase()} (${lane.idleDays}d ago)`,
+								`${lane.asks.length} ask(s), ${lane.openCount} live, ${lane.replies.length} replies/updates. Hover any dot or tick for details, or click to filter.`
+							)}
+						onmousemove={moveTip}
 						onmouseleave={() => (hoveredTip = null)}
 					>
 						<rect
@@ -650,53 +753,104 @@
 							stroke-width="2"
 						/>
 
-						<!-- Team replies / updates ticks -->
+						<!-- Team replies / updates ticks (with rich per-tick hover!) -->
 						{#each lane.replies as rep}
 							{#if parseMs(rep.date) >= pulseStartMs}
-								<rect
-									x={xForDate(rep.date) - 1}
-									y={y + 2}
-									width="2"
-									height="7"
-									rx="0.5"
-									fill={groupColor(rep.group)}
-									opacity="0.85"
-								/>
+								{@const rx = xForDate(rep.date)}
+								<g
+									onmouseenter={(e) => {
+										e.stopPropagation();
+										setTip(
+											e,
+											`${fmtShortDate(rep.date)} · ${rep.who} (${rep.kind})`,
+											rep.summary
+										);
+									}}
+									onmousemove={moveTip}
+									onmouseleave={() => (hoveredTip = null)}
+								>
+									<rect x={rx - 4} y={y - 2} width="8" height="15" fill="transparent" />
+									<rect
+										x={rx - 1.2}
+										y={y + 2.5}
+										width="2.4"
+										height="7.5"
+										rx="0.7"
+										fill={groupColor(rep.group)}
+										opacity="0.92"
+									/>
+								</g>
 							{/if}
 						{/each}
 
-						<!-- Oli asks & follow-ups -->
+						<!-- Oli asks & follow-ups (with rich per-dot hover & click-to-inspect!) -->
 						{#each lane.touches as touch}
 							{#if parseMs(touch.date) >= pulseStartMs}
-								{#if touch.isFollowup}
-									<circle
-										cx={xForDate(touch.date)}
-										cy={y}
-										r="3.2"
-										fill="none"
-										stroke="#c6a0f6"
-										stroke-width="1.5"
-									/>
-								{:else}
-									<circle
-										cx={xForDate(touch.date)}
-										cy={y}
-										r="4.2"
-										fill={stateColor(touch.state)}
-									/>
-								{/if}
+								{@const tx = xForDate(touch.date)}
+								<g
+									onclick={(e) => {
+										e.stopPropagation();
+										onSelectAsk(touch.askId);
+									}}
+									onmouseenter={(e) => {
+										e.stopPropagation();
+										setTip(
+											e,
+											touch.isFollowup
+												? `${fmtShortDate(touch.date)} · Oli follow-up`
+												: `${fmtShortDate(touch.date)} · Oli ask · ${touch.state.replace('_', ' ')} · ${touch.owner}`,
+											touch.detail,
+											touch.isFollowup ? touch.subject : 'Click dot to open Ask Inspector'
+										);
+									}}
+									onmousemove={moveTip}
+									onmouseleave={() => (hoveredTip = null)}
+								>
+									<circle cx={tx} cy={y} r="8" fill="transparent" />
+									{#if touch.isFollowup}
+										<circle
+											cx={tx}
+											cy={y}
+											r="3.8"
+											class="fill-base-100"
+											stroke={pal.mauve}
+											stroke-width="1.7"
+										/>
+									{:else}
+										<circle
+											cx={tx}
+											cy={y}
+											r="4.5"
+											fill={stateColor(touch.state)}
+											class="stroke-base-100"
+											stroke-width="1.2"
+										/>
+									{/if}
+								</g>
 							{/if}
 						{/each}
 
-						<!-- Right-hand Heat badge -->
+						<!-- Right-hand Heat badge + idle days (e.g. HOT 3d / WARM 12d) -->
 						<text
-							x={X1 + 10}
+							x={X1 + 12}
 							y={y + 3.5}
 							font-size="10"
+							font-weight="600"
 							fill={hb.color}
 							font-family="ui-monospace, monospace"
 						>
-							{hb.label}
+							{hb.label.toUpperCase()}
+						</text>
+						<text
+							x={W - 6}
+							y={y + 3.5}
+							font-size="10"
+							text-anchor="end"
+							fill="currentColor"
+							fill-opacity="0.45"
+							font-family="ui-monospace, monospace"
+						>
+							{lane.idleDays}d
 						</text>
 					</g>
 				{/each}
@@ -777,7 +931,7 @@
 							</div>
 							<span
 								class="text-xs font-mono font-semibold shrink-0"
-								style:color={idle >= 14 ? '#f5a97f' : idle >= 7 ? '#eed49f' : '#c6a0f6'}
+								style:color={idle >= 14 ? pal.peach : idle >= 7 ? pal.yellow : pal.mauve}
 							>
 								{idle}d
 							</span>
@@ -830,7 +984,7 @@
 						<div class="flex items-center justify-between text-[11px] font-mono">
 							<span class="text-base-content/60">{g.live} live</span>
 							{#if g.stale > 0}
-								<span style:color="#f5a97f">{g.stale} stale</span>
+								<span style:color={pal.peach}>{g.stale} stale</span>
 							{:else}
 								<span class="text-base-content/35">0 stale</span>
 							{/if}
@@ -853,17 +1007,29 @@
 	</div>
 </div>
 
-<!-- Hover Tooltip -->
+<!-- Rich Floating Hover Card (follows pointer, auto-clamped to viewport) -->
 {#if hoveredTip}
+	{@const vw = typeof window !== 'undefined' ? window.innerWidth : 1280}
+	{@const vh = typeof window !== 'undefined' ? window.innerHeight : 800}
+	{@const tipW = 340}
+	{@const left = Math.max(12, Math.min(hoveredTip.x + 14, vw - tipW - 16))}
+	{@const top = hoveredTip.y + 180 > vh ? Math.max(12, hoveredTip.y - 160) : hoveredTip.y + 14}
 	<div
-		class="fixed z-50 pointer-events-none rounded-lg bg-base-100 border border-base-content/20 shadow-xl px-2.5 py-1.5 text-[11px] text-base-content flex flex-col gap-0.5"
-		style:left="{Math.min(hoveredTip.x + 12, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 260)}px"
-		style:top="{hoveredTip.y + 12}px"
+		class="fixed z-50 pointer-events-none rounded-xl bg-base-200/95 backdrop-blur-sm border border-base-content/20 shadow-2xl px-3.5 py-2.5 text-xs text-base-content flex flex-col gap-1.5"
+		style:width="{tipW}px"
+		style:left="{left}px"
+		style:top="{top}px"
 	>
-		{#each hoveredTip.lines as line, idx}
-			<div class={idx === 0 ? 'font-semibold text-base-content' : 'text-base-content/70 font-mono'}>
-				{line}
+		<div class="font-mono text-[11px] text-base-content/55 leading-tight">
+			{hoveredTip.header}
+		</div>
+		<p class="text-xs text-base-content/90 leading-relaxed whitespace-pre-line">
+			{hoveredTip.body}
+		</p>
+		{#if hoveredTip.meta}
+			<div class="text-[10px] font-mono text-primary/80 pt-0.5 border-t border-base-content/10">
+				{hoveredTip.meta}
 			</div>
-		{/each}
+		{/if}
 	</div>
 {/if}
