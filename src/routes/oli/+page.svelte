@@ -8,13 +8,15 @@
 		Flame,
 		Layers,
 		MessageSquare,
+		PanelRight,
 		Pin,
 		RefreshCw,
 		Search,
 		StickyNote,
 		Target,
 		Upload,
-		Users
+		Users,
+		X
 	} from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import * as oliService from '$lib/services/oli';
@@ -54,6 +56,74 @@
 	let hideMutedSnoozed = $state(true);
 
 	let selectedAskId = $state<string | null>(null);
+	let railOpen = $state(false);
+
+	const RAIL_STORAGE_KEY = 'yarvis.oli.rightRailWidth';
+	const RAIL_DEFAULT_WIDTH = 420;
+	const RAIL_MIN_WIDTH = 280;
+	const RAIL_MAX_WIDTH = 960;
+
+	let railWidth = $state(RAIL_DEFAULT_WIDTH);
+	let railDragging = $state(false);
+
+	function clampRailWidth(raw: number): number {
+		const viewportCap =
+			typeof window !== 'undefined' ? Math.floor(window.innerWidth * 0.65) : RAIL_MAX_WIDTH;
+		const upper = Math.max(RAIL_MIN_WIDTH, Math.min(RAIL_MAX_WIDTH, viewportCap));
+		return Math.round(Math.min(upper, Math.max(RAIL_MIN_WIDTH, raw)));
+	}
+
+	function persistRailWidth(w: number) {
+		try {
+			localStorage.setItem(RAIL_STORAGE_KEY, String(w));
+		} catch {
+			// Ignore storage errors
+		}
+	}
+
+	function startRailDrag(e: PointerEvent) {
+		e.preventDefault();
+		const startX = e.clientX;
+		const startW = railWidth;
+		railDragging = true;
+		const prevCursor = document.body.style.cursor;
+		const prevSelect = document.body.style.userSelect;
+		document.body.style.cursor = 'col-resize';
+		document.body.style.userSelect = 'none';
+
+		const onMove = (ev: PointerEvent) => {
+			railWidth = clampRailWidth(startW + (startX - ev.clientX));
+		};
+		const onUp = () => {
+			railDragging = false;
+			document.body.style.cursor = prevCursor;
+			document.body.style.userSelect = prevSelect;
+			persistRailWidth(railWidth);
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+			window.removeEventListener('pointercancel', onUp);
+		};
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+		window.addEventListener('pointercancel', onUp);
+	}
+
+	function resetRailWidth() {
+		railWidth = clampRailWidth(RAIL_DEFAULT_WIDTH);
+		persistRailWidth(railWidth);
+	}
+
+	function selectAsk(id: string) {
+		selectedAskId = id;
+		railOpen = true;
+	}
+
+	function toggleRail() {
+		if (!railOpen && !selectedAskId && filteredAsks.length > 0) {
+			selectedAskId = filteredAsks[0].id;
+		}
+		railOpen = !railOpen;
+	}
 
 	async function loadState() {
 		if (!inTauri) return;
@@ -69,6 +139,20 @@
 	}
 
 	onMount(() => {
+		try {
+			const saved = Number(localStorage.getItem(RAIL_STORAGE_KEY));
+			if (Number.isFinite(saved) && saved >= RAIL_MIN_WIDTH) {
+				railWidth = clampRailWidth(saved);
+			}
+		} catch {
+			// Ignore storage errors
+		}
+
+		const onResize = () => {
+			railWidth = clampRailWidth(railWidth);
+		};
+		window.addEventListener('resize', onResize);
+
 		let unlisten: (() => void) | null = null;
 		void settings.load().then(async () => {
 			await loadState();
@@ -76,7 +160,10 @@
 				void loadState();
 			});
 		});
-		return () => unlisten?.();
+		return () => {
+			window.removeEventListener('resize', onResize);
+			unlisten?.();
+		};
 	});
 
 	const rawAsks = $derived(stateData?.asks ?? []);
@@ -339,6 +426,17 @@
 			>
 				<RefreshCw class="w-3.5 h-3.5 {loading ? 'animate-spin' : ''}" />
 			</button>
+			<button
+				type="button"
+				class="btn btn-xs border gap-1.5 {railOpen && selectedAsk
+					? 'btn-neutral border-base-content/20'
+					: 'btn-ghost border-base-content/10 text-base-content/70'}"
+				onclick={toggleRail}
+				title={railOpen ? 'Close Ask Inspector rail' : 'Open Ask Inspector rail'}
+			>
+				<PanelRight class="w-3.5 h-3.5" />
+				<span class="hidden sm:inline">Rail</span>
+			</button>
 		</div>
 	</div>
 
@@ -460,7 +558,7 @@
 						{topicTriageMap}
 						{selectedAskId}
 						activeGroupFilter={groupFilter}
-						onSelectAsk={(id) => (selectedAskId = id)}
+						onSelectAsk={(id) => selectAsk(id)}
 						onJumpTopic={(topic) => {
 							query = topic;
 							stateFilter = 'all';
@@ -484,7 +582,7 @@
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 								<article
-									onclick={() => (selectedAskId = ask.id)}
+									onclick={() => selectAsk(ask.id)}
 									class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all cursor-pointer {isSel
 										? 'bg-primary/10 border-primary/50'
 										: 'bg-base-200/45 border-base-content/10 hover:border-base-content/25'}"
@@ -695,15 +793,58 @@
 				{/if}
 			</main>
 
-			<!-- Right-Rail Ask Detail Inspector (available in Overview & Asks) -->
-			{#if selectedAsk && (view === 'asks' || view === 'overview')}
-				<aside class="w-[420px] shrink-0 border-l border-base-content/10 bg-base-200/30 overflow-y-auto overscroll-contain">
-					<OliAskInspector
-						ask={selectedAsk}
-						topicUpdates={selectedAskUpdates}
-						onSetTriage={handleSetAskTriage}
-						onPromoteToAction={handlePromoteToAction}
-					/>
+			<!-- Resizable Collapsible Right-Rail Ask Detail Inspector -->
+			{#if railOpen && selectedAsk}
+				<aside
+					class="relative shrink-0 border-l border-base-content/10 bg-base-200/30 flex flex-col min-h-0"
+					style:width="{railWidth}px"
+				>
+					<!-- Left-edge drag-resize handle -->
+					<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+					<!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+					<div
+						role="separator"
+						aria-orientation="vertical"
+						aria-label="Resize Ask Inspector"
+						aria-valuemin={RAIL_MIN_WIDTH}
+						aria-valuemax={RAIL_MAX_WIDTH}
+						aria-valuenow={railWidth}
+						tabindex="0"
+						class="group absolute left-0 top-0 bottom-0 -ml-1 w-2.5 z-20 cursor-col-resize flex items-center justify-center focus:outline-none"
+						onpointerdown={startRailDrag}
+						ondblclick={resetRailWidth}
+						title="Drag to resize · Double-click to reset ({railWidth}px)"
+					>
+						<div
+							class="w-0.5 h-full transition-colors {railDragging
+								? 'bg-primary'
+								: 'bg-transparent group-hover:bg-primary/60 group-focus:bg-primary/60'}"
+						></div>
+					</div>
+
+					<div class="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2 border-b border-base-content/10 bg-base-200/40">
+						<span class="text-xs font-mono uppercase tracking-wider text-base-content/50">
+							Ask Inspector
+						</span>
+						<button
+							type="button"
+							class="btn btn-ghost btn-xs btn-square text-base-content/55 hover:text-base-content"
+							onclick={() => (railOpen = false)}
+							title="Close inspector"
+							aria-label="Close inspector"
+						>
+							<X class="w-3.5 h-3.5" />
+						</button>
+					</div>
+
+					<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+						<OliAskInspector
+							ask={selectedAsk}
+							topicUpdates={selectedAskUpdates}
+							onSetTriage={handleSetAskTriage}
+							onPromoteToAction={handlePromoteToAction}
+						/>
+					</div>
 				</aside>
 			{/if}
 		</div>
