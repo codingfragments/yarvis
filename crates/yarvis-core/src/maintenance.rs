@@ -86,6 +86,28 @@ pub struct RestoreReport {
     pub schema_version: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ResetOliReport {
+    pub asks_deleted: i64,
+    pub updates_deleted: i64,
+    pub people_deleted: i64,
+    pub runs_deleted: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DbDomainCounts {
+    pub briefing_days: i64,
+    pub calendar_events: i64,
+    pub open_actions: i64,
+    pub watchlist_items: i64,
+    pub vip_slack_channels: i64,
+    pub oli_asks: i64,
+    pub oli_updates: i64,
+    pub oli_people: i64,
+    pub feedback_items: i64,
+    pub claude_instructions: i64,
+}
+
 /// Parse either `Nd` (e.g. `"30d"`) relative to today UTC, or an explicit `YYYY-MM-DD` date.
 pub fn parse_cutoff_date(spec: &str) -> Result<String> {
     let trimmed = spec.trim();
@@ -447,6 +469,8 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
 
     // Open and apply any pending migrations so restored DB is immediately current & in WAL mode
     let conn = open_and_migrate(&target)?;
+    // Rebuild FTS5 index across Dashboard + Oli Tracker after restore so search is 100% consistent
+    let _ = rebuild_search_index(&conn);
     let schema_version: i64 = conn
         .query_row(
             "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
@@ -460,6 +484,52 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
         safety_backup_path,
         schema_version,
     })
+}
+
+/// Wipe ONLY Oli Tracker tables while keeping Daily Briefings, Watchlist, VIP Slack, Rules,
+/// Feedback, and Claude Instructions 100% intact. Rebuilds FTS5 cleanly.
+pub fn reset_oli_data(conn: &Connection) -> Result<ResetOliReport> {
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    let asks_deleted = count("SELECT COUNT(*) FROM oli_asks");
+    let updates_deleted = count("SELECT COUNT(*) FROM oli_updates");
+    let people_deleted = count("SELECT COUNT(*) FROM oli_people");
+    let runs_deleted = count("SELECT COUNT(*) FROM oli_runs");
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "DELETE FROM oli_asks;
+         DELETE FROM oli_topic_triage;
+         DELETE FROM oli_updates;
+         DELETE FROM oli_people;
+         DELETE FROM oli_runs;
+         DELETE FROM oli_meta;",
+    )?;
+    rebuild_search_index(&tx)?;
+    tx.commit()?;
+
+    Ok(ResetOliReport {
+        asks_deleted,
+        updates_deleted,
+        people_deleted,
+        runs_deleted,
+    })
+}
+
+/// Summary row counts across all Yarvis domains for General Settings -> Database & Maintenance.
+pub fn get_db_domain_counts(conn: &Connection) -> DbDomainCounts {
+    let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+    DbDomainCounts {
+        briefing_days: count("SELECT COUNT(*) FROM briefing_days"),
+        calendar_events: count("SELECT COUNT(*) FROM calendar_events"),
+        open_actions: count("SELECT COUNT(*) FROM action_items WHERE status = 'open'"),
+        watchlist_items: count("SELECT COUNT(*) FROM tracked_topics WHERE active = 1"),
+        vip_slack_channels: count("SELECT COUNT(*) FROM vip_slack_channels WHERE active = 1"),
+        oli_asks: count("SELECT COUNT(*) FROM oli_asks"),
+        oli_updates: count("SELECT COUNT(*) FROM oli_updates"),
+        oli_people: count("SELECT COUNT(*) FROM oli_people"),
+        feedback_items: count("SELECT COUNT(*) FROM feedback_items"),
+        claude_instructions: count("SELECT COUNT(*) FROM claude_instructions WHERE status != 'dismissed'"),
+    }
 }
 
 #[cfg(test)]

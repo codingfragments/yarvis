@@ -16,6 +16,15 @@
 			description: 'Today at a glance'
 		},
 		{
+			id: 'oli',
+			label: 'Oli Tracker',
+			icon: '🎯',
+			href: '/oli',
+			accent: '#ed8796',
+			available: true,
+			description: 'CEO asks & follow-ups'
+		},
+		{
 			id: 'learning',
 			label: 'Learning',
 			icon: '📚',

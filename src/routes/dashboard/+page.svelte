@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
+	import { goto } from '$app/navigation';
 	import { Database, Keyboard, Sparkles, X } from 'lucide-svelte';
 	import { getDashboardV2Store, V2_TAB_KEYS, type V2TabKey } from '$lib/stores/dashboardV2.svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
@@ -217,6 +218,11 @@
 		if (hit.entity_type === 'action_item') {
 			store.showActionsRail();
 			await store.highlightItem(hit.entity_type, hit.entity_id);
+			return;
+		}
+
+		if (hit.entity_type === 'oli_ask') {
+			await goto('/oli');
 			return;
 		}
 

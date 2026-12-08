@@ -25,6 +25,10 @@ use yarvis_core::docs::{
 };
 use yarvis_core::doctor::run_doctor_with_sessions;
 use yarvis_core::instructions::{list_instructions, mark_instruction_applied};
+use yarvis_core::oli::{
+    get_oli_recheck, get_oli_status, list_oli_unknown_people, merge_oli_delta, set_oli_people,
+    OliPersonInput,
+};
 use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
 use yarvis_core::review::get_period_summary;
@@ -1108,6 +1112,63 @@ fn tools_list() -> Value {
                 "additionalProperties": false
             }
         }),
+        json!({
+            "name": "oli_get_recheck",
+            "description": "Single-call startup for the Oli Ask Tracker refresh skill (replaces `oli_tracker.cli recheck --json`). Returns cursors, window, live asks (and stale open/in_progress when include_stale=true for biweekly sweeps), Stefan's unseen triage notes, known_ids + aliases, existing_topics, and unknown_people.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "include_stale": { "type": "boolean", "default": false, "description": "Set true on even-ISO-week Monday sweeps to include all stale open/in_progress asks." }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "oli_merge_delta",
+            "description": "Atomically merge an Oli Ask Tracker incremental or sweep delta into Yarvis SQLite (replaces `oli_tracker.cli merge`). Accepts kind ('incremental'|'sweep'), cursors, upserts[], patches[] (set, add_responses, add_followup_notes, add_aliases), updates[], and notes_seen[]. Preserves user triage state while waking snoozed/muted asks when Oli posts a new follow-up.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["delta"],
+                "properties": {
+                    "delta": { "type": "object" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "oli_list_unknown_people",
+            "description": "List names referenced in Oli asks or updates that do not yet have a group assignment in oli_people.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "oli_set_people",
+            "description": "Batch-assign groups (corpdev|product|eng|sales|other|exec) and optional titles/basis to people in the Oli Ask Tracker directory.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["people"],
+                "properties": {
+                    "people": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "group"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "group": { "type": "string", "enum": ["corpdev", "product", "eng", "sales", "other", "exec"] },
+                                "title": { "type": "string" },
+                                "basis": { "type": "string" }
+                            }
+                        }
+                    }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "oli_get_status",
+            "description": "Show Oli Ask Tracker summary counts by state, cursors, unknown people count, unseen notes count, and last run metadata.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
     ];
     json!({ "tools": tools })
 }
@@ -1848,6 +1909,47 @@ pub fn handle_request_with_docs(
                             .and_then(|rec| text_result(&rec))
                     })
                 }
+                "oli_get_recheck" => {
+                    let include_stale = args
+                        .get("include_stale")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    open_and_migrate(db_path)
+                        .and_then(|c| get_oli_recheck(&c, include_stale))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|rec| text_result(&rec))
+                }
+                "oli_merge_delta" => {
+                    let delta = args
+                        .get("delta")
+                        .ok_or_else(|| (-32602, "Missing required 'delta' object".to_string()));
+                    delta.and_then(|d| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| merge_oli_delta(&c, d))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rep| text_result(&rep))
+                    })
+                }
+                "oli_list_unknown_people" => open_and_migrate(db_path)
+                    .and_then(|c| list_oli_unknown_people(&c))
+                    .map_err(|e| (-32000, e.to_string()))
+                    .and_then(|ppl| text_result(&ppl)),
+                "oli_set_people" => {
+                    #[derive(serde::Deserialize)]
+                    struct SetPeopleArgs {
+                        people: Vec<OliPersonInput>,
+                    }
+                    parse_args::<SetPeopleArgs>(args).and_then(|a| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| set_oli_people(&c, &a.people))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|saved| text_result(&json!({ "saved": saved })))
+                    })
+                }
+                "oli_get_status" => open_and_migrate(db_path)
+                    .and_then(|c| get_oli_status(&c))
+                    .map_err(|e| (-32000, e.to_string()))
+                    .and_then(|st| text_result(&st)),
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
         }

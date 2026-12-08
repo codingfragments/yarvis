@@ -4,7 +4,8 @@
 		Info,
 		LayoutDashboard,
 		MessageSquarePlus,
-		Settings
+		Settings,
+		Target
 	} from 'lucide-svelte';
 	import type { AppTileConfig } from '$lib/types';
 
@@ -18,6 +19,8 @@
 		switch (tile.id) {
 			case 'dashboard':
 				return LayoutDashboard;
+			case 'oli':
+				return Target;
 			case 'learning':
 				return BookOpen;
 			case 'feedback':

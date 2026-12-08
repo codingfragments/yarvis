@@ -25,7 +25,6 @@
 	import { resolveDisplayTimeZone } from '$lib/dashboard/timezone';
 	import V2AnswersManager from '$lib/components/dashboard/v2/V2AnswersManager.svelte';
 	import V2TagsManager from '$lib/components/dashboard/v2/V2TagsManager.svelte';
-	import V2MaintenancePanel from '$lib/components/dashboard/v2/V2MaintenancePanel.svelte';
 	import type {
 		BriefingScheduleConfigV2,
 		CalendarClassificationConfigV2,
@@ -38,7 +37,7 @@
 		VipSlackChannelV2
 	} from '$lib/types/dashboardV2';
 
-	type SetupTab = 'watchlist' | 'slack' | 'rules' | 'tags' | 'answers' | 'maintenance';
+	type SetupTab = 'watchlist' | 'slack' | 'rules' | 'tags' | 'answers';
 	type KindFilter = 'all' | 'deal' | 'project' | 'topic';
 
 	const settings = getSettingsStore();
@@ -211,8 +210,7 @@
 					tabParam === 'slack' ||
 					tabParam === 'rules' ||
 					tabParam === 'tags' ||
-					tabParam === 'answers' ||
-					tabParam === 'maintenance'
+					tabParam === 'answers'
 				) {
 					activeTab = tabParam;
 				}
@@ -707,16 +705,14 @@
 			<HelpCircle class="w-3.5 h-3.5" />
 			<span>Answers</span>
 		</button>
-		<button
-			type="button"
-			class="flex items-center gap-1.5 px-3 py-2 text-xs font-medium border-b-2 cursor-pointer transition-colors {activeTab === 'maintenance'
-				? 'border-primary text-primary'
-				: 'border-transparent text-base-content/60 hover:text-base-content'}"
-			onclick={() => (activeTab = 'maintenance')}
+		<a
+			href="/settings#maintenance"
+			class="ml-auto flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-base-content/50 hover:text-primary transition-colors no-underline"
+			title="Database backup, restore & resets live in general Yarvis Settings"
 		>
 			<Database class="w-3.5 h-3.5" />
-			<span>Data &amp; Backup</span>
-		</button>
+			<span>DB &amp; Backup → Settings</span>
+		</a>
 	</nav>
 
 	{#if !inTauri}
@@ -1653,21 +1649,6 @@
 				statusMsg = null;
 				error = err;
 			}}
-		/>
-	{:else}
-		<!-- TAB 6: DATA RESET, CONFIG EXPORT/IMPORT & SQLITE BACKUP/RESTORE -->
-		<V2MaintenancePanel
-			{dbPath}
-			{docsDir}
-			onStatus={(msg) => {
-				error = null;
-				statusMsg = msg;
-			}}
-			onError={(err) => {
-				statusMsg = null;
-				error = err;
-			}}
-			onDataChanged={() => void loadConfig()}
 		/>
 	{/if}
 </div>
