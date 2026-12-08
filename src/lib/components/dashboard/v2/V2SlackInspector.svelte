@@ -21,6 +21,7 @@
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
+	import V2Markdown from './V2Markdown.svelte';
 
 	interface Props {
 		selection: SlackInspectSelectionV2;
@@ -185,21 +186,23 @@
 	<!-- Primary Content -->
 	<section class="flex flex-col gap-2">
 		{#if selection.kind === 'message'}
-			<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-line">
-				{selection.message.summary}
-			</p>
+			<V2Markdown
+				text={selection.message.summary}
+				class="text-xs text-base-content/85 leading-relaxed"
+			/>
 			{#if selection.channel.summary}
 				<div class="rounded-lg bg-base-200/50 border border-base-content/10 px-2.5 py-2 text-xs text-base-content/70">
 					<div class="text-[10px] uppercase tracking-wider font-semibold text-base-content/45 mb-0.5">
 						Channel Digest
 					</div>
-					{selection.channel.summary}
+					<V2Markdown text={selection.channel.summary} class="text-xs text-base-content/70 leading-relaxed" />
 				</div>
 			{/if}
 		{:else if selection.kind === 'dm'}
-			<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-line">
-				{selection.dm.summary}
-			</p>
+			<V2Markdown
+				text={selection.dm.summary}
+				class="text-xs text-base-content/85 leading-relaxed"
+			/>
 			{#if selection.dm.action_needed}
 				<div class="rounded-lg bg-warning/10 border border-warning/25 px-3 py-2 text-xs text-warning font-medium">
 					→ {selection.dm.action_needed}
@@ -207,9 +210,10 @@
 			{/if}
 		{:else}
 			{#if selection.channel.summary}
-				<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-line">
-					{selection.channel.summary}
-				</p>
+				<V2Markdown
+					text={selection.channel.summary}
+					class="text-xs text-base-content/85 leading-relaxed"
+				/>
 			{/if}
 			{#if selection.channel.messages.length > 0}
 				<div class="flex flex-col gap-1.5 pt-1">
@@ -237,7 +241,7 @@
 									{/if}
 								</div>
 							</div>
-							<p class="text-xs text-base-content/75 leading-snug">{m.summary}</p>
+							<V2Markdown text={m.summary} class="text-xs text-base-content/75 leading-snug" />
 						</div>
 					{/each}
 				</div>

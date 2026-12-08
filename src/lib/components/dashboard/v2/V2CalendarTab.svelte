@@ -14,6 +14,7 @@
 		Video
 	} from 'lucide-svelte';
 	import { formatUtcClockWithZone, formatUtcTime } from '$lib/dashboard/timezone';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
 		CalendarEventPreviewV2,
@@ -185,7 +186,7 @@
 			<div
 				class="flex-1 min-w-0 rounded-lg bg-base-200/45 border border-base-content/10 px-3.5 py-2 text-xs text-base-content/75 flex items-center justify-between gap-3"
 			>
-				<span class="truncate">{calendarSummary}</span>
+				<span class="truncate">{stripMarkdown(calendarSummary)}</span>
 				<span class="font-mono text-base-content/50 shrink-0">{displayZoneShort}</span>
 			</div>
 		{:else}
@@ -454,7 +455,7 @@
 									<div
 										class="text-xs text-info/90 bg-info/8 border border-info/20 rounded-md px-2.5 py-1.5 leading-snug flex items-start justify-between gap-2"
 									>
-										<span class="line-clamp-2">{ev.latest_update_summary}</span>
+										<span class="line-clamp-2">{stripMarkdown(ev.latest_update_summary)}</span>
 										{#if ev.latest_update_at}
 											<span class="font-mono text-[11px] text-info/70 shrink-0">
 												{formatUtcTime(ev.latest_update_at, displayZone)}

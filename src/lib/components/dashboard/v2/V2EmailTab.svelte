@@ -7,6 +7,7 @@
 		MailWarning
 	} from 'lucide-svelte';
 	import { formatUtcTime } from '$lib/dashboard/timezone';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import { openUrl } from '$lib/services/tauri';
 	import type { EmailPreviewV2 } from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
@@ -143,7 +144,7 @@
 								{/if}
 							</div>
 
-							<p class="text-xs text-base-content/80 leading-relaxed">{em.summary}</p>
+							<p class="text-xs text-base-content/80 leading-relaxed">{stripMarkdown(em.summary)}</p>
 
 							{#if em.action_needed}
 								<div
@@ -221,7 +222,7 @@
 										</button>
 									{/if}
 								</div>
-								<p class="text-xs text-base-content/70 leading-relaxed">{em.summary}</p>
+								<p class="text-xs text-base-content/70 leading-relaxed">{stripMarkdown(em.summary)}</p>
 								<V2TagPills tags={em.tags} {selectedTagIds} {onToggleTag} />
 							</article>
 						{/each}

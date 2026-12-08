@@ -8,6 +8,7 @@
 		SlidersHorizontal
 	} from 'lucide-svelte';
 	import { formatUtcClockWithZone, formatUtcTime } from '$lib/dashboard/timezone';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
 		IntelPreviewV2,
@@ -176,7 +177,7 @@
 						{#if latest}
 							{#if latest.delta_note}
 								<div class="text-xs font-medium text-primary/95 leading-snug">
-									Δ {latest.delta_note}
+									Δ {stripMarkdown(latest.delta_note)}
 								</div>
 							{:else}
 								<div class="text-xs font-medium text-base-content/90 leading-snug">
@@ -311,7 +312,7 @@
 									{/if}
 								</div>
 
-								<p class="text-xs text-base-content/75 leading-relaxed">{item.summary}</p>
+								<p class="text-xs text-base-content/75 leading-relaxed">{stripMarkdown(item.summary)}</p>
 
 								<div class="flex items-center justify-between gap-2 flex-wrap pt-0.5">
 									<V2TagPills tags={item.tags} {selectedTagIds} {onToggleTag} />

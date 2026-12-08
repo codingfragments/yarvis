@@ -25,6 +25,7 @@
 		resolveDisplayTimeZone
 	} from '$lib/dashboard/timezone';
 	import MarkdownViewer from '$lib/components/dashboard/MarkdownViewer.svelte';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import V2TagFilterBar from '$lib/components/dashboard/v2/V2TagFilterBar.svelte';
 	import V2TagPills from '$lib/components/dashboard/v2/V2TagPills.svelte';
 	import type { PeriodSummaryV2 } from '$lib/types/dashboardV2';
@@ -476,7 +477,7 @@
 											</span>
 										</div>
 										<div class="text-xs font-medium text-primary/90">
-											{d.delta_note ? `Δ ${d.delta_note}` : d.headline}
+											{d.delta_note ? `Δ ${stripMarkdown(d.delta_note)}` : d.headline}
 										</div>
 										{#if d.bullets.length > 0}
 											<ul class="flex flex-col gap-0.5">

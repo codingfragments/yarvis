@@ -6,6 +6,7 @@
 		UserRound
 	} from 'lucide-svelte';
 	import { formatUtcTime } from '$lib/dashboard/timezone';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
 		SlackChannelPreviewV2,
@@ -133,7 +134,7 @@
 									</button>
 								{/if}
 							</div>
-							<p class="text-xs text-base-content/80 leading-relaxed">{dm.summary}</p>
+							<p class="text-xs text-base-content/80 leading-relaxed">{stripMarkdown(dm.summary)}</p>
 							{#if dm.action_needed}
 								<div class="text-xs font-medium text-warning">→ {dm.action_needed}</div>
 							{/if}
@@ -223,7 +224,7 @@
 							</div>
 
 							{#if ch.summary}
-								<p class="text-xs text-base-content/80 leading-relaxed">{ch.summary}</p>
+								<p class="text-xs text-base-content/80 leading-relaxed">{stripMarkdown(ch.summary)}</p>
 							{/if}
 
 							<V2TagPills tags={ch.tags} {selectedTagIds} {onToggleTag} />
@@ -265,7 +266,7 @@
 													{/if}
 												</div>
 											</div>
-											<p class="text-xs text-base-content/75 leading-snug">{msg.summary}</p>
+											<p class="text-xs text-base-content/75 leading-snug">{stripMarkdown(msg.summary)}</p>
 											<V2TagPills tags={msg.tags} {selectedTagIds} {onToggleTag} max={4} />
 										</div>
 									{/each}

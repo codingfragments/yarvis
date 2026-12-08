@@ -20,6 +20,7 @@
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
+	import V2Markdown from './V2Markdown.svelte';
 
 	interface Props {
 		email: EmailPreviewV2;
@@ -139,7 +140,7 @@
 
 	<!-- Summary & Action Needed -->
 	<section class="flex flex-col gap-2">
-		<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-line">{email.summary}</p>
+		<V2Markdown text={email.summary} class="text-xs text-base-content/85 leading-relaxed" />
 		{#if email.action_needed}
 			<div class="rounded-lg bg-warning/10 border border-warning/25 px-3 py-2 text-xs text-warning font-medium">
 				→ {email.action_needed}

@@ -28,6 +28,7 @@
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
+	import V2Markdown from './V2Markdown.svelte';
 
 	interface Props {
 		detail: CalendarEventDetailV2 | null;
@@ -223,7 +224,7 @@
 									{formatUtcClockWithZone(upd.created_at, displayZone)}
 								</span>
 							</div>
-							<p class="text-xs text-base-content/85 leading-relaxed">{upd.summary}</p>
+							<V2Markdown text={upd.summary} class="text-xs text-base-content/85 leading-relaxed" />
 							{#if upd.link_url}
 								<button
 									type="button"
@@ -259,7 +260,7 @@
 									{brief.subject_type}
 								</span>
 							</div>
-							<p class="text-xs text-base-content/80 leading-relaxed">{brief.summary}</p>
+							<V2Markdown text={brief.summary} class="text-xs text-base-content/80 leading-relaxed" />
 
 							{#if brief.docs && brief.docs.length > 0}
 								<div class="flex flex-col gap-1.5 pt-1 border-t border-secondary/20">
@@ -358,7 +359,11 @@
 							<div class="text-[11px] uppercase tracking-wider text-base-content/45 font-semibold">
 								Summary &amp; Objective
 							</div>
-							<p class="text-xs text-base-content/85 leading-relaxed mt-0.5 whitespace-pre-line">{detail.objective}</p>
+							<V2Markdown
+								text={detail.objective}
+								allowTables={false}
+								class="text-xs text-base-content/85 leading-relaxed mt-0.5"
+							/>
 						</div>
 					{/if}
 
@@ -371,7 +376,7 @@
 								{#each detail.talking_points as tp}
 									<li class="text-xs text-base-content/80 leading-snug flex items-start gap-1.5">
 										<span class="text-primary mt-0.5">•</span>
-										<span>{tp}</span>
+										<V2Markdown text={tp} inline={true} allowTables={false} />
 									</li>
 								{/each}
 							</ul>
@@ -383,9 +388,10 @@
 							<div class="text-[11px] uppercase tracking-wider text-base-content/45 font-semibold">
 								Background &amp; History
 							</div>
-							<p class="text-xs text-base-content/80 leading-relaxed mt-0.5 whitespace-pre-line">
-								{detail.prior_recap}
-							</p>
+							<V2Markdown
+								text={detail.prior_recap}
+								class="text-xs text-base-content/80 leading-relaxed mt-0.5"
+							/>
 						</div>
 					{/if}
 

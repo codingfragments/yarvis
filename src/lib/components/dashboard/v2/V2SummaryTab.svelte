@@ -21,6 +21,7 @@
 		QuestionPreviewV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
+	import V2Markdown from './V2Markdown.svelte';
 
 	interface Props {
 		day: BriefingDayV2;
@@ -90,9 +91,17 @@
 				<span>Simulate midday update</span>
 			</button>
 		</div>
-		<p class="text-sm font-medium text-base-content leading-relaxed">
-			{day.focus_text || 'No focus note recorded for this day.'}
-		</p>
+		{#if day.focus_text}
+			<V2Markdown
+				text={day.focus_text}
+				allowTables={false}
+				class="text-sm font-medium text-base-content leading-relaxed"
+			/>
+		{:else}
+			<p class="text-sm font-medium text-base-content leading-relaxed">
+				No focus note recorded for this day.
+			</p>
+		{/if}
 		{#if day.greeting}
 			<p class="text-xs text-base-content/65 leading-relaxed">{day.greeting}</p>
 		{/if}
