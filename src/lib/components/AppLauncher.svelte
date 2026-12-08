@@ -1,29 +1,69 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import type { AppTileConfig } from '$lib/types';
+	import type { AskTrackerRecord } from '$lib/types/oli';
+	import { getSettingsStore } from '$lib/stores/settings.svelte';
+	import * as oliService from '$lib/services/oli';
+	import { isTauri } from '$lib/services/tauri';
 	import AppTile from './AppTile.svelte';
 	import SearchBar from './SearchBar.svelte';
 
+	const settings = getSettingsStore();
 	let search = $state('');
+	let trackers = $state<AskTrackerRecord[]>([]);
 
-	const appTiles: AppTileConfig[] = [
-		{
-			id: 'dashboard',
-			label: 'Dashboard',
-			icon: '📊',
-			href: '/dashboard',
-			accent: '#a6da95',
-			available: true,
-			description: 'Today at a glance'
-		},
-		{
-			id: 'oli',
-			label: 'Oli Tracker',
-			icon: '🎯',
-			href: '/oli',
-			accent: '#ed8796',
-			available: true,
-			description: 'CEO asks & follow-ups'
-		},
+	onMount(() => {
+		if (!isTauri()) return;
+		void settings.load().then(async () => {
+			try {
+				const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
+				trackers = await oliService.listAskTrackers(dbPath, true);
+			} catch {
+				// Non-fatal fallback
+			}
+		});
+	});
+
+	const dashboardTile: AppTileConfig = {
+		id: 'dashboard',
+		label: 'Dashboard',
+		icon: '📊',
+		href: '/dashboard',
+		accent: '#a6da95',
+		available: true,
+		description: 'Today at a glance'
+	};
+
+	const allTrackersTile = $derived<AppTileConfig>({
+		id: 'trackers',
+		label: 'All Trackers',
+		icon: '🎯',
+		href: '/trackers',
+		accent: '#c6a0f6',
+		available: true,
+		description:
+			trackers.length > 0
+				? `${trackers.length} executive trackers`
+				: 'Multi-principal asks'
+	});
+
+	const pinnedTrackerTiles = $derived<AppTileConfig[]>(
+		trackers
+			.filter((t) => t.show_on_home)
+			.map((t) => ({
+				id: `tracker:${t.slug}`,
+				label: t.display_name,
+				icon: '🎯',
+				href: `/trackers/${t.slug}`,
+				accent: t.accent_color || '#ed8796',
+				available: true,
+				description: t.role_label
+					? `${t.role_label}${t.open_count > 0 ? ` · ${t.open_count} open` : ' asks'}`
+					: `${t.person_name}${t.open_count > 0 ? ` · ${t.open_count} open` : ''}`
+			}))
+	);
+
+	const otherTiles: AppTileConfig[] = [
 		{
 			id: 'learning',
 			label: 'Learning',
@@ -53,7 +93,7 @@
 		}
 	];
 
-	// Settings always appears last (rightmost column)
+	// Settings always appears last
 	const settingsTile: AppTileConfig = {
 		id: 'settings',
 		label: 'Settings',
@@ -64,7 +104,13 @@
 		description: 'Configure Yarvis'
 	};
 
-	const tiles = $derived([...appTiles, settingsTile]);
+	const tiles = $derived([
+		dashboardTile,
+		allTrackersTile,
+		...pinnedTrackerTiles,
+		...otherTiles,
+		settingsTile
+	]);
 
 	const filtered = $derived(
 		search

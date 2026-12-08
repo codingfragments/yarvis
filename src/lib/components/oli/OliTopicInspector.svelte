@@ -148,7 +148,7 @@
 				type="button"
 				class="btn btn-xs gap-1 {triage?.pinned ? 'btn-primary' : 'btn-ghost border border-base-content/15'}"
 				onclick={() => void onSetTopicTriage({ topic, pinned: !triage?.pinned })}
-				title="Pin topic to universal filter bar across all Oli tabs"
+				title="Pin topic to universal filter bar across all tabs"
 			>
 				<Pin class="w-3 h-3" />
 				<span>{triage?.pinned ? 'Pinned' : 'Pin Topic'}</span>

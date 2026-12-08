@@ -23,12 +23,12 @@ use yarvis_core::instructions::{
 };
 use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
-    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data, reset_oli_data,
-    restore_db, vacuum_db, PurgeOptions,
+    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_briefing_data,
+    reset_oli_data, reset_tracker_data, restore_db, vacuum_db, PurgeOptions,
 };
 use yarvis_core::oli::{
-    export_oli_json_file, get_oli_recheck, get_oli_status, import_oli_from_path,
-    list_oli_unknown_people, set_oli_people, OliPersonInput,
+    export_oli_json_file, get_oli_recheck, get_oli_status, import_oli_from_path, list_ask_trackers,
+    list_oli_unknown_people, set_oli_people, OliPersonInput, DEFAULT_TRACKER_SLUG,
 };
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -144,10 +144,15 @@ enum Commands {
         #[command(subcommand)]
         action: SyncAction,
     },
-    /// Manage the native Oli Ask Tracker (import legacy state, status, recheck, people, reset)
+    /// Manage the native Oli Ask Tracker (alias for `tracker --tracker oli`)
     Oli {
         #[command(subcommand)]
         action: OliAction,
+    },
+    /// Manage multi-principal Executive Ask Trackers (oli, bharat, alexis, sesh, ...)
+    Tracker {
+        #[command(subcommand)]
+        action: TrackerAction,
     },
     /// Aggregate multi-day / weekly review rollup (meetings, actions, questions, Watchlist deltas)
     Review {
@@ -428,6 +433,54 @@ enum QuestionsAction {
         older_than: String,
         #[arg(long)]
         include_pending: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum TrackerAction {
+    /// List configured executive ask trackers
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show counts, cursors & last run for a tracker (default: oli)
+    Status {
+        #[arg(default_value = "oli")]
+        slug: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Output recheck payload (identity, cursors, live asks, unseen notes, known_ids) for a tracker
+    Recheck {
+        #[arg(default_value = "oli")]
+        slug: String,
+        #[arg(long)]
+        include_stale: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Export a single tracker's asks, triage, updates, people & runs to JSON
+    Export {
+        slug: String,
+        #[arg(default_value = "~/.yarvis/tracker-backup.json")]
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Import asks/updates/people into a tracker from JSON bundle or legacy state/ dir
+    Import {
+        slug: String,
+        path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Wipe ONLY a single tracker's asks, updates, runs & cursors (preserves other trackers & Briefings)
+    Reset {
+        slug: String,
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -1763,12 +1816,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let conn = open_and_migrate(&db_path)?;
             match action {
                 OliAction::Import { dir, json } => {
-                    let rep = import_oli_from_path(&conn, &dir)?;
+                    let rep = import_oli_from_path(&conn, DEFAULT_TRACKER_SLUG, &dir)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!(
-                            "Imported Oli Tracker from {}: {} asks, {} updates, {} people, {} runs, {} triage entries",
+                            "Imported tracker '{}' from {}: {} asks, {} updates, {} people, {} runs, {} triage entries",
+                            rep.tracker_slug,
                             rep.source_dir,
                             rep.asks_imported,
                             rep.updates_imported,
@@ -1779,12 +1833,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 OliAction::Export { path, json } => {
-                    let rep = export_oli_json_file(&conn, &path)?;
+                    let rep = export_oli_json_file(&conn, DEFAULT_TRACKER_SLUG, &path)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!(
-                            "Exported Oli Tracker to {}: {} asks, {} updates, {} people, {} runs",
+                            "Exported tracker '{}' to {}: {} asks, {} updates, {} people, {} runs",
+                            rep.tracker_slug,
                             rep.export_path,
                             rep.asks_count,
                             rep.updates_count,
@@ -1794,12 +1849,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 OliAction::Status { json } => {
-                    let st = get_oli_status(&conn)?;
+                    let st = get_oli_status(&conn, Some(DEFAULT_TRACKER_SLUG))?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&st)?);
                     } else {
                         println!(
-                            "Oli Tracker: {} asks ({:?}), {} updates, {} people ({} unknown), {} unseen notes",
+                            "Tracker '{}': {} asks ({:?}), {} updates, {} people ({} unknown), {} unseen notes",
+                            st.tracker_slug,
                             st.total_asks,
                             st.by_state,
                             st.total_updates,
@@ -1811,12 +1867,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     }
                 }
                 OliAction::Recheck { include_stale, json } => {
-                    let rec = get_oli_recheck(&conn, include_stale)?;
+                    let rec = get_oli_recheck(&conn, DEFAULT_TRACKER_SLUG, include_stale)?;
                     if json {
                         println!("{}", serde_json::to_string_pretty(&rec)?);
                     } else {
                         println!(
-                            "Recheck: {} live asks, {} unseen notes, {} known_ids, {} unknown people",
+                            "Recheck '{}': {} live asks, {} unseen notes, {} known_ids, {} unknown people",
+                            rec.tracker_slug,
                             rec.live.len(),
                             rec.unseen_notes.len(),
                             rec.known_ids.len(),
@@ -1858,8 +1915,84 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                         println!("{}", serde_json::to_string_pretty(&rep)?);
                     } else {
                         println!(
-                            "Reset Oli Tracker: {} asks, {} updates, {} people, {} runs deleted (Briefings & config preserved)",
+                            "Reset ALL Ask Tracker data: {} asks, {} updates, {} people, {} runs deleted (Briefings & config preserved)",
                             rep.asks_deleted, rep.updates_deleted, rep.people_deleted, rep.runs_deleted
+                        );
+                    }
+                }
+            }
+        }
+        Commands::Tracker { action } => {
+            let conn = open_and_migrate(&db_path)?;
+            match action {
+                TrackerAction::List { json } => {
+                    let list = list_ask_trackers(&conn, false)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else {
+                        for t in list {
+                            println!(
+                                "{:<10} {:<16} {:<18} asks={:<4} open={:<3} home={} active={}",
+                                t.slug, t.display_name, t.person_name, t.ask_count, t.open_count, t.show_on_home, t.active
+                            );
+                        }
+                    }
+                }
+                TrackerAction::Status { slug, json } => {
+                    let st = get_oli_status(&conn, Some(&slug))?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "Tracker '{}': {} asks ({:?}), {} updates, {} shared people, {} unseen notes | cursors={:?}",
+                            st.tracker_slug, st.total_asks, st.by_state, st.total_updates, st.total_people, st.unseen_notes_count, st.cursors
+                        );
+                    }
+                }
+                TrackerAction::Recheck { slug, include_stale, json } => {
+                    let rec = get_oli_recheck(&conn, &slug, include_stale)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rec)?);
+                    } else {
+                        println!(
+                            "Recheck '{}' ({}): {} live asks, {} unseen notes, {} known_ids",
+                            rec.tracker_slug, rec.identity.person_name, rec.live.len(), rec.unseen_notes.len(), rec.known_ids.len()
+                        );
+                    }
+                }
+                TrackerAction::Export { slug, path, json } => {
+                    let rep = export_oli_json_file(&conn, &slug, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Exported tracker '{}' to {}: {} asks, {} updates, {} people, {} runs",
+                            rep.tracker_slug, rep.export_path, rep.asks_count, rep.updates_count, rep.people_count, rep.runs_count
+                        );
+                    }
+                }
+                TrackerAction::Import { slug, path, json } => {
+                    let rep = import_oli_from_path(&conn, &slug, &path)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Imported tracker '{}' from {}: {} asks, {} updates, {} people, {} runs",
+                            rep.tracker_slug, rep.source_dir, rep.asks_imported, rep.updates_imported, rep.people_imported, rep.runs_imported
+                        );
+                    }
+                }
+                TrackerAction::Reset { slug, yes, json } => {
+                    if !yes {
+                        return Err("Refusing to wipe tracker data without --yes".into());
+                    }
+                    let rep = reset_tracker_data(&conn, &slug)?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Reset tracker '{}': {} asks, {} updates, {} runs deleted (other trackers, people & briefings preserved)",
+                            slug, rep.asks_deleted, rep.updates_deleted, rep.runs_deleted
                         );
                     }
                 }

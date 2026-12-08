@@ -184,6 +184,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let cal_item = MenuItemBuilder::with_id("calendar", "Calendar").build(app)?;
     let review_item = MenuItemBuilder::with_id("review", "Weekly Review").build(app)?;
     let tasks_item = MenuItemBuilder::with_id("tasks", "Tasks & Qs").build(app)?;
+    let trackers_item = MenuItemBuilder::with_id("trackers", "All Ask Trackers").build(app)?;
     let oli_item = MenuItemBuilder::with_id("oli", "Oli Tracker").build(app)?;
     let learning_item = MenuItemBuilder::with_id("learning", "Learning").build(app)?;
     let setup_item = MenuItemBuilder::with_id("config", "Briefing Setup").build(app)?;
@@ -203,6 +204,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &cal_item,
             &review_item,
             &tasks_item,
+            &trackers_item,
             &oli_item,
             &learning_item,
             &setup_item,
@@ -234,7 +236,8 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "calendar" => focus_main_and_navigate(app, "/dashboard#calendar", None),
             "review" => focus_main_and_navigate(app, "/dashboard/review", None),
             "tasks" => focus_main_and_navigate(app, "/dashboard#tasks", None),
-            "oli" => focus_main_and_navigate(app, "/oli", None),
+            "trackers" => focus_main_and_navigate(app, "/trackers", None),
+            "oli" => focus_main_and_navigate(app, "/trackers/oli", None),
             "learning" => focus_main_and_navigate(app, "/learning", None),
             "config" => focus_main_and_navigate(app, "/dashboard/config?from=dashboard", None),
             "settings" => focus_main_and_navigate(app, "/settings", None),
@@ -270,14 +273,20 @@ pub fn tray_open_route(app: AppHandle, route: String) {
 #[tauri::command]
 pub fn tray_open_search_hit(app: AppHandle, hit: SearchHit) {
     let route = match hit.entity_type.as_str() {
-        "calendar_event" => "/dashboard#calendar",
-        "email_item" => "/dashboard#email",
-        "slack_channel" | "slack_message" | "slack_dm" => "/dashboard#slack",
-        "intel_item" | "tracked_topic" => "/dashboard#research",
-        "oli_ask" => "/oli",
-        _ => "/dashboard",
+        "calendar_event" => "/dashboard#calendar".to_string(),
+        "email_item" => "/dashboard#email".to_string(),
+        "slack_channel" | "slack_message" | "slack_dm" => "/dashboard#slack".to_string(),
+        "intel_item" | "tracked_topic" => "/dashboard#research".to_string(),
+        "oli_ask" => {
+            if hit.tab.starts_with("trackers/") {
+                format!("/{}", hit.tab)
+            } else {
+                "/trackers".to_string()
+            }
+        }
+        _ => "/dashboard".to_string(),
     };
-    focus_main_and_navigate(&app, route, Some(hit));
+    focus_main_and_navigate(&app, &route, Some(hit));
 }
 
 #[tauri::command]

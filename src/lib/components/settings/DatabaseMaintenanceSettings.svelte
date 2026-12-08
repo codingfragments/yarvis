@@ -15,7 +15,7 @@
 	import * as oliService from '$lib/services/oli';
 	import { isTauri } from '$lib/services/tauri';
 	import type { BackupEntryV2 } from '$lib/types/dashboardV2';
-	import type { DbDomainCounts } from '$lib/types/oli';
+	import type { AskTrackerRecord, DbDomainCounts } from '$lib/types/oli';
 
 	interface Props {
 		onMessage?: (msg: string) => void;
@@ -28,6 +28,8 @@
 	const docsDir = $derived(settings.current.managed_docs_dir || '~/.yarvis/docs');
 
 	let configJsonPath = $state('~/.yarvis/config-backup.json');
+	let selectedTrackerSlug = $state('oli');
+	let trackers = $state<AskTrackerRecord[]>([]);
 	let oliJsonPath = $state('~/.yarvis/oli-backup.json');
 	let oliLegacyDir = $state('~/claude-chats/apps/oli-ask-tracker/state');
 	let backups = $state<BackupEntryV2[]>([]);
@@ -53,12 +55,14 @@
 	async function refreshMeta() {
 		if (!isTauri()) return;
 		try {
-			const [b, c] = await Promise.all([
+			const [b, c, t] = await Promise.all([
 				v2Service.listBackups(dbPath),
-				oliService.getDbDomainCounts(dbPath)
+				oliService.getDbDomainCounts(dbPath),
+				oliService.listAskTrackers(dbPath, false)
 			]);
 			backups = b;
 			counts = c;
+			trackers = t;
 		} catch (e) {
 			setError(String(e));
 		}
@@ -142,9 +146,9 @@
 	async function handleExportOli() {
 		busy = true;
 		try {
-			const rep = await oliService.exportOliJsonFile(dbPath, oliJsonPath.trim());
+			const rep = await oliService.exportOliJsonFile(dbPath, oliJsonPath.trim(), selectedTrackerSlug);
 			setStatus(
-				`Exported Oli Tracker to ${rep.export_path} (${rep.asks_count} asks, ${rep.updates_count} updates, ${rep.people_count} people, ${rep.runs_count} runs).`
+				`Exported tracker "${rep.tracker_slug}" to ${rep.export_path} (${rep.asks_count} asks, ${rep.updates_count} updates, ${rep.people_count} people, ${rep.runs_count} runs).`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -156,10 +160,10 @@
 	async function handleImportOli(source: string) {
 		busy = true;
 		try {
-			const rep = await oliService.importOliJsonDir(dbPath, source.trim());
+			const rep = await oliService.importOliJsonDir(dbPath, source.trim(), selectedTrackerSlug);
 			await refreshMeta();
 			setStatus(
-				`Imported Oli Tracker from ${rep.source_dir}: ${rep.asks_imported} asks, ${rep.updates_imported} updates, ${rep.people_imported} people, ${rep.runs_imported} runs.`
+				`Imported tracker "${rep.tracker_slug}" from ${rep.source_dir}: ${rep.asks_imported} asks, ${rep.updates_imported} updates, ${rep.people_imported} people, ${rep.runs_imported} runs.`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -187,11 +191,11 @@
 	async function handleResetOli() {
 		busy = true;
 		try {
-			const rep = await oliService.resetOliData(dbPath);
+			const rep = await oliService.resetOliData(dbPath, selectedTrackerSlug);
 			confirmResetOli = false;
 			await refreshMeta();
 			setStatus(
-				`Reset Oli Tracker data (${rep.asks_deleted} asks, ${rep.updates_deleted} updates, ${rep.people_deleted} people cleared). Briefings & Yarvis config preserved.`
+				`Reset tracker "${selectedTrackerSlug}" data (${rep.asks_deleted} asks, ${rep.updates_deleted} updates, ${rep.runs_deleted} runs cleared). Other trackers, Briefings & Yarvis config preserved.`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -218,7 +222,7 @@
 		<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
 			{#each [
 				['Briefing Days', counts.briefing_days],
-				['Oli Asks', counts.oli_asks],
+				['Tracker Asks', counts.oli_asks],
 				['Watchlist', counts.watchlist_items],
 				['VIP Slack', counts.vip_slack_channels],
 				['Feedback', counts.feedback_items],
@@ -343,11 +347,28 @@
 		</div>
 	</div>
 
-	<!-- 3. Oli Ask Tracker Export / Import & Scoped Reset -->
+	<!-- 3. Ask Tracker Export / Import -->
 	<div class="rounded-lg bg-base-100/50 border border-base-content/10 p-3.5 flex flex-col gap-2.5">
-		<div class="text-xs font-semibold text-base-content flex items-center gap-1.5">
-			<Target class="w-3.5 h-3.5 text-secondary" />
-			<span>Oli Ask Tracker JSON Export / Import</span>
+		<div class="flex items-center justify-between gap-2 flex-wrap">
+			<div class="text-xs font-semibold text-base-content flex items-center gap-1.5">
+				<Target class="w-3.5 h-3.5 text-secondary" />
+				<span>Ask Tracker JSON Export / Import</span>
+			</div>
+			<label class="flex items-center gap-1.5 text-xs">
+				<span class="text-base-content/55">Tracker:</span>
+				<select
+					class="select select-xs select-bordered font-mono"
+					bind:value={selectedTrackerSlug}
+					onchange={() => (oliJsonPath = `~/.yarvis/${selectedTrackerSlug}-backup.json`)}
+				>
+					{#each trackers as tr (tr.slug)}
+						<option value={tr.slug}>{tr.display_name} ({tr.ask_count})</option>
+					{/each}
+					{#if trackers.length === 0}
+						<option value="oli">Oli Tracker</option>
+					{/if}
+				</select>
+			</label>
 		</div>
 		<div class="flex items-center gap-2 flex-wrap">
 			<input
@@ -434,15 +455,15 @@
 		{/if}
 	</div>
 
-	<!-- 5. Scoped Reset Oli Tracker Data -->
+	<!-- 5. Scoped Reset Selected Ask Tracker Data -->
 	<div class="rounded-lg bg-error/5 border border-error/20 p-3.5 flex items-center justify-between gap-3 flex-wrap">
 		<div>
 			<div class="text-xs font-semibold text-error flex items-center gap-1.5">
 				<AlertTriangle class="w-3.5 h-3.5" />
-				<span>Reset Oli Tracker Data (Keep Briefings &amp; Config)</span>
+				<span>Reset Selected Ask Tracker ({selectedTrackerSlug})</span>
 			</div>
 			<p class="text-[11px] text-base-content/60 mt-0.5">
-				Deletes all Oli asks, triage flags/notes, progress updates, people directory &amp; refresh run logs. Preserves Daily Briefings, Watchlist, VIP Slack, Rules, Feedback &amp; Claude Instructions.
+				Deletes asks, triage flags/notes, updates &amp; refresh runs for <strong>{selectedTrackerSlug}</strong> only. Preserves all other trackers, shared People directory, Daily Briefings, Watchlist &amp; Config.
 			</p>
 		</div>
 		{#if confirmResetOli}
@@ -453,7 +474,7 @@
 					disabled={busy}
 					onclick={() => void handleResetOli()}
 				>
-					Confirm Reset
+					Confirm Reset ({selectedTrackerSlug})
 				</button>
 				<button
 					type="button"
@@ -471,7 +492,7 @@
 				onclick={() => (confirmResetOli = true)}
 			>
 				<Trash2 class="w-3 h-3" />
-				<span>Reset Oli Data</span>
+				<span>Reset {selectedTrackerSlug}</span>
 			</button>
 		{/if}
 	</div>

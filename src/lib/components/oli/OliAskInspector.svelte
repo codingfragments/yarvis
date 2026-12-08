@@ -20,6 +20,7 @@
 		ask: OliAskRecord;
 		topicUpdates?: OliUpdateRecord[];
 		compact?: boolean;
+		principalLabel?: string;
 		onSetTriage: (input: OliSetAskTriageInput) => Promise<void>;
 		onPromoteToAction: (ask: OliAskRecord) => Promise<void>;
 		onSelectPerson?: (name: string) => void;
@@ -29,6 +30,7 @@
 		ask,
 		topicUpdates = [],
 		compact = false,
+		principalLabel = 'Oli',
 		onSetTriage,
 		onPromoteToAction,
 		onSelectPerson
@@ -133,7 +135,7 @@
 			deltaLabel: 'ask',
 			badgeLetter: 'O',
 			badgeClass: 'border-2 border-primary text-primary bg-base-100',
-			actor: `Oli ${ask.ask_type} to ${recipients}`,
+			actor: `${principalLabel} ${ask.ask_type} to ${recipients}`,
 			actorClickable: false,
 			text: '',
 			isOli: true
@@ -166,7 +168,7 @@
 				deltaLabel: d > 0 ? `+${d}d` : 'same day',
 				badgeLetter: 'O',
 				badgeClass: 'border-2 border-primary text-primary bg-base-100',
-				actor: 'Oli follow-up',
+				actor: `${principalLabel} follow-up`,
 				actorClickable: false,
 				text: fuText,
 				isOli: true
@@ -313,7 +315,7 @@
 					void updateTriage({ triage_state: ask.triage_state === 'mute' ? null : 'mute' })}
 			>
 				<BellOff class="w-3 h-3" />
-				<span>{ask.triage_state === 'mute' ? 'Muted' : 'Mute until Oli writes'}</span>
+				<span>{ask.triage_state === 'mute' ? 'Muted' : `Mute until ${principalLabel} writes`}</span>
 			</button>
 
 			<button
@@ -386,7 +388,7 @@
 	<!-- Oli's Quote Banner -->
 	{#if ask.quote}
 		<div class="rounded-lg bg-primary/10 border-l-3 border-primary px-3 py-2 text-xs text-base-content/90 leading-relaxed">
-			<span class="font-mono font-semibold text-primary mr-1.5">Oli:</span>
+			<span class="font-mono font-semibold text-primary mr-1.5">{principalLabel}:</span>
 			{ask.quote}
 		</div>
 	{/if}

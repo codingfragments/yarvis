@@ -51,6 +51,7 @@
 		topicTriageMap: Map<string, OliTopicTriageRecord>;
 		selectedAskId: string | null;
 		activeGroupFilter: string;
+		principalLabel?: string;
 		onSelectAsk: (askId: string) => void;
 		onJumpTopic: (topic: string) => void;
 		onSelectGroup: (group: string) => void;
@@ -62,6 +63,7 @@
 		topicTriageMap,
 		selectedAskId,
 		activeGroupFilter,
+		principalLabel = 'Oli',
 		onSelectAsk,
 		onJumpTopic,
 		onSelectGroup
@@ -300,7 +302,7 @@
 					owner: a.owner || a.owner_group,
 					isFollowup: true,
 					subject: a.subject,
-					detail: matchingNote || `Oli follow-up on "${a.subject}"`
+					detail: matchingNote || `${principalLabel} follow-up on "${a.subject}"`
 				});
 				if (fu > lane.lastTouchDate) lane.lastTouchDate = fu;
 				if (fu > lane.lastDate) lane.lastDate = fu;
@@ -557,7 +559,7 @@
 			<div>
 				<h2 class="text-sm font-semibold text-base-content">Activity Pulse &amp; Topic Swimlanes</h2>
 				<p class="text-xs text-base-content/55">
-					Weekly Oli asks vs team replies + active topic lifespans (click any lane to inspect its asks).
+					Weekly {principalLabel} asks vs team replies + active topic lifespans (click any lane to inspect its asks).
 				</p>
 			</div>
 
@@ -595,7 +597,7 @@
 			{/each}
 			<span class="inline-flex items-center gap-1">
 				<span class="w-2.5 h-2.5 rounded-full inline-block border-2" style:border-color={pal.mauve}></span>
-				Oli follow-up
+				{principalLabel} follow-up
 			</span>
 			<span class="inline-flex items-center gap-1">
 				<span class="w-1 h-3 rounded-xs inline-block" style:background={pal.teal}></span>
@@ -655,7 +657,7 @@
 					Weekly touches
 				</text>
 				<text x={LBL - 12} y={TOP + 30} font-size="10" font-weight="600" text-anchor="end" fill={pal.mauve}>
-					Oli asks / fu
+					{principalLabel} asks / fu
 				</text>
 				<text x={LBL - 12} y={TOP + 45} font-size="10" font-weight="600" text-anchor="end" fill={pal.teal}>
 					Team replies
@@ -675,7 +677,7 @@
 							setTip(
 								e,
 								`Week of ${wk.label}`,
-								`Oli touches: ${wk.oli} · Team replies & updates: ${wk.team}`
+								`${principalLabel} touches: ${wk.oli} · Team replies & updates: ${wk.team}`
 							)}
 						onmousemove={moveTip}
 						onmouseleave={() => (hoveredTip = null)}
@@ -814,8 +816,8 @@
 										setTip(
 											e,
 											touch.isFollowup
-												? `${fmtShortDate(touch.date)} · Oli follow-up`
-												: `${fmtShortDate(touch.date)} · Oli ask · ${touch.state.replace('_', ' ')} · ${touch.owner}`,
+												? `${fmtShortDate(touch.date)} · ${principalLabel} follow-up`
+												: `${fmtShortDate(touch.date)} · ${principalLabel} ask · ${touch.state.replace('_', ' ')} · ${touch.owner}`,
 											touch.detail,
 											touch.isFollowup ? touch.subject : 'Click dot to open Ask Inspector'
 										);

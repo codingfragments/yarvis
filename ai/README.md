@@ -51,18 +51,20 @@ Optional overrides:
 - `--db <path>` (default `~/.yarvis/yarvis.db`)
 - `--docs-dir <path>` (default `~/.yarvis/docs`)
 
-## 3. Build & Install the Skill Bundle
+## 3. Build & Install the Skill Bundles
 
 ```fish
 mise run skill:build
-# → ai/dist/daily-dashboard.skill  (Claude Desktop direct import)
-# → ai/dist/daily-dashboard.zip    (Claude Code / Cowork unzip)
+# → ai/dist/daily-dashboard.skill  & .zip
+# → ai/dist/ask-tracker.skill      & .zip  (Multi-Principal Executive Ask Trackers: Oli, Bharat, Alexis, Sesh, ...)
+# → ai/dist/oli-tracker.skill      & .zip  (backwards-compatible Oli alias)
 ```
 
-- **Claude Desktop:** Open **Customize → Skills → `+`** and import `ai/dist/daily-dashboard.skill` directly.
+- **Claude Desktop:** Open **Customize → Skills → `+`** and import `ai/dist/daily-dashboard.skill` and `ai/dist/ask-tracker.skill` directly.
 - **Claude Code / Cowork:**
   ```fish
   unzip -o ai/dist/daily-dashboard.zip -d ~/.claude/skills/
+  unzip -o ai/dist/ask-tracker.zip -d ~/.claude/skills/
   ```
 
 ## 4. Cutover Checklist (Exiting Mockup Data)

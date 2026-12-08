@@ -3,6 +3,39 @@ export type OliGroup = 'corpdev' | 'product' | 'eng' | 'sales' | 'other';
 export type OliPersonGroup = OliGroup | 'exec';
 export type OliTriageState = 'snooze' | 'mute' | 'answered';
 
+export interface AskTrackerRecord {
+	slug: string;
+	display_name: string;
+	person_name: string;
+	role_label: string;
+	email: string;
+	slack_user_id: string;
+	aliases: string[];
+	exclude_names: string[];
+	accent_color: string;
+	show_on_home: boolean;
+	sort_order: number;
+	active: boolean;
+	updated_at: string;
+	ask_count: number;
+	open_count: number;
+}
+
+export interface UpsertAskTrackerInput {
+	slug: string;
+	display_name: string;
+	person_name: string;
+	role_label?: string;
+	email?: string;
+	slack_user_id?: string;
+	aliases?: string[];
+	exclude_names?: string[];
+	accent_color?: string;
+	show_on_home?: boolean;
+	sort_order?: number;
+	active?: boolean;
+}
+
 export interface OliResponseItem {
 	who: string;
 	group?: string | null;
@@ -12,6 +45,7 @@ export interface OliResponseItem {
 
 export interface OliAskRecord {
 	seq_id: number;
+	tracker_slug: string;
 	id: string;
 	source: string;
 	source_id: string;
@@ -54,6 +88,7 @@ export interface OliAskRecord {
 }
 
 export interface OliTopicTriageRecord {
+	tracker_slug: string;
 	topic: string;
 	pinned: boolean;
 	muted: boolean;
@@ -64,6 +99,7 @@ export interface OliTopicTriageRecord {
 
 export interface OliUpdateRecord {
 	id: number;
+	tracker_slug: string;
 	dedup_key: string;
 	topic: string;
 	company: string | null;
@@ -88,6 +124,7 @@ export interface OliPersonRecord {
 
 export interface OliRunRecord {
 	id: number;
+	tracker_slug: string;
 	run_at: string;
 	kind: string;
 	added: number;
@@ -98,6 +135,8 @@ export interface OliRunRecord {
 }
 
 export interface OliDashboardState {
+	tracker_slug: string | null;
+	trackers: AskTrackerRecord[];
 	asks: OliAskRecord[];
 	topic_triage: OliTopicTriageRecord[];
 	updates: OliUpdateRecord[];
@@ -109,6 +148,7 @@ export interface OliDashboardState {
 }
 
 export interface OliImportReport {
+	tracker_slug: string;
 	source_dir: string;
 	asks_imported: number;
 	updates_imported: number;
@@ -118,6 +158,7 @@ export interface OliImportReport {
 }
 
 export interface OliExportReport {
+	tracker_slug: string;
 	export_path: string;
 	asks_count: number;
 	updates_count: number;
@@ -146,6 +187,7 @@ export interface DbDomainCounts {
 }
 
 export interface OliSetAskTriageInput {
+	tracker_slug?: string | null;
 	id: string;
 	triage_state?: OliTriageState | null;
 	triage_snooze_until?: string | null;
@@ -154,6 +196,7 @@ export interface OliSetAskTriageInput {
 }
 
 export interface OliSetTopicTriageInput {
+	tracker_slug?: string | null;
 	topic: string;
 	pinned?: boolean;
 	muted?: boolean;

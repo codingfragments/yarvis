@@ -223,7 +223,7 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
                 o.ask_date,
                 CASE WHEN o.topic != '' THEN o.topic || ' — ' || o.subject ELSE o.subject END,
                 TRIM(o.summary || ' ' || o.quote || ' ' || COALESCE(o.company, '') || ' ' || o.owner || ' ' || o.triage_note),
-                'oli ' || o.state || ' ' || o.owner_group || ' ' || o.theme
+                'tracker:' || o.tracker_slug || ' ' || o.state || ' ' || o.owner_group || ' ' || o.theme
              FROM oli_asks o",
             [],
         )?;
@@ -472,28 +472,36 @@ fn resolve_hit_metadata(
             Ok(("research".into(), sub, None, doc))
         }
         "oli_ask" => {
-            let row: Option<(String, String, String, Option<String>)> = conn
+            let row: Option<(String, String, String, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT state, owner, owner_group, url FROM oli_asks WHERE seq_id = ?1",
+                    "SELECT o.tracker_slug, o.state, o.owner, o.owner_group, o.url
+                     FROM oli_asks o WHERE o.seq_id = ?1",
                     params![entity_id],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
                 .optional()?;
-            let (sub, url) = match row {
-                Some((st, owner, grp, u)) => (
-                    format!(
-                        "Oli Ask · {st}{}",
+            let (tab, sub, url) = match row {
+                Some((slug, st, owner, grp, u)) => {
+                    let display: String = conn
+                        .query_row(
+                            "SELECT display_name FROM ask_trackers WHERE slug = ?1",
+                            params![slug],
+                            |r| r.get(0),
+                        )
+                        .unwrap_or_else(|_| format!("{slug} Ask"));
+                    let subtitle = format!(
+                        "{display} · {st}{}",
                         if owner.is_empty() {
                             format!(" · {grp}")
                         } else {
                             format!(" · {owner} ({grp})")
                         }
-                    ),
-                    u,
-                ),
-                None => ("Oli Ask".into(), None),
+                    );
+                    (format!("trackers/{slug}"), subtitle, u)
+                }
+                None => ("trackers".into(), "Ask Tracker".into(), None),
             };
-            Ok(("oli".into(), sub, url, None))
+            Ok((tab, sub, url, None))
         }
         _ => Ok(("summary".into(), entity_type.to_string(), None, None)),
     }

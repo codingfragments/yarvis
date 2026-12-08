@@ -26,8 +26,8 @@ use yarvis_core::docs::{
 use yarvis_core::doctor::run_doctor_with_sessions;
 use yarvis_core::instructions::{list_instructions, mark_instruction_applied};
 use yarvis_core::oli::{
-    get_oli_recheck, get_oli_status, list_oli_unknown_people, merge_oli_delta, set_oli_people,
-    OliPersonInput,
+    get_oli_recheck, get_oli_status, list_ask_trackers, list_oli_unknown_people, merge_oli_delta,
+    set_oli_people, update_ask_tracker_identity, OliPersonInput, DEFAULT_TRACKER_SLUG,
 };
 use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
@@ -1173,22 +1173,24 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "oli_get_recheck",
-            "description": "Single-call startup for the Oli Ask Tracker refresh skill (replaces `oli_tracker.cli recheck --json`). Returns cursors, window, live asks (and stale open/in_progress when include_stale=true for biweekly sweeps), Stefan's unseen triage notes, known_ids + aliases, existing_topics, and unknown_people.",
+            "description": "Backwards-compatible alias for ask_tracker_get_recheck (defaults tracker='oli'). Returns identity, cursors, window, live asks, unseen_notes, known_ids, existing_topics & unknown_people.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "include_stale": { "type": "boolean", "default": false, "description": "Set true on even-ISO-week Monday sweeps to include all stale open/in_progress asks." }
+                    "tracker": { "type": "string", "default": "oli" },
+                    "include_stale": { "type": "boolean", "default": false }
                 },
                 "additionalProperties": false
             }
         }),
         json!({
             "name": "oli_merge_delta",
-            "description": "Atomically merge an Oli Ask Tracker incremental or sweep delta into Yarvis SQLite (replaces `oli_tracker.cli merge`). Accepts kind ('incremental'|'sweep'), cursors, upserts[], patches[] (set, add_responses, add_followup_notes, add_aliases), updates[], and notes_seen[]. Preserves user triage state while waking snoozed/muted asks when Oli posts a new follow-up.",
+            "description": "Backwards-compatible alias for ask_tracker_merge_delta (defaults tracker='oli'). Atomically merges an incremental or sweep delta into Yarvis SQLite.",
             "inputSchema": {
                 "type": "object",
                 "required": ["delta"],
                 "properties": {
+                    "tracker": { "type": "string", "default": "oli" },
                     "delta": { "type": "object" }
                 },
                 "additionalProperties": false
@@ -1196,12 +1198,12 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "oli_list_unknown_people",
-            "description": "List names referenced in Oli asks or updates that do not yet have a group assignment in oli_people.",
+            "description": "List names referenced in any ask tracker that do not yet have a group assignment in the shared people directory.",
             "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
         }),
         json!({
             "name": "oli_set_people",
-            "description": "Batch-assign groups (corpdev|product|eng|sales|other|exec) and optional titles/basis to people in the Oli Ask Tracker directory.",
+            "description": "Batch-assign groups (corpdev|product|eng|sales|other|exec) and optional titles/basis/notes in the shared ask tracker people directory.",
             "inputSchema": {
                 "type": "object",
                 "required": ["people"],
@@ -1215,7 +1217,8 @@ fn tools_list() -> Value {
                                 "name": { "type": "string" },
                                 "group": { "type": "string", "enum": ["corpdev", "product", "eng", "sales", "other", "exec"] },
                                 "title": { "type": "string" },
-                                "basis": { "type": "string" }
+                                "basis": { "type": "string" },
+                                "notes": { "type": "string" }
                             }
                         }
                     }
@@ -1225,8 +1228,76 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "oli_get_status",
-            "description": "Show Oli Ask Tracker summary counts by state, cursors, unknown people count, unseen notes count, and last run metadata.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+            "description": "Show summary counts by state, cursors, unknown people, unseen notes, and last run for a tracker (defaults tracker='oli').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tracker": { "type": "string", "default": "oli" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_list",
+            "description": "List all configured Executive Ask Trackers (slug, display_name, person_name, role_label, email, slack_user_id, aliases, exclude_names, ask_count, open_count).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "active_only": { "type": "boolean", "default": true }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_get_recheck",
+            "description": "Single-call startup for any Executive Ask Tracker (oli, bharat, alexis, sesh, ...). Returns principal identity (person_name, email, slack_user_id, aliases, exclude_names), cursors, window, live asks, unseen_notes, known_ids, existing_topics & unknown_people.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["tracker"],
+                "properties": {
+                    "tracker": { "type": "string", "description": "Tracker slug (e.g. 'oli', 'bharat', 'alexis', 'sesh')" },
+                    "include_stale": { "type": "boolean", "default": false }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_merge_delta",
+            "description": "Atomically merge an incremental or sweep delta for a specific Executive Ask Tracker (oli, bharat, alexis, sesh, ...). Preserves user triage state while waking snoozed/muted asks when the principal posts a new follow-up.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["tracker", "delta"],
+                "properties": {
+                    "tracker": { "type": "string" },
+                    "delta": { "type": "object" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_get_status",
+            "description": "Show status counts, cursors, and last run for a specific Executive Ask Tracker (defaults to 'oli').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tracker": { "type": "string", "default": "oli" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_update_identity",
+            "description": "Cache a newly resolved email and/or Slack user ID (U...) onto an existing Executive Ask Tracker so future runs skip user lookup.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["tracker"],
+                "properties": {
+                    "tracker": { "type": "string" },
+                    "email": { "type": "string" },
+                    "slack_user_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
         }),
     ];
     json!({ "tools": tools })
@@ -1983,23 +2054,31 @@ pub fn handle_request_with_docs(
                             .and_then(|rec| text_result(&rec))
                     })
                 }
-                "oli_get_recheck" => {
+                "oli_get_recheck" | "ask_tracker_get_recheck" => {
+                    let tracker = args
+                        .get("tracker")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_TRACKER_SLUG);
                     let include_stale = args
                         .get("include_stale")
                         .and_then(Value::as_bool)
                         .unwrap_or(false);
                     open_and_migrate(db_path)
-                        .and_then(|c| get_oli_recheck(&c, include_stale))
-                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|c| get_oli_recheck(&c, tracker, include_stale))
+                        .map_err(|e| (-32602, e.to_string()))
                         .and_then(|rec| text_result(&rec))
                 }
-                "oli_merge_delta" => {
+                "oli_merge_delta" | "ask_tracker_merge_delta" => {
+                    let tracker = args
+                        .get("tracker")
+                        .and_then(Value::as_str)
+                        .unwrap_or(DEFAULT_TRACKER_SLUG);
                     let delta = args
                         .get("delta")
                         .ok_or_else(|| (-32602, "Missing required 'delta' object".to_string()));
                     delta.and_then(|d| {
                         open_and_migrate(db_path)
-                            .and_then(|c| merge_oli_delta(&c, d))
+                            .and_then(|c| merge_oli_delta(&c, tracker, d))
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|rep| text_result(&rep))
                     })
@@ -2020,10 +2099,37 @@ pub fn handle_request_with_docs(
                             .and_then(|saved| text_result(&json!({ "saved": saved })))
                     })
                 }
-                "oli_get_status" => open_and_migrate(db_path)
-                    .and_then(|c| get_oli_status(&c))
-                    .map_err(|e| (-32000, e.to_string()))
-                    .and_then(|st| text_result(&st)),
+                "oli_get_status" | "ask_tracker_get_status" => {
+                    let tracker = args.get("tracker").and_then(Value::as_str);
+                    open_and_migrate(db_path)
+                        .and_then(|c| get_oli_status(&c, tracker))
+                        .map_err(|e| (-32602, e.to_string()))
+                        .and_then(|st| text_result(&st))
+                }
+                "ask_tracker_list" => {
+                    let active_only = args
+                        .get("active_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    open_and_migrate(db_path)
+                        .and_then(|c| list_ask_trackers(&c, active_only))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|list| text_result(&list))
+                }
+                "ask_tracker_update_identity" => {
+                    let tracker = args
+                        .get("tracker")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| (-32602, "Missing required 'tracker'".to_string()));
+                    let email = args.get("email").and_then(Value::as_str);
+                    let slack_user_id = args.get("slack_user_id").and_then(Value::as_str);
+                    tracker.and_then(|slug| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| update_ask_tracker_identity(&c, slug, email, slack_user_id))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|rec| text_result(&rec))
+                    })
+                }
                 other => Err((-32601, format!("Unknown tool: {other}"))),
             }
         }
@@ -2908,6 +3014,131 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("\"reason\": \"new\""));
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+        let _ = std::fs::remove_dir_all(&docs_dir);
+    }
+
+    #[test]
+    fn mcp_multi_principal_ask_trackers_and_oli_aliases() {
+        let tmp = std::env::temp_dir().join(format!("yarvis_mcp_trackers_{}.db", std::process::id()));
+        let docs_dir =
+            std::env::temp_dir().join(format!("yarvis_mcp_trackers_docs_{}", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_dir_all(&docs_dir);
+        std::fs::create_dir_all(&docs_dir).unwrap();
+
+        // 1. ask_tracker_list returns pre-seeded principals
+        let list_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 80,
+                "method": "tools/call",
+                "params": { "name": "ask_tracker_list", "arguments": { "active_only": true } }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let list_txt = list_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(list_txt.contains("\"slug\": \"oli\""));
+        assert!(list_txt.contains("\"slug\": \"bharat\""));
+        assert!(list_txt.contains("\"slug\": \"alexis\""));
+        assert!(list_txt.contains("\"slug\": \"sesh\""));
+
+        // 2. ask_tracker_update_identity caches Slack ID on bharat
+        let id_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 81,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_tracker_update_identity",
+                    "arguments": { "tracker": "bharat", "slack_user_id": "U999BHARAT" }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(id_res["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("U999BHARAT"));
+
+        // 3. Merge ask into bharat via ask_tracker_merge_delta
+        let merge_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 82,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_tracker_merge_delta",
+                    "arguments": {
+                        "tracker": "bharat",
+                        "delta": {
+                            "kind": "incremental",
+                            "cursors": { "gmail": "2026-12-08" },
+                            "upserts": [
+                                {
+                                    "id": "g:bharat1#1",
+                                    "source": "gmail",
+                                    "subject": "Meticulous deck",
+                                    "topic": "Meticulous",
+                                    "theme": "M&A deal",
+                                    "date": "2026-12-08",
+                                    "type": "request",
+                                    "summary": "Bharat asked for updated Meticulous valuation comps.",
+                                    "owner": "Stefan Marx",
+                                    "group": "corpdev",
+                                    "state": "open",
+                                    "interest": "high"
+                                }
+                            ]
+                        }
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let merge_txt = merge_res["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(merge_txt.contains("\"added\": 1"));
+        assert!(merge_txt.contains("\"tracker_slug\": \"bharat\""));
+
+        // 4. ask_tracker_get_recheck(bharat) sees bharat's ask & identity; legacy oli_get_recheck stays isolated (0 live)
+        let b_rec = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 83,
+                "method": "tools/call",
+                "params": { "name": "ask_tracker_get_recheck", "arguments": { "tracker": "bharat" } }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let b_txt = b_rec["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(b_txt.contains("g:bharat1#1"));
+        assert!(b_txt.contains("U999BHARAT"));
+
+        let o_rec = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 84,
+                "method": "tools/call",
+                "params": { "name": "oli_get_recheck", "arguments": {} }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let o_txt = o_rec["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(!o_txt.contains("g:bharat1#1"));
+        assert!(o_txt.contains("U02R6K50W"));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));

@@ -66,6 +66,11 @@ const MIGRATIONS: &[(i64, &str, &str)] = &[
         "0012_oli_tracker",
         include_str!("../migrations/0012_oli_tracker.sql"),
     ),
+    (
+        13,
+        "0013_multi_ask_trackers",
+        include_str!("../migrations/0013_multi_ask_trackers.sql"),
+    ),
 ];
 
 pub fn default_data_dir() -> PathBuf {
@@ -266,12 +271,12 @@ mod tests {
         let conn = open_and_migrate(&db_file).unwrap();
         let v1 = migrate(&conn).unwrap();
         let v2 = migrate(&conn).unwrap();
-        assert_eq!(v1, 12);
-        assert_eq!(v2, 12);
+        assert_eq!(v1, 13);
+        assert_eq!(v2, 13);
 
         let status = db_status(&conn, &db_file).unwrap();
         assert_eq!(status.journal_mode.to_lowercase(), "wal");
-        assert_eq!(status.schema_version, 12);
+        assert_eq!(status.schema_version, 13);
         assert!(status.exists);
     }
 }
