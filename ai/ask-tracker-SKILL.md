@@ -1,6 +1,6 @@
 ---
 name: ask-tracker
-version: 3.0.0
+version: 3.0.1
 description: Refresh one or all Executive Ask Trackers (Oli, Bharat, Alexis, Sesh, or any principal configured in Yarvis Settings) directly into Yarvis SQLite via yarvis mcp. Covers Gmail, Slack, and Granola without legacy Python scripts or HTML builds.
 ---
 
@@ -128,10 +128,10 @@ User triage state (`triage_state`, `triage_pinned`, `triage_note`) is automatica
 ## Step 4: Classify Unknown People (Shared Directory)
 
 If `unknown_people` from Step 0 or newly added owners/responders have no group in the shared people directory:
-1. Call `oli_list_unknown_people()` to see remaining unassigned names across all trackers.
+1. Call `ask_tracker_list_unknown_people()` to see remaining unassigned names across all trackers.
 2. Assign groups (`corpdev` | `product` | `eng` | `sales` | `other` | `exec`) with optional title & basis via:
    ```json
-   oli_set_people({
+   ask_tracker_set_people({
      "people": [
        { "name": "Jane Doe", "group": "product", "title": "VP Product", "basis": "Slack profile" }
      ]
