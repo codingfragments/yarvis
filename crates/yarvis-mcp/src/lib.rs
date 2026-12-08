@@ -1172,72 +1172,6 @@ fn tools_list() -> Value {
             }
         }),
         json!({
-            "name": "oli_get_recheck",
-            "description": "Backwards-compatible alias for ask_tracker_get_recheck (defaults tracker='oli'). Returns identity, cursors, window, live asks, unseen_notes, known_ids, existing_topics & unknown_people.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "tracker": { "type": "string", "default": "oli" },
-                    "include_stale": { "type": "boolean", "default": false }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "oli_merge_delta",
-            "description": "Backwards-compatible alias for ask_tracker_merge_delta (defaults tracker='oli'). Atomically merges an incremental or sweep delta into Yarvis SQLite.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["delta"],
-                "properties": {
-                    "tracker": { "type": "string", "default": "oli" },
-                    "delta": { "type": "object" }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "oli_list_unknown_people",
-            "description": "List names referenced in any ask tracker that do not yet have a group assignment in the shared people directory.",
-            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
-        }),
-        json!({
-            "name": "oli_set_people",
-            "description": "Batch-assign groups (corpdev|product|eng|sales|other|exec) and optional titles/basis/notes in the shared ask tracker people directory.",
-            "inputSchema": {
-                "type": "object",
-                "required": ["people"],
-                "properties": {
-                    "people": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "required": ["name", "group"],
-                            "properties": {
-                                "name": { "type": "string" },
-                                "group": { "type": "string", "enum": ["corpdev", "product", "eng", "sales", "other", "exec"] },
-                                "title": { "type": "string" },
-                                "basis": { "type": "string" },
-                                "notes": { "type": "string" }
-                            }
-                        }
-                    }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
-            "name": "oli_get_status",
-            "description": "Show summary counts by state, cursors, unknown people, unseen notes, and last run for a tracker (defaults tracker='oli').",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "tracker": { "type": "string", "default": "oli" }
-                },
-                "additionalProperties": false
-            }
-        }),
-        json!({
             "name": "ask_tracker_list",
             "description": "List all configured Executive Ask Trackers (slug, display_name, person_name, role_label, email, slack_user_id, aliases, exclude_names, ask_count, open_count).",
             "inputSchema": {
@@ -1276,7 +1210,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "ask_tracker_get_status",
-            "description": "Show status counts, cursors, and last run for a specific Executive Ask Tracker (defaults to 'oli').",
+            "description": "Show status counts, cursors, unknown people count, unseen notes, and last run for a specific Executive Ask Tracker (defaults to 'oli').",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1295,6 +1229,36 @@ fn tools_list() -> Value {
                     "tracker": { "type": "string" },
                     "email": { "type": "string" },
                     "slack_user_id": { "type": "string" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "ask_tracker_list_unknown_people",
+            "description": "List names referenced across any Executive Ask Tracker that do not yet have a group assignment in the shared people directory.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "ask_tracker_set_people",
+            "description": "Batch-assign groups (corpdev|product|eng|sales|other|exec) and optional titles/basis/notes in the shared Executive Ask Tracker people directory.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["people"],
+                "properties": {
+                    "people": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "required": ["name", "group"],
+                            "properties": {
+                                "name": { "type": "string" },
+                                "group": { "type": "string", "enum": ["corpdev", "product", "eng", "sales", "other", "exec"] },
+                                "title": { "type": "string" },
+                                "basis": { "type": "string" },
+                                "notes": { "type": "string" }
+                            }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -2083,11 +2047,13 @@ pub fn handle_request_with_docs(
                             .and_then(|rep| text_result(&rep))
                     })
                 }
-                "oli_list_unknown_people" => open_and_migrate(db_path)
-                    .and_then(|c| list_oli_unknown_people(&c))
-                    .map_err(|e| (-32000, e.to_string()))
-                    .and_then(|ppl| text_result(&ppl)),
-                "oli_set_people" => {
+                "ask_tracker_list_unknown_people" | "oli_list_unknown_people" => {
+                    open_and_migrate(db_path)
+                        .and_then(|c| list_oli_unknown_people(&c))
+                        .map_err(|e| (-32000, e.to_string()))
+                        .and_then(|ppl| text_result(&ppl))
+                }
+                "ask_tracker_set_people" | "oli_set_people" => {
                     #[derive(serde::Deserialize)]
                     struct SetPeopleArgs {
                         people: Vec<OliPersonInput>,
@@ -3139,6 +3105,89 @@ mod tests {
         let o_txt = o_rec["result"]["content"][0]["text"].as_str().unwrap();
         assert!(!o_txt.contains("g:bharat1#1"));
         assert!(o_txt.contains("U02R6K50W"));
+
+        // 5. tools/list advertises uniform ask_tracker_* family and hides legacy oli_* aliases
+        let tools_res = handle_request_with_docs(
+            &json!({ "jsonrpc": "2.0", "id": 85, "method": "tools/list" }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let names: Vec<&str> = tools_res["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        for expected in [
+            "ask_tracker_list",
+            "ask_tracker_get_recheck",
+            "ask_tracker_merge_delta",
+            "ask_tracker_get_status",
+            "ask_tracker_update_identity",
+            "ask_tracker_list_unknown_people",
+            "ask_tracker_set_people",
+        ] {
+            assert!(names.contains(&expected), "missing {expected} in tools/list");
+        }
+        assert!(
+            !names.iter().any(|n| n.starts_with("oli_")),
+            "legacy oli_* aliases should not clutter tools/list"
+        );
+
+        // 6. ask_tracker_list_unknown_people & ask_tracker_set_people work (and legacy alias still routes)
+        let unk = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 86,
+                "method": "tools/call",
+                "params": { "name": "ask_tracker_list_unknown_people", "arguments": {} }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(unk["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Stefan Marx"));
+
+        let set_p = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 87,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_tracker_set_people",
+                    "arguments": {
+                        "people": [{ "name": "Stefan Marx", "group": "corpdev", "title": "VP CorpDev" }]
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(set_p["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("\"saved\": 1"));
+
+        let legacy_unk = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 88,
+                "method": "tools/call",
+                "params": { "name": "oli_list_unknown_people", "arguments": {} }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(!legacy_unk["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Stefan Marx"));
 
         let _ = std::fs::remove_file(&tmp);
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
