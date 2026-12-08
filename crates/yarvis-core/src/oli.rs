@@ -73,6 +73,8 @@ pub struct OliAskRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OliTopicTriageRecord {
     pub topic: String,
+    #[serde(default)]
+    pub pinned: bool,
     pub muted: bool,
     pub note: String,
     pub note_seen_at: Option<String>,
@@ -101,6 +103,8 @@ pub struct OliPersonRecord {
     pub owner_group: String,
     pub title: Option<String>,
     pub basis: Option<String>,
+    #[serde(default)]
+    pub notes: String,
     pub updated_at: String,
 }
 
@@ -227,6 +231,8 @@ pub struct OliSetAskTriageInput {
 pub struct OliSetTopicTriageInput {
     pub topic: String,
     #[serde(default)]
+    pub pinned: Option<bool>,
+    #[serde(default)]
     pub muted: Option<bool>,
     #[serde(default)]
     pub note: Option<String>,
@@ -240,6 +246,8 @@ pub struct OliPersonInput {
     pub title: Option<String>,
     #[serde(default)]
     pub basis: Option<String>,
+    #[serde(default)]
+    pub notes: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -891,12 +899,19 @@ pub fn import_oli_from_path<P: AsRef<Path>>(conn: &Connection, path: P) -> Resul
 
     for tt in &bundle.topic_triage {
         tx.execute(
-            "INSERT INTO oli_topic_triage (topic, muted, note, note_seen_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO oli_topic_triage (topic, pinned, muted, note, note_seen_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(topic) DO UPDATE SET
-                muted = excluded.muted, note = excluded.note,
+                pinned = excluded.pinned, muted = excluded.muted, note = excluded.note,
                 note_seen_at = excluded.note_seen_at, updated_at = excluded.updated_at",
-            params![tt.topic, if tt.muted { 1 } else { 0 }, tt.note, tt.note_seen_at, tt.updated_at],
+            params![
+                tt.topic,
+                if tt.pinned { 1 } else { 0 },
+                if tt.muted { 1 } else { 0 },
+                tt.note,
+                tt.note_seen_at,
+                tt.updated_at
+            ],
         )?;
         triage_imported += 1;
     }
@@ -916,12 +931,12 @@ pub fn import_oli_from_path<P: AsRef<Path>>(conn: &Connection, path: P) -> Resul
 
     for p in &bundle.people {
         tx.execute(
-            "INSERT INTO oli_people (name, owner_group, title, basis, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO oli_people (name, owner_group, title, basis, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(name) DO UPDATE SET
                 owner_group = excluded.owner_group, title = excluded.title,
-                basis = excluded.basis, updated_at = excluded.updated_at",
-            params![p.name, p.owner_group, p.title, p.basis, p.updated_at],
+                basis = excluded.basis, notes = excluded.notes, updated_at = excluded.updated_at",
+            params![p.name, p.owner_group, p.title, p.basis, p.notes, p.updated_at],
         )?;
         people_imported += 1;
     }
@@ -1017,15 +1032,17 @@ pub fn set_oli_people(conn: &Connection, people: &[OliPersonInput]) -> Result<us
         let name = p.name.trim();
         if name.is_empty() { continue; }
         let grp = normalize_people_group(&p.group)?;
+        let notes = p.notes.as_deref().map(str::trim);
         tx.execute(
-            "INSERT INTO oli_people (name, owner_group, title, basis, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO oli_people (name, owner_group, title, basis, notes, updated_at)
+             VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ''), ?6)
              ON CONFLICT(name) DO UPDATE SET
                 owner_group = excluded.owner_group,
                 title = COALESCE(excluded.title, oli_people.title),
                 basis = COALESCE(excluded.basis, oli_people.basis),
+                notes = CASE WHEN ?5 IS NULL THEN oli_people.notes ELSE ?5 END,
                 updated_at = excluded.updated_at",
-            params![name, grp, p.title.as_deref(), p.basis.as_deref(), now],
+            params![name, grp, p.title.as_deref(), p.basis.as_deref(), notes, now],
         )?;
         saved += 1;
     }
@@ -1100,20 +1117,24 @@ pub fn set_oli_topic_triage(
     }
     let existing: Option<OliTopicTriageRecord> = conn
         .query_row(
-            "SELECT topic, muted, note, note_seen_at, updated_at FROM oli_topic_triage WHERE topic = ?1",
+            "SELECT topic, pinned, muted, note, note_seen_at, updated_at FROM oli_topic_triage WHERE topic = ?1",
             params![topic],
             |r| {
                 Ok(OliTopicTriageRecord {
                     topic: r.get(0)?,
-                    muted: r.get::<_, i64>(1)? != 0,
-                    note: r.get(2)?,
-                    note_seen_at: r.get(3)?,
-                    updated_at: r.get(4)?,
+                    pinned: r.get::<_, i64>(1)? != 0,
+                    muted: r.get::<_, i64>(2)? != 0,
+                    note: r.get(3)?,
+                    note_seen_at: r.get(4)?,
+                    updated_at: r.get(5)?,
                 })
             },
         )
         .optional()?;
 
+    let pinned = input
+        .pinned
+        .unwrap_or_else(|| existing.as_ref().map(|e| e.pinned).unwrap_or(false));
     let muted = input
         .muted
         .unwrap_or_else(|| existing.as_ref().map(|e| e.muted).unwrap_or(false));
@@ -1135,16 +1156,24 @@ pub fn set_oli_topic_triage(
     };
     let now = now_utc();
     conn.execute(
-        "INSERT INTO oli_topic_triage (topic, muted, note, note_seen_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5)
+        "INSERT INTO oli_topic_triage (topic, pinned, muted, note, note_seen_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
          ON CONFLICT(topic) DO UPDATE SET
-            muted = excluded.muted, note = excluded.note,
+            pinned = excluded.pinned, muted = excluded.muted, note = excluded.note,
             note_seen_at = excluded.note_seen_at, updated_at = excluded.updated_at",
-        params![topic, if muted { 1 } else { 0 }, note, seen_at, now],
+        params![
+            topic,
+            if pinned { 1 } else { 0 },
+            if muted { 1 } else { 0 },
+            note,
+            seen_at,
+            now
+        ],
     )?;
 
     Ok(OliTopicTriageRecord {
         topic: topic.to_string(),
+        pinned,
         muted,
         note,
         note_seen_at: seen_at,
@@ -1587,16 +1616,17 @@ pub fn get_oli_dashboard_data(conn: &Connection) -> Result<OliDashboardState> {
     let asks = list_oli_asks(conn)?;
 
     let mut tt_stmt = conn.prepare(
-        "SELECT topic, muted, note, note_seen_at, updated_at FROM oli_topic_triage ORDER BY topic ASC",
+        "SELECT topic, pinned, muted, note, note_seen_at, updated_at FROM oli_topic_triage ORDER BY topic ASC",
     )?;
     let topic_triage = tt_stmt
         .query_map([], |r| {
             Ok(OliTopicTriageRecord {
                 topic: r.get(0)?,
-                muted: r.get::<_, i64>(1)? != 0,
-                note: r.get(2)?,
-                note_seen_at: r.get(3)?,
-                updated_at: r.get(4)?,
+                pinned: r.get::<_, i64>(1)? != 0,
+                muted: r.get::<_, i64>(2)? != 0,
+                note: r.get(3)?,
+                note_seen_at: r.get(4)?,
+                updated_at: r.get(5)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -1626,7 +1656,7 @@ pub fn get_oli_dashboard_data(conn: &Connection) -> Result<OliDashboardState> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
 
     let mut p_stmt = conn.prepare(
-        "SELECT name, owner_group, title, basis, updated_at FROM oli_people ORDER BY name ASC",
+        "SELECT name, owner_group, title, basis, notes, updated_at FROM oli_people ORDER BY name ASC",
     )?;
     let people = p_stmt
         .query_map([], |r| {
@@ -1635,7 +1665,8 @@ pub fn get_oli_dashboard_data(conn: &Connection) -> Result<OliDashboardState> {
                 owner_group: r.get(1)?,
                 title: r.get(2)?,
                 basis: r.get(3)?,
-                updated_at: r.get(4)?,
+                notes: r.get(4)?,
+                updated_at: r.get(5)?,
             })
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;

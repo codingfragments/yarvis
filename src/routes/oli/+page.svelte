@@ -5,6 +5,7 @@
 		BarChart3,
 		BellOff,
 		ExternalLink,
+		Filter,
 		Flame,
 		Layers,
 		MessageSquare,
@@ -24,30 +25,40 @@
 	import { isTauri, openUrl } from '$lib/services/tauri';
 	import OliAskInspector from '$lib/components/oli/OliAskInspector.svelte';
 	import OliOverviewPanel from '$lib/components/oli/OliOverviewPanel.svelte';
+	import OliPersonInspector from '$lib/components/oli/OliPersonInspector.svelte';
+	import OliTopicInspector from '$lib/components/oli/OliTopicInspector.svelte';
 	import OliTopicSparkline from '$lib/components/oli/OliTopicSparkline.svelte';
 	import type {
 		OliAskRecord,
 		OliDashboardState,
-		OliPersonGroup,
-		OliSetAskTriageInput
+		OliPersonInput,
+		OliSetAskTriageInput,
+		OliSetTopicTriageInput
 	} from '$lib/types/oli';
 
 	const settings = getSettingsStore();
 	const inTauri = isTauri();
 	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
 
-	type OliView = 'overview' | 'asks' | 'topics' | 'updates' | 'people';
+	type OliView = 'overview' | 'topics' | 'asks' | 'updates' | 'people';
+	type RailTarget =
+		| { kind: 'topic'; topic: string }
+		| { kind: 'ask'; askId: string }
+		| { kind: 'person'; name: string };
 
 	let stateData = $state<OliDashboardState | null>(null);
 	let loading = $state(false);
 	let importing = $state(false);
 	let error = $state<string | null>(null);
 	let view = $state<OliView>('overview');
-	let scopeGroup = $state<string>('all'); // Global scope across Overview + Asks + Topics
+	let scopeGroup = $state<string>('all');
 
-	// Filters
+	// Universal structured topic filter (independent of manual Search!)
+	let activeTopicFilters = $state<string[]>([]);
+
+	// Manual search & tab-specific filters (NEVER overwritten by clicks!)
 	let query = $state('');
-	let stateFilter = $state<string>('active'); // active | all | open | in_progress | answered | passed | fyi
+	let stateFilter = $state<string>('active');
 	let groupFilter = $state<string>('all');
 	let themeFilter = $state<string>('all');
 	let interestFilter = $state<string>('all');
@@ -55,16 +66,20 @@
 	let hasNoteOnly = $state(false);
 	let hideMutedSnoozed = $state(true);
 
-	let selectedAskId = $state<string | null>(null);
+	// Unified Master-Detail Right Rail (~50% default width, drag-resizable & collapsible)
+	let railTarget = $state<RailTarget | null>(null);
 	let railOpen = $state(false);
 
 	const RAIL_STORAGE_KEY = 'yarvis.oli.rightRailWidth';
-	const RAIL_DEFAULT_WIDTH = 420;
-	const RAIL_MIN_WIDTH = 280;
-	const RAIL_MAX_WIDTH = 960;
-
-	let railWidth = $state(RAIL_DEFAULT_WIDTH);
+	const RAIL_MIN_WIDTH = 320;
+	const RAIL_MAX_WIDTH = 980;
+	let railWidth = $state(560);
 	let railDragging = $state(false);
+
+	function defaultHalfWidth(): number {
+		if (typeof window === 'undefined') return 560;
+		return clampRailWidth(Math.floor(window.innerWidth * 0.48));
+	}
 
 	function clampRailWidth(raw: number): number {
 		const viewportCap =
@@ -109,20 +124,42 @@
 	}
 
 	function resetRailWidth() {
-		railWidth = clampRailWidth(RAIL_DEFAULT_WIDTH);
+		railWidth = defaultHalfWidth();
 		persistRailWidth(railWidth);
 	}
 
-	function selectAsk(id: string) {
-		selectedAskId = id;
+	function openTopicInRail(topic: string) {
+		railTarget = { kind: 'topic', topic };
+		railOpen = true;
+	}
+
+	function openAskInRail(askId: string) {
+		railTarget = { kind: 'ask', askId };
+		railOpen = true;
+	}
+
+	function openPersonInRail(name: string) {
+		railTarget = { kind: 'person', name };
 		railOpen = true;
 	}
 
 	function toggleRail() {
-		if (!railOpen && !selectedAskId && filteredAsks.length > 0) {
-			selectedAskId = filteredAsks[0].id;
+		if (!railOpen && !railTarget) {
+			if (topicSummaries.length > 0) {
+				railTarget = { kind: 'topic', topic: topicSummaries[0].topic };
+			} else if (filteredAsks.length > 0) {
+				railTarget = { kind: 'ask', askId: filteredAsks[0].id };
+			}
 		}
 		railOpen = !railOpen;
+	}
+
+	function toggleTopicFilter(topic: string) {
+		if (activeTopicFilters.includes(topic)) {
+			activeTopicFilters = activeTopicFilters.filter((t) => t !== topic);
+		} else {
+			activeTopicFilters = [...activeTopicFilters, topic];
+		}
 	}
 
 	async function loadState() {
@@ -143,9 +180,11 @@
 			const saved = Number(localStorage.getItem(RAIL_STORAGE_KEY));
 			if (Number.isFinite(saved) && saved >= RAIL_MIN_WIDTH) {
 				railWidth = clampRailWidth(saved);
+			} else {
+				railWidth = defaultHalfWidth();
 			}
 		} catch {
-			// Ignore storage errors
+			railWidth = defaultHalfWidth();
 		}
 
 		const onResize = () => {
@@ -166,45 +205,62 @@
 		};
 	});
 
-	const rawAsks = $derived(stateData?.asks ?? []);
-	const asks = $derived(
-		scopeGroup === 'all' ? rawAsks : rawAsks.filter((a) => a.owner_group === scopeGroup)
-	);
 	const sparkTodayIso = new Date().toISOString().slice(0, 10);
 	const sparkStartIso = new Date(Date.now() - 59 * 86_400_000).toISOString().slice(0, 10);
-	const updates = $derived(stateData?.updates ?? []);
+
+	const rawAsks = $derived(stateData?.asks ?? []);
+	const rawUpdates = $derived(stateData?.updates ?? []);
 	const people = $derived(stateData?.people ?? []);
 	const unknownPeople = $derived(stateData?.unknown_people ?? []);
 	const topicTriageMap = $derived(
 		new Map((stateData?.topic_triage ?? []).map((t) => [t.topic, t]))
 	);
+	const peopleMap = $derived(new Map(people.map((p) => [p.name.toLowerCase(), p])));
 	const lastRun = $derived(stateData?.runs[0] ?? null);
+
+	// Pinned topics for the universal cross-tab filter bar
+	const pinnedTopics = $derived(
+		(stateData?.topic_triage ?? [])
+			.filter((t) => t.pinned)
+			.map((t) => t.topic)
+			.sort((a, b) => a.localeCompare(b))
+	);
+
+	// Universal pills = pinned topics + any currently active non-pinned topic filters
+	const universalTopicPills = $derived.by(() => {
+		const set = new Set<string>(pinnedTopics);
+		for (const t of activeTopicFilters) set.add(t);
+		return Array.from(set);
+	});
+
+	const topicFilterSet = $derived(new Set(activeTopicFilters.map((t) => t.toLowerCase())));
+
+	// Scoped asks (Group Scope + Universal Pinned Topic Filter)
+	const scopedAsks = $derived.by(() => {
+		return rawAsks.filter((a) => {
+			if (scopeGroup !== 'all' && a.owner_group !== scopeGroup) return false;
+			if (topicFilterSet.size > 0 && !topicFilterSet.has((a.topic || '').toLowerCase())) {
+				return false;
+			}
+			return true;
+		});
+	});
+
+	// Scoped updates (Universal Pinned Topic Filter)
+	const scopedUpdates = $derived.by(() => {
+		if (topicFilterSet.size === 0) return rawUpdates;
+		return rawUpdates.filter((u) => topicFilterSet.has((u.topic || '').toLowerCase()));
+	});
 
 	const themes = $derived.by(() => {
 		const s = new Set<string>();
-		for (const a of asks) if (a.theme) s.add(a.theme);
+		for (const a of rawAsks) if (a.theme) s.add(a.theme);
 		return Array.from(s).sort();
-	});
-
-	const kpis = $derived.by(() => {
-		let open = 0;
-		let inProgress = 0;
-		let answered = 0;
-		let high = 0;
-		let pinned = 0;
-		for (const a of asks) {
-			if (a.state === 'open') open++;
-			else if (a.state === 'in_progress') inProgress++;
-			else if (a.state === 'answered') answered++;
-			if (a.interest === 'high' && (a.state === 'open' || a.state === 'in_progress')) high++;
-			if (a.triage_pinned) pinned++;
-		}
-		return { open, inProgress, answered, high, pinned, total: asks.length };
 	});
 
 	const filteredAsks = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		return asks.filter((a) => {
+		return scopedAsks.filter((a) => {
 			if (stateFilter === 'active') {
 				if (a.state !== 'open' && a.state !== 'in_progress') return false;
 			} else if (stateFilter !== 'all' && a.state !== stateFilter) {
@@ -227,23 +283,7 @@
 		});
 	});
 
-	const selectedAsk = $derived(
-		selectedAskId ? (asks.find((a) => a.id === selectedAskId) ?? null) : null
-	);
-
-	const selectedAskUpdates = $derived(
-		selectedAsk
-			? updates.filter(
-					(u) =>
-						(selectedAsk.topic && u.topic.toLowerCase() === selectedAsk.topic.toLowerCase()) ||
-						(selectedAsk.company &&
-							u.company &&
-							u.company.toLowerCase() === selectedAsk.company.toLowerCase())
-				)
-			: []
-	);
-
-	// Grouped Topics view
+	// Grouped Topics view (respects Group Scope + manual Search)
 	const topicSummaries = $derived.by(() => {
 		const q = query.trim().toLowerCase();
 		const map = new Map<
@@ -256,10 +296,13 @@
 				highCount: number;
 				latestDate: string;
 				updateCount: number;
+				pinned: boolean;
+				muted: boolean;
 			}
 		>();
-		for (const a of asks) {
+		for (const a of scopedAsks) {
 			const key = a.topic || '(Uncategorized)';
+			const tr = topicTriageMap.get(key);
 			let entry = map.get(key);
 			if (!entry) {
 				entry = {
@@ -269,7 +312,9 @@
 					inProgressCount: 0,
 					highCount: 0,
 					latestDate: a.last_activity || a.ask_date,
-					updateCount: 0
+					updateCount: 0,
+					pinned: Boolean(tr?.pinned),
+					muted: Boolean(tr?.muted)
 				};
 				map.set(key, entry);
 			}
@@ -280,7 +325,7 @@
 			const d = a.last_activity || a.ask_date;
 			if (d > entry.latestDate) entry.latestDate = d;
 		}
-		for (const u of updates) {
+		for (const u of scopedUpdates) {
 			const entry = map.get(u.topic);
 			if (entry) {
 				entry.updateCount++;
@@ -288,25 +333,104 @@
 			}
 		}
 		return Array.from(map.values())
-			.filter((t) => (!q || t.topic.toLowerCase().includes(q)))
-			.sort((a, b) => b.openCount + b.inProgressCount - (a.openCount + a.inProgressCount) || b.latestDate.localeCompare(a.latestDate));
+			.filter((t) => !q || t.topic.toLowerCase().includes(q))
+			.sort(
+				(a, b) =>
+					Number(b.pinned) - Number(a.pinned) ||
+					b.openCount + b.inProgressCount - (a.openCount + a.inProgressCount) ||
+					b.latestDate.localeCompare(a.latestDate)
+			);
 	});
 
 	const filteredUpdates = $derived.by(() => {
 		const q = query.trim().toLowerCase();
-		if (!q) return updates;
-		return updates.filter((u) =>
+		if (!q) return scopedUpdates;
+		return scopedUpdates.filter((u) =>
 			`${u.topic} ${u.company ?? ''} ${u.who} ${u.summary} ${u.source}`.toLowerCase().includes(q)
 		);
 	});
 
+	// People filtered by Universal Pinned Topic Filter + manual Search!
+	const involvedPeopleNames = $derived.by(() => {
+		if (topicFilterSet.size === 0 && scopeGroup === 'all') return null;
+		const s = new Set<string>();
+		for (const a of scopedAsks) {
+			if (a.owner) s.add(a.owner.toLowerCase());
+			for (const r of a.responses) if (r.who) s.add(r.who.toLowerCase());
+		}
+		for (const u of scopedUpdates) {
+			if (u.who) s.add(u.who.toLowerCase());
+		}
+		return s;
+	});
+
+	const filteredPeople = $derived.by(() => {
+		const q = query.trim().toLowerCase();
+		return people.filter((p) => {
+			if (involvedPeopleNames && !involvedPeopleNames.has(p.name.toLowerCase())) return false;
+			if (q && !`${p.name} ${p.title ?? ''} ${p.owner_group} ${p.notes}`.toLowerCase().includes(q)) {
+				return false;
+			}
+			return true;
+		});
+	});
+
 	const viewTabs = $derived([
 		{ key: 'overview' as OliView, label: 'Overview', icon: BarChart3, count: null as number | null },
-		{ key: 'asks' as OliView, label: 'Asks', icon: Target, count: filteredAsks.length },
 		{ key: 'topics' as OliView, label: 'Topics', icon: Layers, count: topicSummaries.length },
+		{ key: 'asks' as OliView, label: 'Asks', icon: Target, count: filteredAsks.length },
 		{ key: 'updates' as OliView, label: 'Updates', icon: MessageSquare, count: filteredUpdates.length },
-		{ key: 'people' as OliView, label: 'People', icon: Users, count: people.length + unknownPeople.length }
+		{ key: 'people' as OliView, label: 'People', icon: Users, count: filteredPeople.length + unknownPeople.length }
 	]);
+
+	// Active right-rail resolved entities
+	const inspectedAsk = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'ask') return null;
+		return rawAsks.find((a) => a.id === rt.askId) ?? null;
+	});
+	const inspectedAskUpdates = $derived(
+		inspectedAsk
+			? rawUpdates.filter(
+					(u) =>
+						(inspectedAsk.topic && u.topic.toLowerCase() === inspectedAsk.topic.toLowerCase()) ||
+						(inspectedAsk.company &&
+							u.company &&
+							u.company.toLowerCase() === inspectedAsk.company.toLowerCase())
+				)
+			: []
+	);
+	const inspectedTopicAsks = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'topic') return [];
+		return rawAsks.filter((a) => (a.topic || '(Uncategorized)') === rt.topic);
+	});
+	const inspectedTopicUpdates = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'topic') return [];
+		return rawUpdates.filter((u) => u.topic === rt.topic);
+	});
+	const inspectedPersonRecord = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'person') return null;
+		return peopleMap.get(rt.name.toLowerCase()) ?? null;
+	});
+	const inspectedPersonAsks = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'person') return [];
+		const targetLower = rt.name.toLowerCase();
+		return rawAsks.filter(
+			(a) =>
+				a.owner.toLowerCase() === targetLower ||
+				a.responses.some((r) => r.who.toLowerCase() === targetLower)
+		);
+	});
+	const inspectedPersonUpdates = $derived.by(() => {
+		const rt = railTarget;
+		if (rt?.kind !== 'person') return [];
+		const targetLower = rt.name.toLowerCase();
+		return rawUpdates.filter((u) => u.who.toLowerCase() === targetLower);
+	});
 
 	async function handleImportDefault() {
 		importing = true;
@@ -330,18 +454,18 @@
 		}
 	}
 
-	async function handleToggleTopicMute(topic: string, currentMuted: boolean) {
+	async function handleSetTopicTriage(input: OliSetTopicTriageInput) {
 		try {
-			await oliService.setOliTopicTriage(dbPath, { topic, muted: !currentMuted });
+			await oliService.setOliTopicTriage(dbPath, input);
 			await loadState();
 		} catch (e) {
 			error = String(e);
 		}
 	}
 
-	async function handleSetPersonGroup(name: string, group: OliPersonGroup) {
+	async function handleSavePerson(input: OliPersonInput) {
 		try {
-			await oliService.setOliPersonGroup(dbPath, { name, group });
+			await oliService.setOliPersonGroup(dbPath, input);
 			await loadState();
 		} catch (e) {
 			error = String(e);
@@ -353,6 +477,15 @@
 			title: `[Oli] ${ask.topic || ask.subject}`,
 			details: `${ask.summary}${ask.url ? `\n${ask.url}` : ''}`,
 			urgency: ask.interest === 'high' ? 'high' : 'normal',
+			due_date: null
+		});
+	}
+
+	async function handleCreateTodo(title: string, details: string) {
+		await v2Service.createAction(dbPath, {
+			title,
+			details,
+			urgency: 'normal',
 			due_date: null
 		});
 	}
@@ -375,7 +508,7 @@
 
 <div class="h-[calc(100vh-6rem)] flex flex-col px-4 w-full">
 	<!-- Header -->
-	<div class="shrink-0 flex items-center justify-between gap-3 py-3 border-b border-base-content/10 flex-wrap">
+	<div class="shrink-0 flex items-center justify-between gap-3 py-2.5 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-3">
 			<a href="/" class="btn btn-ghost btn-xs gap-1">
 				<ArrowLeft class="w-3.5 h-3.5" />
@@ -385,7 +518,7 @@
 				<h1 class="text-base font-semibold text-base-content flex items-center gap-2">
 					<Target class="w-4 h-4 text-primary" />
 					<span>Oli Ask Tracker</span>
-					<span class="text-xs font-mono text-base-content/45">({kpis.total})</span>
+					<span class="text-xs font-mono text-base-content/45">({scopedAsks.length})</span>
 				</h1>
 				{#if lastRun}
 					<p class="text-[11px] font-mono text-base-content/50">
@@ -396,7 +529,7 @@
 			</div>
 		</div>
 
-		<!-- Group Scope Switcher + Refresh -->
+		<!-- Global Group Scope + Refresh + Rail Toggle -->
 		<div class="flex items-center gap-2 flex-wrap">
 			<div class="join">
 				{#each [
@@ -428,11 +561,11 @@
 			</button>
 			<button
 				type="button"
-				class="btn btn-xs border gap-1.5 {railOpen && selectedAsk
+				class="btn btn-xs border gap-1.5 {railOpen && railTarget
 					? 'btn-neutral border-base-content/20'
 					: 'btn-ghost border-base-content/10 text-base-content/70'}"
 				onclick={toggleRail}
-				title={railOpen ? 'Close Ask Inspector rail' : 'Open Ask Inspector rail'}
+				title={railOpen ? 'Close Inspector rail' : 'Open Inspector rail'}
 			>
 				<PanelRight class="w-3.5 h-3.5" />
 				<span class="hidden sm:inline">Rail</span>
@@ -440,7 +573,7 @@
 		</div>
 	</div>
 
-	<!-- View Tabs + Search + Filters -->
+	<!-- View Tabs + Manual Search & Tab Filters -->
 	<div class="shrink-0 flex items-center justify-between gap-3 py-2 border-b border-base-content/10 flex-wrap">
 		<div class="flex items-center gap-1">
 			{#each viewTabs as tab (tab.key)}
@@ -465,9 +598,19 @@
 				<input
 					type="text"
 					class="grow text-xs"
-					placeholder="Search asks, topics, owners…"
+					placeholder="Manual search…"
 					bind:value={query}
 				/>
+				{#if query}
+					<button
+						type="button"
+						class="text-base-content/40 hover:text-base-content cursor-pointer"
+						onclick={() => (query = '')}
+						aria-label="Clear search"
+					>
+						<X class="w-3 h-3" />
+					</button>
+				{/if}
 			</label>
 
 			{#if view === 'asks'}
@@ -524,18 +667,54 @@
 		</div>
 	</div>
 
+	<!-- Universal Pinned Topic Filter Bar (applies across Overview, Topics, Asks, Updates & People!) -->
+	{#if universalTopicPills.length > 0}
+		<div class="shrink-0 flex items-center gap-1.5 py-1.5 border-b border-base-content/10 overflow-x-auto text-xs">
+			<span class="inline-flex items-center gap-1 text-[11px] font-mono text-base-content/45 shrink-0 mr-1">
+				<Filter class="w-3 h-3" />
+				<span>Topics:</span>
+			</span>
+			{#each universalTopicPills as topicName (topicName)}
+				{@const active = activeTopicFilters.includes(topicName)}
+				{@const isPinned = pinnedTopics.includes(topicName)}
+				<button
+					type="button"
+					class="btn btn-xs gap-1 rounded-full shrink-0 {active
+						? 'btn-primary'
+						: 'btn-ghost border border-base-content/15 text-base-content/75'}"
+					onclick={() => toggleTopicFilter(topicName)}
+				>
+					{#if isPinned}
+						<Pin class="w-2.5 h-2.5" />
+					{/if}
+					<span>{topicName}</span>
+				</button>
+			{/each}
+			{#if activeTopicFilters.length > 0}
+				<button
+					type="button"
+					class="btn btn-xs btn-ghost text-base-content/50 hover:text-error gap-1 ml-1 shrink-0"
+					onclick={() => (activeTopicFilters = [])}
+				>
+					<X class="w-3 h-3" />
+					<span>Clear</span>
+				</button>
+			{/if}
+		</div>
+	{/if}
+
 	{#if error}
 		<div class="mt-2 rounded-lg bg-error/10 border border-error/30 px-3 py-2 text-xs text-error">
 			{error}
 		</div>
 	{/if}
 
-	<!-- Empty state with 1-click importer -->
-	{#if !loading && asks.length === 0}
+	<!-- Empty state -->
+	{#if !loading && rawAsks.length === 0}
 		<div class="my-10 mx-auto max-w-lg rounded-xl bg-base-200/50 border border-base-content/10 p-6 flex flex-col gap-3 items-start">
 			<h2 class="text-sm font-semibold text-base-content">No Oli asks in SQLite yet</h2>
 			<p class="text-xs text-base-content/65 leading-relaxed">
-				Import your existing tracker state from <code class="font-mono">~/claude-chats/apps/oli-ask-tracker/state</code> (asks, updates, people, runs &amp; triage flags) into Yarvis SQLite in one click:
+				Import your existing tracker state from <code class="font-mono">~/claude-chats/apps/oli-ask-tracker/state</code> into Yarvis SQLite in one click:
 			</p>
 			<button
 				type="button"
@@ -548,28 +727,92 @@
 			</button>
 		</div>
 	{:else}
-		<!-- Main Workspace + Optional Right-Rail Ask Inspector -->
+		<!-- Main Canvas + Unified Resizable Right Rail (Topic | Ask | Person Inspector) -->
 		<div class="flex flex-1 min-h-0 overflow-hidden -mx-4">
 			<main class="flex-1 min-w-0 overflow-y-auto overscroll-contain px-4 py-3">
 				{#if view === 'overview'}
 					<OliOverviewPanel
-						{asks}
-						{updates}
+						asks={scopedAsks}
+						updates={scopedUpdates}
 						{topicTriageMap}
-						{selectedAskId}
-						activeGroupFilter={groupFilter}
-						onSelectAsk={(id) => selectAsk(id)}
-						onJumpTopic={(topic) => {
-							query = topic;
-							stateFilter = 'all';
-							view = 'asks';
-						}}
-						onSelectGroup={(g) => {
-							groupFilter = groupFilter === g ? 'all' : g;
-							stateFilter = 'active';
-							view = 'asks';
-						}}
+						selectedAskId={railTarget?.kind === 'ask' ? railTarget.askId : null}
+						activeGroupFilter={scopeGroup}
+						onSelectAsk={(id) => openAskInRail(id)}
+						onJumpTopic={(topic) => openTopicInRail(topic)}
+						onSelectGroup={(g) => (scopeGroup = scopeGroup === g ? 'all' : g)}
 					/>
+				{:else if view === 'topics'}
+					<div class="flex flex-col gap-2">
+						{#each topicSummaries as t (t.topic)}
+							{@const tr = topicTriageMap.get(t.topic)}
+							{@const tAsks = scopedAsks.filter((a) => (a.topic || '(Uncategorized)') === t.topic)}
+							{@const tUpds = scopedUpdates.filter((u) => u.topic === t.topic)}
+							{@const isSel = railOpen && railTarget?.kind === 'topic' && railTarget.topic === t.topic}
+							<!-- svelte-ignore a11y_click_events_have_key_events -->
+							<!-- svelte-ignore a11y_no_static_element_interactions -->
+							<div
+								onclick={() => openTopicInRail(t.topic)}
+								class="rounded-xl border px-3.5 py-2.5 flex items-center justify-between gap-3 transition-all cursor-pointer {isSel
+									? 'bg-primary/10 border-primary/50'
+									: 'bg-base-200/45 border-base-content/10 hover:border-base-content/25'} {t.muted ? 'opacity-55' : ''}"
+							>
+								<div class="min-w-0 flex-1 flex flex-col gap-1">
+									<div class="flex items-center gap-2 flex-wrap">
+										{#if t.pinned}
+											<Pin class="w-3 h-3 text-primary shrink-0" />
+										{/if}
+										<span class="text-sm font-semibold text-base-content truncate">{t.topic}</span>
+										{#if t.openCount > 0}
+											<span class="badge badge-xs badge-error badge-soft font-mono">{t.openCount} open</span>
+										{/if}
+										{#if t.inProgressCount > 0}
+											<span class="badge badge-xs badge-warning badge-soft font-mono">{t.inProgressCount} in prog</span>
+										{/if}
+										<span class="text-[11px] font-mono text-base-content/45">
+											{t.total} ask{t.total === 1 ? '' : 's'}{t.updateCount > 0 ? ` · ${t.updateCount} upd` : ''}
+										</span>
+									</div>
+									{#if tr?.note}
+										<p class="text-[11px] text-secondary truncate">Note: {tr.note}</p>
+									{/if}
+								</div>
+
+								<div class="flex items-center gap-2 shrink-0">
+									<OliTopicSparkline
+										asks={tAsks}
+										updates={tUpds}
+										startDateIso={sparkStartIso}
+										todayIso={sparkTodayIso}
+									/>
+									<span class="text-[11px] font-mono text-base-content/45 w-20 text-right">
+										{t.latestDate}
+									</span>
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost btn-square {t.pinned ? 'text-primary' : 'text-base-content/40 hover:text-primary'}"
+										title={t.pinned ? 'Unpin topic' : 'Pin topic to universal filter bar'}
+										onclick={(e) => {
+											e.stopPropagation();
+											void handleSetTopicTriage({ topic: t.topic, pinned: !t.pinned });
+										}}
+									>
+										<Pin class="w-3.5 h-3.5" />
+									</button>
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost btn-square {t.muted ? 'text-warning' : 'text-base-content/40 hover:text-warning'}"
+										title={t.muted ? 'Unmute topic' : 'Mute topic'}
+										onclick={(e) => {
+											e.stopPropagation();
+											void handleSetTopicTriage({ topic: t.topic, muted: !t.muted });
+										}}
+									>
+										<BellOff class="w-3.5 h-3.5" />
+									</button>
+								</div>
+							</div>
+						{/each}
+					</div>
 				{:else if view === 'asks'}
 					{#if filteredAsks.length === 0}
 						<div class="py-12 text-center text-xs text-base-content/50">
@@ -578,11 +821,11 @@
 					{:else}
 						<div class="flex flex-col gap-2">
 							{#each filteredAsks as ask (ask.id)}
-								{@const isSel = selectedAskId === ask.id}
+								{@const isSel = railOpen && railTarget?.kind === 'ask' && railTarget.askId === ask.id}
 								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 								<article
-									onclick={() => selectAsk(ask.id)}
+									onclick={() => openAskInRail(ask.id)}
 									class="rounded-xl border px-3.5 py-2.5 flex flex-col gap-1.5 transition-all cursor-pointer {isSel
 										? 'bg-primary/10 border-primary/50'
 										: 'bg-base-200/45 border-base-content/10 hover:border-base-content/25'}"
@@ -627,7 +870,17 @@
 
 									<div class="flex items-center justify-between gap-2 flex-wrap text-[11px] font-mono text-base-content/50 pt-0.5">
 										<div class="flex items-center gap-2 flex-wrap">
-											<span>{ask.owner || 'Unassigned'} ({ask.owner_group})</span>
+											{#if ask.owner}
+												<button
+													type="button"
+													class="hover:text-primary cursor-pointer"
+													onclick={(e) => { e.stopPropagation(); openPersonInRail(ask.owner); }}
+												>
+													{ask.owner} ({ask.owner_group})
+												</button>
+											{:else}
+												<span>Unassigned ({ask.owner_group})</span>
+											{/if}
 											<span>· {ask.theme}</span>
 											{#if ask.responses.length > 0}
 												<span>· {ask.responses.length} resp</span>
@@ -652,67 +905,27 @@
 							{/each}
 						</div>
 					{/if}
-				{:else if view === 'topics'}
-					<div class="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-2.5">
-						{#each topicSummaries as t (t.topic)}
-							{@const tr = topicTriageMap.get(t.topic)}
-							{@const tAsks = asks.filter((a) => (a.topic || '(Uncategorized)') === t.topic)}
-							{@const tUpds = updates.filter((u) => u.topic === t.topic)}
-							<div class="rounded-xl bg-base-200/45 border border-base-content/10 p-3 flex flex-col gap-2 {tr?.muted ? 'opacity-55' : ''}">
-								<div class="flex items-start justify-between gap-2">
-									<button
-										type="button"
-										class="text-sm font-semibold text-base-content hover:text-primary text-left cursor-pointer"
-										onclick={() => {
-											query = t.topic;
-											stateFilter = 'all';
-											view = 'asks';
-										}}
-									>
-										{t.topic}
-									</button>
-									<div class="flex items-center gap-1.5 shrink-0">
-										<OliTopicSparkline
-											asks={tAsks}
-											updates={tUpds}
-											startDateIso={sparkStartIso}
-											todayIso={sparkTodayIso}
-										/>
-										<button
-											type="button"
-											class="btn btn-xs btn-ghost text-base-content/50 hover:text-warning"
-											title={tr?.muted ? 'Unmute topic' : 'Mute topic'}
-											onclick={() => void handleToggleTopicMute(t.topic, Boolean(tr?.muted))}
-										>
-											<BellOff class="w-3 h-3" />
-										</button>
-									</div>
-								</div>
-								<div class="flex items-center gap-1.5 flex-wrap text-[11px] font-mono">
-									{#if t.openCount > 0}
-										<span class="badge badge-xs badge-error badge-soft">{t.openCount} open</span>
-									{/if}
-									{#if t.inProgressCount > 0}
-										<span class="badge badge-xs badge-warning badge-soft">{t.inProgressCount} in prog</span>
-									{/if}
-									<span class="badge badge-xs badge-ghost">{t.total} asks</span>
-									{#if t.updateCount > 0}
-										<span class="badge badge-xs badge-info badge-soft">{t.updateCount} updates</span>
-									{/if}
-									<span class="text-base-content/40 ml-auto">{t.latestDate}</span>
-								</div>
-							</div>
-						{/each}
-					</div>
 				{:else if view === 'updates'}
 					<div class="flex flex-col gap-2">
 						{#each filteredUpdates as u (u.id)}
 							<div class="rounded-xl bg-base-200/45 border border-base-content/10 px-3.5 py-2.5 flex flex-col gap-1">
 								<div class="flex items-center justify-between gap-2 text-xs">
-									<div class="flex items-center gap-2">
-										<span class="font-semibold text-base-content/95">{u.topic}</span>
+									<div class="flex items-center gap-2 flex-wrap">
+										<button
+											type="button"
+											class="font-semibold text-base-content/95 hover:text-primary cursor-pointer"
+											onclick={() => openTopicInRail(u.topic)}
+										>
+											{u.topic}
+										</button>
 										<span class="badge badge-xs badge-ghost font-mono">{u.source}</span>
-										<span class="text-base-content/55">{u.who} ({u.owner_group})</span>
+										<button
+											type="button"
+											class="text-base-content/60 hover:text-primary cursor-pointer"
+											onclick={() => openPersonInRail(u.who)}
+										>
+											{u.who} ({u.owner_group})
+										</button>
 									</div>
 									<div class="flex items-center gap-2 font-mono text-[11px] text-base-content/45">
 										<span>{u.update_date}</span>
@@ -732,69 +945,52 @@
 						{/each}
 					</div>
 				{:else if view === 'people'}
-					<div class="flex flex-col gap-4">
+					<div class="flex flex-col gap-3">
 						{#if unknownPeople.length > 0}
-							<div class="rounded-xl bg-warning/10 border border-warning/25 p-3.5 flex flex-col gap-2">
+							<div class="rounded-xl bg-warning/10 border border-warning/25 p-3 flex flex-col gap-2">
 								<div class="text-xs font-semibold text-warning">
-									Unassigned People ({unknownPeople.length})
+									Unassigned People ({unknownPeople.length}) — click to assign role &amp; inspect asks
 								</div>
-								<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
+								<div class="flex flex-wrap gap-1.5">
 									{#each unknownPeople as name (name)}
-										<div class="rounded-lg bg-base-100/80 border border-base-content/10 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
-											<span class="truncate font-medium">{name}</span>
-											<select
-												class="select select-xs select-bordered text-xs"
-												value=""
-												onchange={(e) => {
-													const val = e.currentTarget.value as OliPersonGroup;
-													if (val) void handleSetPersonGroup(name, val);
-												}}
-											>
-												<option value="" disabled>Assign…</option>
-												<option value="corpdev">corpdev</option>
-												<option value="product">product</option>
-												<option value="eng">eng</option>
-												<option value="sales">sales</option>
-												<option value="exec">exec</option>
-												<option value="other">other</option>
-											</select>
-										</div>
+										<button
+											type="button"
+											class="btn btn-xs btn-ghost border border-warning/30 text-xs"
+											onclick={() => openPersonInRail(name)}
+										>
+											{name}
+										</button>
 									{/each}
 								</div>
 							</div>
 						{/if}
 
-						<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2">
-							{#each people.filter((p) => !query.trim() || p.name.toLowerCase().includes(query.trim().toLowerCase())) as person (person.name)}
-								<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-3 py-2 flex items-center justify-between gap-2 text-xs">
+						<div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+							{#each filteredPeople as person (person.name)}
+								{@const isSel = railOpen && railTarget?.kind === 'person' && railTarget.name === person.name}
+								<button
+									type="button"
+									class="text-left rounded-lg border px-3 py-2 flex items-center justify-between gap-2 text-xs transition-colors cursor-pointer {isSel
+										? 'bg-primary/10 border-primary/50'
+										: 'bg-base-200/45 border-base-content/10 hover:border-base-content/25'}"
+									onclick={() => openPersonInRail(person.name)}
+								>
 									<div class="min-w-0">
 										<div class="font-medium text-base-content/90 truncate">{person.name}</div>
 										{#if person.title}
 											<div class="text-[11px] text-base-content/50 truncate">{person.title}</div>
 										{/if}
 									</div>
-									<select
-										class="select select-xs select-bordered font-mono text-xs shrink-0"
-										value={person.owner_group}
-										onchange={(e) =>
-											void handleSetPersonGroup(person.name, e.currentTarget.value as OliPersonGroup)}
-									>
-										<option value="corpdev">corpdev</option>
-										<option value="product">product</option>
-										<option value="eng">eng</option>
-										<option value="sales">sales</option>
-										<option value="exec">exec</option>
-										<option value="other">other</option>
-									</select>
-								</div>
+									<span class="badge badge-xs badge-ghost font-mono shrink-0">{person.owner_group}</span>
+								</button>
 							{/each}
 						</div>
 					</div>
 				{/if}
 			</main>
 
-			<!-- Resizable Collapsible Right-Rail Ask Detail Inspector -->
-			{#if railOpen && selectedAsk}
+			<!-- Unified Resizable Collapsible Right Rail (~50% default width: Topic | Ask | Person Inspector) -->
+			{#if railOpen && railTarget}
 				<aside
 					class="relative shrink-0 border-l border-base-content/10 bg-base-200/30 flex flex-col min-h-0"
 					style:width="{railWidth}px"
@@ -805,7 +1001,7 @@
 					<div
 						role="separator"
 						aria-orientation="vertical"
-						aria-label="Resize Ask Inspector"
+						aria-label="Resize Inspector rail"
 						aria-valuemin={RAIL_MIN_WIDTH}
 						aria-valuemax={RAIL_MAX_WIDTH}
 						aria-valuenow={railWidth}
@@ -813,7 +1009,7 @@
 						class="group absolute left-0 top-0 bottom-0 -ml-1 w-2.5 z-20 cursor-col-resize flex items-center justify-center focus:outline-none"
 						onpointerdown={startRailDrag}
 						ondblclick={resetRailWidth}
-						title="Drag to resize · Double-click to reset ({railWidth}px)"
+						title="Drag to resize · Double-click to reset (~50%)"
 					>
 						<div
 							class="w-0.5 h-full transition-colors {railDragging
@@ -824,7 +1020,13 @@
 
 					<div class="shrink-0 flex items-center justify-between gap-2 px-3.5 py-2 border-b border-base-content/10 bg-base-200/40">
 						<span class="text-xs font-mono uppercase tracking-wider text-base-content/50">
-							Ask Inspector
+							{#if railTarget.kind === 'topic'}
+								Topic Deep Dive
+							{:else if railTarget.kind === 'person'}
+								Person Inspector
+							{:else}
+								Ask Inspector
+							{/if}
 						</span>
 						<button
 							type="button"
@@ -838,12 +1040,40 @@
 					</div>
 
 					<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-						<OliAskInspector
-							ask={selectedAsk}
-							topicUpdates={selectedAskUpdates}
-							onSetTriage={handleSetAskTriage}
-							onPromoteToAction={handlePromoteToAction}
-						/>
+						{#if railTarget.kind === 'topic'}
+							<OliTopicInspector
+								topic={railTarget.topic}
+								asks={inspectedTopicAsks}
+								updates={inspectedTopicUpdates}
+								triage={topicTriageMap.get(railTarget.topic) ?? null}
+								isTopicFiltered={activeTopicFilters.includes(railTarget.topic)}
+								{sparkStartIso}
+								{sparkTodayIso}
+								onToggleTopicFilter={toggleTopicFilter}
+								onSetTopicTriage={handleSetTopicTriage}
+								onSetAskTriage={handleSetAskTriage}
+								onPromoteToAction={handlePromoteToAction}
+								onSelectPerson={(name) => openPersonInRail(name)}
+							/>
+						{:else if railTarget.kind === 'person'}
+							<OliPersonInspector
+								personName={railTarget.name}
+								record={inspectedPersonRecord}
+								asks={inspectedPersonAsks}
+								updates={inspectedPersonUpdates}
+								onSavePerson={handleSavePerson}
+								onSelectAsk={(id) => openAskInRail(id)}
+								onCreateTodo={handleCreateTodo}
+							/>
+						{:else if inspectedAsk}
+							<OliAskInspector
+								ask={inspectedAsk}
+								topicUpdates={inspectedAskUpdates}
+								onSetTriage={handleSetAskTriage}
+								onPromoteToAction={handlePromoteToAction}
+								onSelectPerson={(name) => openPersonInRail(name)}
+							/>
+						{/if}
 					</div>
 				</aside>
 			{/if}

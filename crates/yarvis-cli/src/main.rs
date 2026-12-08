@@ -1844,6 +1844,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             group: group.clone(),
                             title,
                             basis,
+                            notes: None,
                         }],
                     )?;
                     println!("Set '{name}' -> {group}");

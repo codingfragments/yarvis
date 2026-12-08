@@ -5,13 +5,9 @@
 		CheckCircle2,
 		Clock,
 		ExternalLink,
-		Flame,
-		MessageSquare,
 		Pin,
 		Plus,
-		Quote,
-		RotateCcw,
-		StickyNote
+		RotateCcw
 	} from 'lucide-svelte';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
@@ -22,12 +18,24 @@
 
 	interface Props {
 		ask: OliAskRecord;
-		topicUpdates: OliUpdateRecord[];
+		topicUpdates?: OliUpdateRecord[];
+		compact?: boolean;
 		onSetTriage: (input: OliSetAskTriageInput) => Promise<void>;
 		onPromoteToAction: (ask: OliAskRecord) => Promise<void>;
+		onSelectPerson?: (name: string) => void;
 	}
 
-	let { ask, topicUpdates, onSetTriage, onPromoteToAction }: Props = $props();
+	let {
+		ask,
+		topicUpdates = [],
+		compact = false,
+		onSetTriage,
+		onPromoteToAction,
+		onSelectPerson
+	}: Props = $props();
+
+	const DAY = 86_400_000;
+	const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 	let draftNote = $state('');
 	let savingTriage = $state(false);
@@ -38,6 +46,46 @@
 		draftNote = ask.triage_note || '';
 		promotedFlash = false;
 	});
+
+	function parseMs(d: string): number {
+		const ms = Date.parse(d + 'T12:00:00Z');
+		return Number.isNaN(ms) ? Date.now() : ms;
+	}
+
+	function fmtShort(d: string): string {
+		const p = d.split('-');
+		if (p.length !== 3) return d;
+		const m = Number(p[1]) - 1;
+		const day = Number(p[2]);
+		return m >= 0 && m <= 11 && !Number.isNaN(day) ? `${MONTHS[m]} ${day}` : d;
+	}
+
+	function daysSince(d: string): number {
+		return Math.max(0, Math.round((Date.now() - parseMs(d)) / DAY));
+	}
+
+	function deltaDays(baseIso: string, targetIso: string): number {
+		return Math.max(0, Math.round((parseMs(targetIso) - parseMs(baseIso)) / DAY));
+	}
+
+	function snoozeDaysDate(n: number): string {
+		return new Date(Date.now() + n * DAY).toISOString().slice(0, 10);
+	}
+
+	function groupMeta(g: string): { letter: string; cls: string; label: string } {
+		switch (g) {
+			case 'corpdev':
+				return { letter: 'C', cls: 'bg-info text-info-content', label: 'Corp Dev' };
+			case 'product':
+				return { letter: 'P', cls: 'bg-secondary text-secondary-content', label: 'Product' };
+			case 'eng':
+				return { letter: 'E', cls: 'bg-accent text-accent-content', label: 'Engineering' };
+			case 'sales':
+				return { letter: 'S', cls: 'bg-warning text-warning-content', label: 'Sales' };
+			default:
+				return { letter: 'O', cls: 'bg-neutral text-neutral-content', label: 'Other' };
+		}
+	}
 
 	function stateBadgeClass(st: string): string {
 		switch (st) {
@@ -54,10 +102,103 @@
 		}
 	}
 
-	function snooze7DaysDate(): string {
-		const d = new Date(Date.now() + 7 * 86400 * 1000);
-		return d.toISOString().slice(0, 10);
+	const loopGroups = $derived.by(() => {
+		const order = ['corpdev', 'product', 'eng', 'sales', 'other'];
+		const set = new Set<string>();
+		if (ask.owner_group) set.add(ask.owner_group);
+		for (const r of ask.responses) {
+			if (r.group) set.add(r.group);
+		}
+		return order.filter((g) => set.has(g));
+	});
+
+	interface TimelineEntry {
+		date: string;
+		deltaLabel: string;
+		badgeLetter: string;
+		badgeClass: string;
+		actor: string;
+		actorClickable: boolean;
+		text: string;
+		isOli: boolean;
 	}
+
+	const timeline = $derived.by(() => {
+		const entries: TimelineEntry[] = [];
+
+		// 1. Original ask entry
+		const recipients = ask.to.length > 0 ? ask.to.join(', ') : ask.owner || 'team';
+		entries.push({
+			date: ask.ask_date,
+			deltaLabel: 'ask',
+			badgeLetter: 'O',
+			badgeClass: 'border-2 border-primary text-primary bg-base-100',
+			actor: `Oli ${ask.ask_type} to ${recipients}`,
+			actorClickable: false,
+			text: '',
+			isOli: true
+		});
+
+		// 2. Team responses
+		for (const r of ask.responses) {
+			const gm = groupMeta(r.group || ask.owner_group);
+			const d = deltaDays(ask.ask_date, r.date);
+			entries.push({
+				date: r.date,
+				deltaLabel: d > 0 ? `+${d}d` : 'same day',
+				badgeLetter: gm.letter,
+				badgeClass: gm.cls,
+				actor: r.who,
+				actorClickable: true,
+				text: r.summary,
+				isOli: false
+			});
+		}
+
+		// 3. Oli follow-ups (interleaved chronologically!)
+		for (const note of ask.followup_notes) {
+			const m = note.match(/^(\d{4}-\d{2}-\d{2}):?\s*(.*)$/);
+			const fuDate = m ? m[1] : ask.last_activity || ask.ask_date;
+			const fuText = m ? m[2] : note;
+			const d = deltaDays(ask.ask_date, fuDate);
+			entries.push({
+				date: fuDate,
+				deltaLabel: d > 0 ? `+${d}d` : 'same day',
+				badgeLetter: 'O',
+				badgeClass: 'border-2 border-primary text-primary bg-base-100',
+				actor: 'Oli follow-up',
+				actorClickable: false,
+				text: fuText,
+				isOli: true
+			});
+		}
+
+		// Sort chronologically (keeping original ask first on same day)
+		entries.sort((a, b) => {
+			const cmp = a.date.localeCompare(b.date);
+			if (cmp !== 0) return cmp;
+			if (a.deltaLabel === 'ask') return -1;
+			if (b.deltaLabel === 'ask') return 1;
+			return a.isOli === b.isOli ? 0 : a.isOli ? -1 : 1;
+		});
+
+		return entries;
+	});
+
+	const stateLogText = $derived.by(() => {
+		const parts: string[] = [];
+		for (const h of ask.history) {
+			if (!h || typeof h !== 'object') continue;
+			const obj = h as Record<string, unknown>;
+			const at = String(obj.at ?? obj.date ?? '').slice(0, 10);
+			const from = String(obj.from ?? '').replace('_', ' ');
+			const to = String(obj.to ?? '').replace('_', ' ');
+			if (from && to) {
+				parts.push(`${at ? fmtShort(at) + ': ' : ''}${from} → ${to}`);
+			}
+		}
+		return parts.join(' · ');
+	});
 
 	async function updateTriage(patch: Omit<OliSetAskTriageInput, 'id'>) {
 		savingTriage = true;
@@ -66,10 +207,6 @@
 		} finally {
 			savingTriage = false;
 		}
-	}
-
-	async function saveNote() {
-		await updateTriage({ triage_note: draftNote });
 	}
 
 	async function handlePromote() {
@@ -84,57 +221,58 @@
 	}
 </script>
 
-<div class="flex flex-col gap-3.5 p-3.5">
-	<!-- Header -->
-	<div class="flex flex-col gap-2 pb-3 border-b border-base-content/10">
-		<div class="flex items-center justify-between gap-2 flex-wrap">
+<div class="flex flex-col gap-3.5 {compact ? 'p-3' : 'p-4'}">
+	<!-- Top Row: Date + Subject + Owner/Loop + State/Idle -->
+	<div class="flex items-start justify-between gap-3 flex-wrap pb-3 border-b border-base-content/10">
+		<div class="min-w-0 flex-1 flex flex-col gap-1">
 			<div class="flex items-center gap-1.5 flex-wrap">
-				<span class="badge badge-xs font-mono {stateBadgeClass(ask.state)}">
-					{ask.state.replace('_', ' ')}
+				<span class="text-xs font-mono text-base-content/55">
+					{fmtShort(ask.ask_date)} · {daysSince(ask.ask_date)}d ago
 				</span>
-				{#if ask.interest === 'high'}
-					<span class="badge badge-xs badge-warning gap-0.5">
-						<Flame class="w-2.5 h-2.5" />
-						high
-					</span>
-				{/if}
-				<span class="badge badge-xs badge-ghost font-mono">{ask.owner_group}</span>
+				<span class="badge badge-xs badge-ghost uppercase font-mono">{ask.ask_type}</span>
 				<span class="badge badge-xs badge-ghost">{ask.theme}</span>
 			</div>
-
-			{#if ask.url}
-				<button
-					type="button"
-					class="btn btn-xs btn-primary gap-1"
-					onclick={() => void openUrl(ask.url)}
-				>
-					<ExternalLink class="w-3 h-3" />
-					<span>{ask.source === 'slack' ? 'Slack' : 'Gmail'}</span>
-				</button>
+			<h3 class="text-sm font-semibold text-base-content leading-snug">
+				{ask.topic || ask.subject}
+			</h3>
+			{#if ask.summary}
+				<p class="text-xs text-base-content/75 leading-relaxed">{ask.summary}</p>
 			{/if}
 		</div>
 
-		<h3 class="text-sm font-semibold text-base-content leading-snug">
-			{ask.topic || ask.subject}
-		</h3>
-		{#if ask.subject && ask.subject !== ask.topic}
-			<div class="text-xs text-base-content/60">{ask.subject}</div>
-		{/if}
-
-		<div class="text-[11px] font-mono text-base-content/50 flex items-center gap-2 flex-wrap">
-			<span>asked {ask.ask_date}</span>
+		<div class="flex flex-col items-end gap-1 shrink-0 text-right">
+			<span class="badge badge-sm font-mono {stateBadgeClass(ask.state)}">
+				{ask.state.replace('_', ' ')}
+			</span>
 			{#if ask.owner}
-				<span>· owner: <strong class="text-base-content/80">{ask.owner}</strong></span>
+				<button
+					type="button"
+					class="text-xs font-medium text-base-content/85 hover:text-primary cursor-pointer"
+					onclick={() => onSelectPerson?.(ask.owner)}
+				>
+					{ask.owner}
+				</button>
 			{/if}
-			{#if ask.first_response_days !== null}
-				<span>· 1st resp: {ask.first_response_days}d</span>
-			{/if}
-			<span class="text-base-content/35">{ask.id}</span>
+			<div class="flex items-center gap-1 text-[10px] font-mono text-base-content/50">
+				<span>LOOP</span>
+				{#each loopGroups as lg}
+					{@const gm = groupMeta(lg)}
+					<span class="w-4 h-4 rounded text-[10px] font-bold inline-flex items-center justify-center {gm.cls}">
+						{gm.letter}
+					</span>
+				{/each}
+			</div>
+			<div class="text-[11px] font-mono text-base-content/45">
+				idle {daysSince(ask.last_activity || ask.ask_date)}d
+				{#if ask.first_response_days !== null}
+					· 1st reply +{ask.first_response_days}d
+				{/if}
+			</div>
 		</div>
 	</div>
 
-	<!-- Triage Controls Bar -->
-	<section class="flex flex-col gap-2">
+	<!-- Triage Box (Pin / Snooze 7d / Snooze 30d / Mute / Answered / Note) -->
+	<section class="rounded-xl bg-base-200/55 border border-base-content/10 p-3 flex flex-col gap-2.5">
 		<div class="flex items-center gap-1.5 flex-wrap">
 			<button
 				type="button"
@@ -151,14 +289,20 @@
 				class="btn btn-xs gap-1 {ask.triage_state === 'snooze' ? 'btn-warning' : 'btn-ghost border border-base-content/15'}"
 				disabled={savingTriage}
 				onclick={() =>
-					void updateTriage(
-						ask.triage_state === 'snooze'
-							? { triage_state: null, triage_snooze_until: null }
-							: { triage_state: 'snooze', triage_snooze_until: snooze7DaysDate() }
-					)}
+					void updateTriage({ triage_state: 'snooze', triage_snooze_until: snoozeDaysDate(7) })}
 			>
 				<Clock class="w-3 h-3" />
-				<span>{ask.triage_state === 'snooze' ? `Snoozed (${ask.triage_snooze_until ?? '7d'})` : 'Snooze 7d'}</span>
+				<span>Snooze 7d</span>
+			</button>
+
+			<button
+				type="button"
+				class="btn btn-xs gap-1 btn-ghost border border-base-content/15"
+				disabled={savingTriage}
+				onclick={() =>
+					void updateTriage({ triage_state: 'snooze', triage_snooze_until: snoozeDaysDate(30) })}
+			>
+				<span>Snooze 30d</span>
 			</button>
 
 			<button
@@ -169,7 +313,7 @@
 					void updateTriage({ triage_state: ask.triage_state === 'mute' ? null : 'mute' })}
 			>
 				<BellOff class="w-3 h-3" />
-				<span>{ask.triage_state === 'mute' ? 'Muted' : 'Mute'}</span>
+				<span>{ask.triage_state === 'mute' ? 'Muted' : 'Mute until Oli writes'}</span>
 			</button>
 
 			<button
@@ -182,7 +326,7 @@
 					})}
 			>
 				<CheckCircle2 class="w-3 h-3" />
-				<span>Answered</span>
+				<span>Mark answered</span>
 			</button>
 
 			{#if ask.triage_state}
@@ -198,123 +342,136 @@
 			{/if}
 		</div>
 
-		<!-- Promote to Dashboard Todos -->
-		<button
-			type="button"
-			class="btn btn-xs btn-outline gap-1.5 self-start"
-			disabled={promoting}
-			onclick={() => void handlePromote()}
-		>
-			{#if promotedFlash}
-				<Check class="w-3 h-3 text-success" />
-				<span class="text-success">Added to Dashboard Todos!</span>
-			{:else}
-				<Plus class="w-3 h-3" />
-				<span>Add to Dashboard Todos</span>
-			{/if}
-		</button>
+		<div class="flex flex-col gap-1">
+			<div class="flex items-center justify-between text-[10px] uppercase tracking-wider font-semibold text-base-content/45">
+				<span>Note for the next refresh</span>
+				{#if ask.triage_note && ask.triage_note_seen_at}
+					<span class="text-success font-mono normal-case">seen by refresh</span>
+				{:else if ask.triage_note}
+					<span class="text-warning font-mono normal-case">pending refresh</span>
+				{/if}
+			</div>
+			<textarea
+				class="textarea textarea-bordered textarea-xs w-full text-xs leading-snug min-h-[46px]"
+				placeholder="e.g. answered in person by Gabriel, or: belongs to Scuba"
+				bind:value={draftNote}
+			></textarea>
+			<div class="flex items-center justify-between gap-2 pt-0.5">
+				<button
+					type="button"
+					class="btn btn-xs btn-outline gap-1"
+					disabled={promoting}
+					onclick={() => void handlePromote()}
+				>
+					{#if promotedFlash}
+						<Check class="w-3 h-3 text-success" />
+						<span class="text-success">Added to Todos</span>
+					{:else}
+						<Plus class="w-3 h-3" />
+						<span>+ Add Dashboard Todo</span>
+					{/if}
+				</button>
+				<button
+					type="button"
+					class="btn btn-xs btn-secondary"
+					disabled={savingTriage || draftNote.trim() === (ask.triage_note || '').trim()}
+					onclick={() => void updateTriage({ triage_note: draftNote })}
+				>
+					Save note
+				</button>
+			</div>
+		</div>
 	</section>
 
-	<!-- Oli's Quote & Summary -->
+	<!-- Oli's Quote Banner -->
 	{#if ask.quote}
-		<blockquote class="rounded-lg bg-primary/10 border-l-2 border-primary px-3 py-2 text-xs text-base-content/90 italic leading-relaxed">
-			<Quote class="w-3 h-3 text-primary inline mr-1 -mt-0.5" />
+		<div class="rounded-lg bg-primary/10 border-l-3 border-primary px-3 py-2 text-xs text-base-content/90 leading-relaxed">
+			<span class="font-mono font-semibold text-primary mr-1.5">Oli:</span>
 			{ask.quote}
-		</blockquote>
-	{/if}
-
-	{#if ask.summary}
-		<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-line">{ask.summary}</p>
-	{/if}
-
-	{#if ask.next_step}
-		<div class="rounded-lg bg-warning/10 border border-warning/25 px-3 py-2 text-xs text-warning font-medium">
-			Next: {ask.next_step}
 		</div>
 	{/if}
 
-	<!-- Stefan's Note for Next Refresh -->
-	<section class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10">
-		<div class="flex items-center justify-between">
-			<h4 class="text-xs uppercase tracking-wider font-semibold text-base-content/55 flex items-center gap-1.5">
-				<StickyNote class="w-3.5 h-3.5 text-secondary" />
-				<span>Note for Next Refresh</span>
-			</h4>
-			{#if ask.triage_note && ask.triage_note_seen_at}
-				<span class="text-[10px] font-mono text-success">seen by refresh</span>
-			{:else if ask.triage_note}
-				<span class="text-[10px] font-mono text-warning">pending next refresh</span>
-			{/if}
-		</div>
-		<textarea
-			class="textarea textarea-bordered textarea-xs w-full text-xs leading-snug min-h-[56px]"
-			placeholder="Correction or status note for the next Mon/Thu refresh (e.g. 'Answered live by Gabriel')…"
-			bind:value={draftNote}
-		></textarea>
-		{#if draftNote.trim() !== (ask.triage_note || '').trim()}
-			<button
-				type="button"
-				class="btn btn-xs btn-secondary self-end"
-				disabled={savingTriage}
-				onclick={() => void saveNote()}
-			>
-				{savingTriage ? 'Saving…' : 'Save Note'}
-			</button>
-		{/if}
+	<!-- Unified Chronological Timeline (Original Ask + Team Responses + Oli Follow-ups) -->
+	<section class="flex flex-col gap-2.5 py-1">
+		{#each timeline as row}
+			<div class="grid grid-cols-[56px_22px_1fr] gap-2 items-start text-xs">
+				<div class="font-mono text-[11px] leading-tight text-base-content/50">
+					<div>{fmtShort(row.date)}</div>
+					<div class="text-[10px] text-base-content/40">{row.deltaLabel}</div>
+				</div>
+				<div class="pt-0.5">
+					<span class="w-5 h-5 rounded text-[10px] font-bold inline-flex items-center justify-center {row.badgeClass}">
+						{row.badgeLetter}
+					</span>
+				</div>
+				<div class="leading-relaxed text-base-content/85">
+					{#if row.actorClickable && onSelectPerson}
+						<button
+							type="button"
+							class="font-semibold text-base-content hover:text-primary mr-1 cursor-pointer"
+							onclick={() => onSelectPerson?.(row.actor)}
+						>
+							{row.actor}
+						</button>
+					{:else}
+						<span class="font-semibold text-base-content mr-1">{row.actor}</span>
+					{/if}
+					<span>{row.text}</span>
+				</div>
+			</div>
+		{/each}
 	</section>
 
-	<!-- Oli Follow-Ups -->
-	{#if ask.followup_notes.length > 0}
-		<section class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10">
-			<h4 class="text-xs uppercase tracking-wider font-semibold text-warning flex items-center gap-1.5">
-				<Flame class="w-3.5 h-3.5" />
-				<span>Oli Follow-ups ({ask.followup_notes.length})</span>
-			</h4>
-			{#each ask.followup_notes as fn}
-				<div class="rounded-lg bg-warning/10 border border-warning/20 px-2.5 py-1.5 text-xs text-base-content/85">
-					{fn}
-				</div>
-			{/each}
-		</section>
-	{/if}
+	<!-- Metadata Table (Reaction / Next Step / Company / Thread / State Log / Last Activity) -->
+	<section class="pt-2.5 border-t border-base-content/10 grid grid-cols-[96px_1fr] gap-x-3 gap-y-1.5 text-xs">
+		{#if ask.reaction}
+			<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">Reaction</span>
+			<span class="text-base-content/85">{ask.reaction}</span>
+		{/if}
+		{#if ask.next_step}
+			<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">Next Step</span>
+			<span class="text-base-content/85">{ask.next_step}</span>
+		{/if}
+		{#if ask.company}
+			<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">Company</span>
+			<span class="text-base-content/85">{ask.company}</span>
+		{/if}
+		{#if ask.subject}
+			<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">Thread</span>
+			<span class="text-base-content/75">{ask.subject}</span>
+		{/if}
+		{#if stateLogText}
+			<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">State Log</span>
+			<span class="text-base-content/70 font-mono text-[11px]">{stateLogText}</span>
+		{/if}
+		<span class="font-mono text-[10px] uppercase tracking-wider text-base-content/45 pt-0.5">Last Activity</span>
+		<span class="text-base-content/75 font-mono text-[11px]">
+			{fmtShort(ask.last_activity || ask.ask_date)} · {daysSince(ask.last_activity || ask.ask_date)}d ago
+		</span>
+	</section>
 
-	<!-- Responses Timeline -->
-	{#if ask.responses.length > 0}
-		<section class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10">
-			<h4 class="text-xs uppercase tracking-wider font-semibold text-base-content/55 flex items-center gap-1.5">
-				<MessageSquare class="w-3.5 h-3.5 text-info" />
-				<span>Responses ({ask.responses.length})</span>
+	<!-- Optional Topic Progress Updates (when opened standalone, not inside Topic Inspector) -->
+	{#if !compact && topicUpdates.length > 0}
+		<section class="flex flex-col gap-1.5 pt-2.5 border-t border-base-content/10">
+			<h4 class="text-[11px] uppercase tracking-wider font-semibold text-base-content/50">
+				Related Topic Updates ({topicUpdates.length})
 			</h4>
-			{#each ask.responses as resp}
-				<div class="rounded-lg bg-base-200/55 border border-base-content/10 px-2.5 py-2 flex flex-col gap-0.5">
-					<div class="flex items-center justify-between gap-2 text-xs">
-						<span class="font-medium text-base-content/90">{resp.who}</span>
-						<span class="font-mono text-[11px] text-base-content/45">
-							{resp.date}{resp.group ? ` · ${resp.group}` : ''}
-						</span>
-					</div>
-					<p class="text-xs text-base-content/75 leading-snug">{resp.summary}</p>
-				</div>
-			{/each}
-		</section>
-	{/if}
-
-	<!-- Related Topic Progress Updates -->
-	{#if topicUpdates.length > 0}
-		<section class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10">
-			<h4 class="text-xs uppercase tracking-wider font-semibold text-base-content/55">
-				Topic Progress Traces ({topicUpdates.length})
-			</h4>
-			{#each topicUpdates.slice(0, 6) as upd (upd.id)}
-				<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-2.5 py-2 flex flex-col gap-1">
+			{#each topicUpdates.slice(0, 5) as upd (upd.id)}
+				<div class="rounded-lg bg-base-200/45 border border-base-content/10 px-2.5 py-2 flex flex-col gap-0.5 text-xs">
 					<div class="flex items-center justify-between gap-2 text-[11px] font-mono">
-						<span class="text-base-content/75">{upd.who} ({upd.source})</span>
+						<button
+							type="button"
+							class="text-base-content/80 hover:text-primary cursor-pointer"
+							onclick={() => onSelectPerson?.(upd.who)}
+						>
+							{upd.who} ({upd.source})
+						</button>
 						<div class="flex items-center gap-1.5">
-							<span class="text-base-content/45">{upd.update_date}</span>
+							<span class="text-base-content/45">{fmtShort(upd.update_date)}</span>
 							{#if upd.url}
 								<button
 									type="button"
-									class="text-primary hover:underline cursor-pointer"
+									class="text-primary cursor-pointer"
 									onclick={() => void openUrl(upd.url)}
 								>
 									<ExternalLink class="w-3 h-3" />
@@ -322,9 +479,26 @@
 							{/if}
 						</div>
 					</div>
-					<p class="text-xs text-base-content/75 leading-snug">{upd.summary}</p>
+					<p class="text-base-content/75 leading-snug">{upd.summary}</p>
 				</div>
 			{/each}
 		</section>
 	{/if}
+
+	<!-- Footer: Open in Gmail/Slack + Ask ID -->
+	<div class="flex items-center justify-between gap-2 pt-2 border-t border-base-content/10">
+		{#if ask.url}
+			<button
+				type="button"
+				class="btn btn-xs btn-outline btn-primary gap-1.5"
+				onclick={() => void openUrl(ask.url)}
+			>
+				<ExternalLink class="w-3 h-3" />
+				<span>Open in {ask.source === 'slack' ? 'Slack' : 'Gmail'}</span>
+			</button>
+		{:else}
+			<span></span>
+		{/if}
+		<span class="text-[10px] font-mono text-base-content/40">{ask.id}</span>
+	</div>
 </div>

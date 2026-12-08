@@ -55,6 +55,7 @@ export interface OliAskRecord {
 
 export interface OliTopicTriageRecord {
 	topic: string;
+	pinned: boolean;
 	muted: boolean;
 	note: string;
 	note_seen_at: string | null;
@@ -81,6 +82,7 @@ export interface OliPersonRecord {
 	owner_group: OliPersonGroup | string;
 	title: string | null;
 	basis: string | null;
+	notes: string;
 	updated_at: string;
 }
 
@@ -153,6 +155,7 @@ export interface OliSetAskTriageInput {
 
 export interface OliSetTopicTriageInput {
 	topic: string;
+	pinned?: boolean;
 	muted?: boolean;
 	note?: string;
 }
@@ -162,4 +165,5 @@ export interface OliPersonInput {
 	group: OliPersonGroup;
 	title?: string | null;
 	basis?: string | null;
+	notes?: string | null;
 }

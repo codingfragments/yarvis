@@ -50,6 +50,7 @@ CREATE INDEX IF NOT EXISTS idx_oli_asks_group ON oli_asks (owner_group);
 
 CREATE TABLE IF NOT EXISTS oli_topic_triage (
     topic TEXT PRIMARY KEY,
+    pinned INTEGER NOT NULL DEFAULT 0,
     muted INTEGER NOT NULL DEFAULT 0,
     note TEXT NOT NULL DEFAULT '',
     note_seen_at TEXT,
@@ -79,6 +80,7 @@ CREATE TABLE IF NOT EXISTS oli_people (
     owner_group TEXT NOT NULL DEFAULT 'other',  -- corpdev | product | eng | sales | other | exec
     title TEXT,
     basis TEXT,
+    notes TEXT NOT NULL DEFAULT '',
     updated_at TEXT NOT NULL
 );
 
