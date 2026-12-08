@@ -40,7 +40,7 @@ fn full_morning_user_interaction_and_midday_update_e2e_via_mcp() {
     let docs_dir = tmp.path().join("docs");
     fs::create_dir_all(&docs_dir).unwrap();
 
-    // 1. Handshake & verify all 5 embedded documentation resources are readable
+    // 1. Handshake & verify all 7 embedded documentation resources are listed
     let res_list = handle_request_with_docs(
         &json!({"jsonrpc":"2.0","id":1,"method":"resources/list"}),
         &db_path,
@@ -48,7 +48,10 @@ fn full_morning_user_interaction_and_midday_update_e2e_via_mcp() {
     )
     .unwrap();
     let resources = res_list["result"]["resources"].as_array().unwrap();
-    assert_eq!(resources.len(), 6);
+    assert_eq!(resources.len(), 7);
+    assert!(resources
+        .iter()
+        .any(|r| r["uri"] == "yarvis://docs/formatting-guidelines"));
 
     // Pre-configure a Tracked Topic (as the user does on /dashboard/topics)
     {

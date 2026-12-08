@@ -12,7 +12,7 @@ use yarvis_core::bootstrap::{
     SlackChannelCacheInput,
 };
 use yarvis_core::calendar::{
-    add_event_update, attach_event_updates_batch, detect_and_upsert_conflicts,
+    add_event_update, attach_event_updates_batch, detect_and_upsert_conflicts, get_event_detail,
     upsert_calendar_event, upsert_conflict, upsert_deep_brief_with_docs, AddEventUpdateInput,
     AttachEventUpdateBatchItem, UpsertCalendarEventInput, UpsertConflictInput,
     UpsertDeepBriefInput,
@@ -54,6 +54,53 @@ const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
   - `yarvis://docs/workflows/morning-run` — Canonical step-by-step sequence for a full morning briefing
   - `yarvis://docs/workflows/update-run` — How midday update runs attach live Slack summaries and deep briefs
   - `yarvis://docs/workflows/topic-updates` — How scheduled runs update Tracked Topics (short Executive Delta + living `.md` brief)
+  - `yarvis://docs/formatting-guidelines` — Markdown capabilities per UI surface (Right Rail sidebar vs preview cards vs `.md` modal) and field formatting standards
+"#;
+
+const FORMATTING_GUIDELINES_DOC: &str = r#"# Yarvis Dashboard v2 — Content & Markdown Formatting Guidelines
+
+## 1. Surface Capabilities & Viewport Constraints
+Yarvis renders content across three distinct layouts. Format strictly for the target surface:
+
+| Surface | Width | Allowed Markdown | Forbidden |
+|---|---|---|---|
+| **Right Rail Inspectors** (`V2EventInspector`, `V2TopicInspector`, `V2EmailInspector`, `V2SlackInspector`) | 380px default (260–960px resizable; ~330px inner card) | **Bold**, *italic*, `inline code`, compact bullet/numbered lists, **2-column compact tables max** (`\| Metric \| Value \|` or `\| Loop \| Status \|`), inline `[label](https://...)` links **only** in `prior_recap` and `deep_brief.summary` | `#`/`##` headings (inspector has section headers), >2-col tables, fenced code blocks, images, raw HTML |
+| **List & Tab Preview Cards** (`V2CalendarTab`, `V2EmailTab`, `V2SlackTab`, `V2ResearchTab`, `V2ActionsRail`, Home, Review) | 1–3 line rows | Plain scannable text (Yarvis strips Markdown syntax on preview cards so raw `**` never leaks) | Lists, line breaks, tables, headings, raw URLs |
+| **Full Markdown Documents** (`MarkdownViewer` modal: `prep_doc`, `deep_brief` docs, `tracked_topics` living briefs) | ~800px+ modal | Full GFM: `##`/`###` headings, tables (3–5 cols), blockquotes, checklists, links, fenced blocks | Unstructured prose walls |
+
+## 2. Field-by-Field Formatting Rules
+
+### Calendar Event Inspector (`upsert_calendar_event` / `upsert_calendar_events_batch`)
+- **`objective`** (*Summary & Objective*): 2–3 sentences max. **Bold** the #1 goal, decision, or immediate blocker (e.g. `**Settle timing first**`). No lists or headings.
+- **`talking_points[]`** (*Talking Points*): 3–5 concise items. Start each with a **bold 2–4 word lead-in** (`**Fugu trial:** Name an owner to claim the Sep 9 credits this week.`). Never prefix with `-` or `1.` (UI renders bullets).
+- **`prior_recap`** (*Background & History*): **Never a single paragraph.** Use a reverse-chronological bullet list (newest first, ~6–10 bullets max), 1 bullet per interaction:
+  - Start every bullet with a **bold date** (`**Dec 8**`, `**Sep 24**`; add year only if not current year), then `—`, a crisp 1–2 line takeaway, optional inline `[link](https://...)`, and an italic bracketed source (`*[Gmail]*`, `*[Slack #channel]*`, `*[Granola]*`).
+  - Example:
+    - **Dec 8** — Ai Fujiki asked to move call to Dec 9 (sudden external visit); no reply yet *[Gmail]*
+    - **Sep 28** — Erhan asked in `#corpdev-backroom` if investment delivered value; Ignacio flagged Japan UX friction *[Slack]*
+  - Use a **compact 2-column table** (`| Metric | Value |` or `| Open Loop | Status |`) only when summarizing 3+ structured metrics or open loops; otherwise prefer bullets.
+  - Put full multi-page history in the linked `.md` deep brief doc.
+
+### Live Updates & Deep Briefs (`add_event_update`, `attach_event_updates_batch`, `upsert_deep_brief`)
+- **`event_updates.summary`**: 1–3 crisp lines (or 2–3 tight bullets); **bold** key deltas, numbers, or actions (`**+17 errors**`, `**Reschedule requested**`). Put the URL in `link_url`, not inline.
+- **`deep_brief.summary`**: 2–4 lines or 3 compact bullets (relationship, current state, open loops); inline `[links](https://...)` allowed when helpful. Put full tables/sections in `quick_brief_markdown` / linked `.md` docs.
+
+### Tracked Topics (`upsert_topic_update`)
+- **`headline`**: Plain text, <= 12 words, no Markdown.
+- **`delta_note`**: 1–2 crisp sentences naming what changed since `latest_update`. **Bold** the core change.
+- **`bullets[]`**: 2–5 bullets with **bold lead-ins** and inline dates/channels (`**#deal-acme (Dec 8):** ...`). No leading `-`.
+- **`long_markdown`** (managed `.md` brief): Full GFM — open with a compact **Snapshot table** (`| Field | Current |`), then `## Recent Deltas` (bold-dated bullets), `## Open Questions & Risks`, and `## Key Contacts & Links`.
+
+### Daily Streams & Narrative (`email`, `slack`, `intel`, `briefing_day`)
+- **`email.summary` / `slack.summary` / `intel.summary`**: 1–2 tight sentences; **bold** the ask, deadline, or key figure. Put URLs in `link_url`.
+- **`action_needed`**: Plain imperative phrase (<= 12 words), no Markdown.
+- **`focus_text` / `calendar_summary`**: Concise; **bold** key anchors/times; max 3–5 short bullets if listing items.
+
+## 3. Cross-Cutting Hygiene
+- **Dates:** `**Dec 8**` / `**Sep 24**` (include year only when different from current year).
+- **Uncertainty:** Tag unverified or conflicting figures as `*(unverified)*` — never invent precision.
+- **Scannability:** Bold 2–5 key words per item, never entire sentences. Use `` `backticks` `` for Slack channels (`#corpdev-backroom`), flags, and slugs.
+- **No decorative clutter:** Avoid decorative emoji in sidebar fields; rely on bold + structure.
 "#;
 
 const TAGGING_CONVENTIONS_DOC: &str = r#"# Yarvis Dashboard v2 — Tagging Conventions
@@ -309,9 +356,9 @@ fn tools_list() -> Value {
                     "meeting_url": { "type": "string" },
                     "doc_url": { "type": "string" },
                     "calendar_url": { "type": "string" },
-                    "objective": { "type": "string" },
-                    "talking_points": { "type": "array", "items": { "type": "string" } },
-                    "prior_recap": { "type": "string" },
+                    "objective": { "type": "string", "description": "2-3 sentences max; **bold** the #1 goal, decision, or blocker. No lists/headings." },
+                    "talking_points": { "type": "array", "items": { "type": "string" }, "description": "3-5 items starting with a **bold 2-4 word lead-in** (no leading '-' or numbers)." },
+                    "prior_recap": { "type": "string", "description": "Reverse-chronological Markdown bullets starting with **bold date** ('- **Dec 8** — takeaway *[Gmail]*'), newest first (~6-10 max). Never a single prose wall. Optional 2-col table for 3+ metrics/loops; inline [links](url) allowed; no headings." },
                     "prep_doc_id": { "type": "integer" },
                     "notes": { "type": "string" },
                     "attendees": {
@@ -363,7 +410,7 @@ fn tools_list() -> Value {
                 "properties": {
                     "subject_type": { "type": "string", "enum": ["company", "candidate", "person"] },
                     "subject_name": { "type": "string" },
-                    "summary": { "type": "string" },
+                    "summary": { "type": "string", "description": "2-4 lines or 3 compact bullets (relationship, state, open loops); **bold** key facts; inline [links](url) allowed. No headings." },
                     "doc_id": { "type": "integer", "description": "Single primary registered document ID (optional; can also use doc_ids)." },
                     "doc_ids": { "type": "array", "items": { "type": "integer" }, "description": "All registered document IDs for this subject (newest/primary first). All are linked and shown in Yarvis." },
                     "external_url": { "type": "string" },
@@ -388,7 +435,7 @@ fn tools_list() -> Value {
                     "run_id": { "type": "integer" },
                     "source": { "type": "string", "enum": ["slack", "email", "calendar", "note"] },
                     "title": { "type": "string" },
-                    "summary": { "type": "string" },
+                    "summary": { "type": "string", "description": "1-3 crisp lines or 2-3 tight bullets; **bold** key deltas/numbers. Put URLs in link_url, not inline." },
                     "link_url": { "type": "string" },
                     "created_at": { "type": "string", "description": "Optional RFC 3339 timestamp; defaults to now UTC." }
                 },
@@ -500,8 +547,8 @@ fn tools_list() -> Value {
                 "properties": {
                     "date": { "type": "string", "description": "YYYY-MM-DD" },
                     "greeting": { "type": "string" },
-                    "focus_text": { "type": "string" },
-                    "calendar_summary": { "type": "string" },
+                    "focus_text": { "type": "string", "description": "Concise day focus; **bold** key anchors/times; max 3-5 short bullets if listing items." },
+                    "calendar_summary": { "type": "string", "description": "Concise schedule overview; **bold** key meetings/times." },
                     "fun_fact": { "type": "string" },
                     "fun_joke": { "type": "string" }
                 },
@@ -515,6 +562,18 @@ fn tools_list() -> Value {
                 "type": "object",
                 "properties": {
                     "date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to latest day)" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "get_event_detail",
+            "description": "Read the full detail of a single calendar event by numeric event_id, including objective, talking_points, prior_recap, notes, attendees, prep_doc, deep_briefs, conflicts, updates, tags, and related context.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["event_id"],
+                "properties": {
+                    "event_id": { "type": "integer", "description": "Numeric calendar event ID." }
                 },
                 "additionalProperties": false
             }
@@ -559,8 +618,8 @@ fn tools_list() -> Value {
                     "bucket": { "type": "string", "enum": ["act_today", "fyi"] },
                     "subject": { "type": "string" },
                     "sender": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "action_needed": { "type": "string" },
+                    "summary": { "type": "string", "description": "1-2 tight sentences; **bold** the ask, deadline, or key figure. Put URLs in link_url." },
+                    "action_needed": { "type": "string", "description": "Plain imperative phrase (<=12 words), no Markdown." },
                     "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
                     "link_url": { "type": "string" },
                     "thread_id": { "type": "string" },
@@ -580,7 +639,7 @@ fn tools_list() -> Value {
                     "date": { "type": "string" },
                     "channel_name": { "type": "string" },
                     "activity_level": { "type": "string", "enum": ["quiet", "normal", "busy", "urgent"] },
-                    "summary": { "type": "string" },
+                    "summary": { "type": "string", "description": "1-2 tight sentences; **bold** key decisions or asks. Put URLs in link_url." },
                     "message_count": { "type": "integer" },
                     "link_url": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
@@ -614,8 +673,8 @@ fn tools_list() -> Value {
                     "date": { "type": "string" },
                     "external_id": { "type": "string" },
                     "sender": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "action_needed": { "type": "string" },
+                    "summary": { "type": "string", "description": "1-2 tight sentences; **bold** the ask, deadline, or key figure. Put URLs in link_url." },
+                    "action_needed": { "type": "string", "description": "Plain imperative phrase (<=12 words), no Markdown." },
                     "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
                     "link_url": { "type": "string" },
                     "posted_at": { "type": "string", "description": "RFC 3339 with offset or Z" },
@@ -636,7 +695,7 @@ fn tools_list() -> Value {
                     "category_slug": { "type": "string" },
                     "category_label": { "type": "string" },
                     "title": { "type": "string" },
-                    "summary": { "type": "string" },
+                    "summary": { "type": "string", "description": "1-2 tight sentences; **bold** key signal or metric. Put URLs in link_url." },
                     "source_name": { "type": "string" },
                     "link_url": { "type": "string" },
                     "published_at": { "type": "string", "description": "Optional RFC 3339 with offset or Z" },
@@ -667,9 +726,9 @@ fn tools_list() -> Value {
                 "properties": {
                     "topic_slug": { "type": "string" },
                     "date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today UTC)" },
-                    "headline": { "type": "string" },
-                    "delta_note": { "type": "string", "description": "Concise 1-line summary of what changed since the last update." },
-                    "bullets": { "type": "array", "items": { "type": "string" } },
+                    "headline": { "type": "string", "description": "Plain scannable phrase (<=12 words), no Markdown." },
+                    "delta_note": { "type": "string", "description": "1-2 crisp sentences on what changed since latest_update; **bold** the core change." },
+                    "bullets": { "type": "array", "items": { "type": "string" }, "description": "2-5 bullets with **bold lead-ins** and inline dates/channels (no leading '-')." },
                     "signal_level": { "type": "string", "enum": ["quiet", "notable", "action_needed"], "default": "notable" },
                     "sources": {
                         "type": "array",
@@ -744,7 +803,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "get_run_bootstrap",
-            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, RFC 3339 lookback windows (with Smart Weekday Lookback Clamp on Tue-Fri mornings), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_actions, and answered_questions.",
+            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, RFC 3339 lookback windows (with Smart Weekday Lookback Clamp on Tue-Fri mornings), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_actions, answered_questions, pending_instructions, and compact formatting_guidelines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -828,9 +887,9 @@ fn tools_list() -> Value {
                                 "meeting_url": { "type": "string" },
                                 "doc_url": { "type": "string" },
                                 "calendar_url": { "type": "string" },
-                                "objective": { "type": "string" },
-                                "talking_points": { "type": "array", "items": { "type": "string" } },
-                                "prior_recap": { "type": "string" },
+                                "objective": { "type": "string", "description": "2-3 sentences max; **bold** the #1 goal, decision, or blocker. No lists/headings." },
+                                "talking_points": { "type": "array", "items": { "type": "string" }, "description": "3-5 items starting with a **bold 2-4 word lead-in** (no leading '-' or numbers)." },
+                                "prior_recap": { "type": "string", "description": "Reverse-chronological Markdown bullets starting with **bold date** ('- **Dec 8** — takeaway *[Gmail]*'), newest first (~6-10 max). Never a single prose wall. Optional 2-col table for 3+ metrics/loops; inline [links](url) allowed; no headings." },
                                 "prep_doc_id": { "type": "integer" },
                                 "notes": { "type": "string" },
                                 "attendees": {
@@ -877,8 +936,8 @@ fn tools_list() -> Value {
                                 "bucket": { "type": "string", "enum": ["act_today", "fyi"] },
                                 "subject": { "type": "string" },
                                 "sender": { "type": "string" },
-                                "summary": { "type": "string" },
-                                "action_needed": { "type": "string" },
+                                "summary": { "type": "string", "description": "1-2 tight sentences; **bold** the ask, deadline, or key figure. Put URLs in link_url." },
+                                "action_needed": { "type": "string", "description": "Plain imperative phrase (<=12 words), no Markdown." },
                                 "urgency": { "type": "string", "enum": ["low", "normal", "high", "critical"] },
                                 "link_url": { "type": "string" },
                                 "thread_id": { "type": "string" },
@@ -907,7 +966,7 @@ fn tools_list() -> Value {
                                 "date": { "type": "string" },
                                 "channel_name": { "type": "string" },
                                 "activity_level": { "type": "string", "enum": ["quiet", "normal", "busy", "urgent"] },
-                                "summary": { "type": "string" },
+                                "summary": { "type": "string", "description": "1-2 tight sentences; **bold** key decisions or asks. Put URLs in link_url." },
                                 "message_count": { "type": "integer" },
                                 "link_url": { "type": "string" },
                                 "tags": { "type": "array", "items": { "type": "string" } },
@@ -1038,7 +1097,7 @@ fn tools_list() -> Value {
                                 "run_id": { "type": "integer" },
                                 "source": { "type": "string", "enum": ["slack", "email", "calendar", "note"] },
                                 "title": { "type": "string" },
-                                "summary": { "type": "string" },
+                                "summary": { "type": "string", "description": "1-3 crisp lines or 2-3 tight bullets; **bold** key deltas/numbers. Put URLs in link_url, not inline." },
                                 "link_url": { "type": "string" },
                                 "created_at": { "type": "string" }
                             }
@@ -1381,6 +1440,21 @@ pub fn handle_request_with_docs(
                         .and_then(|c| get_day_overview(&c, date, &[]))
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|ov| text_result(&ov))
+                }
+                "get_event_detail" => {
+                    let event_id = args
+                        .get("event_id")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| (-32602, "event_id (integer) is required".to_string()));
+                    event_id.and_then(|eid| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| get_event_detail(&c, eid))
+                            .map_err(|e| (-32000, e.to_string()))
+                            .and_then(|detail| match detail {
+                                Some(d) => text_result(&d),
+                                None => Err((-32602, format!("Calendar event {eid} not found"))),
+                            })
+                    })
                 }
                 "get_period_summary" => {
                     let from_date = args.get("from_date").and_then(Value::as_str).unwrap_or("");
@@ -1990,6 +2064,12 @@ pub fn handle_request_with_docs(
                     "name": "Tracked Topics Update Workflow",
                     "mimeType": "text/markdown",
                     "description": "How scheduled runs read active tracked_topics and publish Executive Delta updates + living Markdown briefs."
+                },
+                {
+                    "uri": "yarvis://docs/formatting-guidelines",
+                    "name": "Yarvis Content & Markdown Formatting Guidelines",
+                    "mimeType": "text/markdown",
+                    "description": "Sidebar vs card vs .md modal Markdown capabilities, viewport widths, bold dates, 2-col tables, and field-by-field formatting rules."
                 }
             ]
         })),
@@ -2016,6 +2096,9 @@ pub fn handle_request_with_docs(
                 })),
                 "yarvis://docs/workflows/topic-updates" => Ok(json!({
                     "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": TOPIC_UPDATES_WORKFLOW_DOC }]
+                })),
+                "yarvis://docs/formatting-guidelines" => Ok(json!({
+                    "contents": [{ "uri": uri, "mimeType": "text/markdown", "text": FORMATTING_GUIDELINES_DOC }]
                 })),
                 other => Err((-32602, format!("Unknown resource URI: {other}"))),
             }
@@ -2049,11 +2132,13 @@ mod tests {
         assert_eq!(init["result"]["serverInfo"]["name"], "yarvis-mcp");
 
         for uri in [
+            "yarvis://docs/overview",
             "yarvis://docs/tagging-conventions",
             "yarvis://docs/data-model",
             "yarvis://docs/workflows/morning-run",
             "yarvis://docs/workflows/update-run",
             "yarvis://docs/workflows/topic-updates",
+            "yarvis://docs/formatting-guidelines",
         ] {
             let doc = handle_request(
                 &json!({"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri": uri}}),
@@ -2694,6 +2779,78 @@ mod tests {
         let boot_txt = boot["result"]["content"][0]["text"].as_str().unwrap();
         assert!(boot_txt.contains("G010P3AFD2M"));
         assert!(boot_txt.contains("\"run_type\": \"morning\""));
+        assert!(boot_txt.contains("\"formatting_guidelines\""));
+        assert!(boot_txt.contains("yarvis://docs/formatting-guidelines"));
+
+        // Verify get_event_detail returns full event fields (prior_recap, objective, talking_points)
+        let first_ev_id = ev_body["ids"][0].as_i64().unwrap();
+        let enriched = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 731,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_calendar_event",
+                    "arguments": {
+                        "date": "2026-12-07",
+                        "external_id": "e1",
+                        "title": "Rizz/Datadog",
+                        "start_at": "2026-12-07T16:00:00Z",
+                        "end_at": "2026-12-07T16:45:00Z",
+                        "objective": "**Align on scope** before Q1.",
+                        "talking_points": ["**Pricing:** Confirm tier assumptions."],
+                        "prior_recap": "- **Dec 5** — Intro call went well *[Granola]*"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(enriched["result"]["content"][0]["text"].as_str().is_some());
+
+        let detail = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 732,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_event_detail",
+                    "arguments": { "event_id": first_ev_id }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let detail_body: Value = serde_json::from_str(
+            detail["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(detail_body["id"], first_ev_id);
+        assert_eq!(detail_body["objective"], "**Align on scope** before Q1.");
+        assert_eq!(
+            detail_body["prior_recap"],
+            "- **Dec 5** — Intro call went well *[Granola]*"
+        );
+        assert_eq!(detail_body["talking_points"][0], "**Pricing:** Confirm tier assumptions.");
+
+        // Non-existent event_id returns -32602 error
+        let missing = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 733,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_event_detail",
+                    "arguments": { "event_id": 999999 }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert_eq!(missing["error"]["code"], -32602);
 
         // Attach event update via fuzzy title hint ("Wiz" -> "Meticulous Wiz")
         let attached = handle_request_with_docs(
