@@ -4,22 +4,15 @@
 # dependencies = []
 # ///
 """
-Build daily-dashboard.skill (Claude Desktop direct import) and daily-dashboard.zip
-(Claude Code / Cowork unzip bundle) for Dashboard v2 (`yarvis mcp`).
+Build Claude Desktop (.skill) and Claude Code / Cowork (.zip) skill bundles
+for all Yarvis skills (`daily-dashboard` and `oli-tracker`).
 
 Usage:
     build_skill.py [output_dir]
 
 Default output:
-    ./dist/daily-dashboard.skill
-    ./dist/daily-dashboard.zip
-
-Both archives contain a single top-level directory `daily-dashboard/`:
-    daily-dashboard/
-        SKILL.md   (copied from daily-dashboard-SKILL.md)
-
-All schema docs and validation now live inside `yarvis mcp` (`yarvis://docs/*`).
-`briefing_config.yaml` is intentionally NOT packaged — it stays local to the user.
+    ./dist/daily-dashboard.skill   & ./dist/daily-dashboard.zip
+    ./dist/oli-tracker.skill       & ./dist/oli-tracker.zip
 """
 from __future__ import annotations
 
@@ -29,12 +22,12 @@ import sys
 import zipfile
 from pathlib import Path
 
-SKILL_NAME = "daily-dashboard"
 HERE = Path(__file__).resolve().parent
 
-BUNDLE_FILES: dict[str, str] = {
-    "daily-dashboard-SKILL.md": "SKILL.md",
-}
+SKILLS: list[tuple[str, str]] = [
+    ("daily-dashboard", "daily-dashboard-SKILL.md"),
+    ("oli-tracker", "oli-tracker-SKILL.md"),
+]
 
 
 def read_frontmatter(path: Path) -> dict[str, str]:
@@ -55,36 +48,38 @@ def read_frontmatter(path: Path) -> dict[str, str]:
     return out
 
 
-def main() -> None:
-    out_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "dist"
-    out_dir.mkdir(parents=True, exist_ok=True)
-    skill_path = out_dir / f"{SKILL_NAME}.skill"
-    zip_path = out_dir / f"{SKILL_NAME}.zip"
-
-    missing = [src for src in BUNDLE_FILES if not (HERE / src).is_file()]
-    if missing:
-        print(f"ERROR: missing source files in {HERE}: {missing}", file=sys.stderr)
+def build_one(out_dir: Path, skill_name: str, src_filename: str) -> None:
+    src_path = HERE / src_filename
+    if not src_path.is_file():
+        print(f"ERROR: missing source file {src_path}", file=sys.stderr)
         sys.exit(1)
 
-    fm = read_frontmatter(HERE / "daily-dashboard-SKILL.md")
-    if fm.get("name") != SKILL_NAME or not fm.get("version"):
+    fm = read_frontmatter(src_path)
+    if fm.get("name") != skill_name or not fm.get("version"):
         print(
-            f"ERROR: invalid SKILL.md frontmatter (name={fm.get('name')!r}, version={fm.get('version')!r})",
+            f"ERROR: invalid frontmatter in {src_filename} (name={fm.get('name')!r}, version={fm.get('version')!r})",
             file=sys.stderr,
         )
         sys.exit(1)
 
+    skill_path = out_dir / f"{skill_name}.skill"
+    zip_path = out_dir / f"{skill_name}.zip"
+
     with zipfile.ZipFile(skill_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for src_name, dst_name in BUNDLE_FILES.items():
-            src_path = HERE / src_name
-            arcname = f"{SKILL_NAME}/{dst_name}"
-            zf.write(src_path, arcname=arcname)
+        zf.write(src_path, arcname=f"{skill_name}/SKILL.md")
 
     shutil.copyfile(skill_path, zip_path)
 
     size = skill_path.stat().st_size
-    print(f"Built {skill_path} ({SKILL_NAME} v{fm['version']}, {size} bytes)")
-    print(f"Built {zip_path} ({SKILL_NAME} v{fm['version']}, {size} bytes)")
+    print(f"Built {skill_path} ({skill_name} v{fm['version']}, {size} bytes)")
+    print(f"Built {zip_path} ({skill_name} v{fm['version']}, {size} bytes)")
+
+
+def main() -> None:
+    out_dir = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else HERE / "dist"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for skill_name, src_filename in SKILLS:
+        build_one(out_dir, skill_name, src_filename)
 
 
 if __name__ == "__main__":
