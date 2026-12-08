@@ -1,14 +1,20 @@
 ---
-name: oli-tracker-refresh
+name: oli-tracker
 version: 2.0.0
-description: Oli ask tracker (yarvis mcp): incremental refresh Mon/Thu, full 21-day sweep on Mondays of even ISO weeks
+description: "Refreshes the Oli Ask Tracker directly in Yarvis SQLite WAL via `yarvis mcp` (`oli_get_recheck`, `oli_merge_delta`, `oli_list_unknown_people`, `oli_set_people`). Invoked by /oli-tracker (manual or scheduled). Supports optional mode=incremental|sweep (auto-detects even-ISO-week Monday 21-day sweep vs incremental refresh)."
 ---
 
-# Oli Ask Tracker Refresh (v2.0, `yarvis mcp`)
+# oli-tracker Skill (v2.0, `yarvis mcp`)
 
 Refresh the Oli ask tracker for Stefan Marx (Datadog Corp Dev) directly in Yarvis's local SQLite WAL database via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches SQLite WAL and updates the native `/oli` workspace live within 1 second.
 
 Oli = Olivier Pomel, Datadog CEO, `oli@datadoghq.com`, Slack `U02R6K50W`. Timezone for every date: `Europe/Berlin`.
+
+## Arguments
+
+| Argument | Default | Description |
+|---|---|---|
+| `mode={type}` | auto-detect | `incremental` (since last cursor minus 1 day) or `sweep` (full 21-day window + stale open/in_progress recheck). |
 
 ## Hard rules
 
