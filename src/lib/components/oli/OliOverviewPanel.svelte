@@ -302,6 +302,7 @@
 					detail: matchingNote || `Oli follow-up on "${a.subject}"`
 				});
 				if (fu > lane.lastTouchDate) lane.lastTouchDate = fu;
+				if (fu > lane.lastDate) lane.lastDate = fu;
 			}
 			for (const r of a.responses) {
 				if (r.date) {
@@ -348,15 +349,13 @@
 			: topicLanes.filter(
 					(t) =>
 						!t.parked &&
-						(t.asks.length > 1 || t.heat === 'hot' || t.openCount > 0) &&
+						(t.asks.length > 1 || t.touches.length > 1 || t.heat === 'hot') &&
 						parseMs(t.lastDate) >= pulseStartMs
 				);
-		return [...filtered]
-			.sort(
-				(a, b) =>
-					b.lastTouchDate.localeCompare(a.lastTouchDate) || b.touches.length - a.touches.length
-			)
-			.slice(0, showAllLanes ? 60 : 18);
+		return [...filtered].sort(
+			(a, b) =>
+				b.lastTouchDate.localeCompare(a.lastTouchDate) || b.touches.length - a.touches.length
+		);
 	});
 
 	// SVG geometry

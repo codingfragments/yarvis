@@ -330,6 +330,25 @@ fn compute_first_response_days(ask_date: &str, responses: &[OliResponseItem]) ->
     Some((earliest - start).num_days().max(0))
 }
 
+fn extract_followup_dates(raw_followups: &str, followup_notes: &[String]) -> Vec<String> {
+    let mut dates: Vec<String> = serde_json::from_str::<Vec<String>>(raw_followups)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| chrono::NaiveDate::parse_from_str(s.trim(), "%Y-%m-%d").is_ok())
+        .collect();
+    for note in followup_notes {
+        if let Some(prefix) = note.trim().get(0..10) {
+            if chrono::NaiveDate::parse_from_str(prefix, "%Y-%m-%d").is_ok()
+                && !dates.iter().any(|d| d == prefix)
+            {
+                dates.push(prefix.to_string());
+            }
+        }
+    }
+    dates.sort();
+    dates
+}
+
 fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
     let also_raw: Option<String> = r.get(5)?;
     let to_raw: String = r.get(14)?;
@@ -339,6 +358,8 @@ fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
     let al_raw: String = r.get(29)?;
     let hist_raw: String = r.get(30)?;
     let thr_raw: Option<String> = r.get(31)?;
+    let followup_notes: Vec<String> = serde_json::from_str(&fun_raw).unwrap_or_default();
+    let followups = extract_followup_dates(&fu_raw, &followup_notes);
 
     Ok(OliAskRecord {
         seq_id: r.get(0)?,
@@ -369,8 +390,8 @@ fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
         oli_seen_at: r.get(25)?,
         first_response_days: r.get(38)?,
         responses: serde_json::from_str(&resp_raw).unwrap_or_default(),
-        followups: serde_json::from_str(&fu_raw).unwrap_or_default(),
-        followup_notes: serde_json::from_str(&fun_raw).unwrap_or_default(),
+        followups,
+        followup_notes,
         aliases: serde_json::from_str(&al_raw).unwrap_or_default(),
         history: serde_json::from_str(&hist_raw).unwrap_or_default(),
         thread: thr_raw.and_then(|s| serde_json::from_str(&s).ok()),
@@ -495,8 +516,14 @@ fn upsert_ask_value(conn: &Connection, v: &Value, preserve_triage: bool) -> Resu
         .and_then(Value::as_i64)
         .or_else(|| compute_first_response_days(&ask_date, &responses));
     let responses_json = serde_json::to_string(&responses)?;
-    let followups_json = serde_json::to_string(v.get("followups").unwrap_or(&json!([])))?;
-    let followup_notes_json = serde_json::to_string(v.get("followupNotes").unwrap_or(&json!([])))?;
+    let followup_notes_vec: Vec<String> = v
+        .get("followupNotes")
+        .and_then(|x| serde_json::from_value(x.clone()).ok())
+        .unwrap_or_default();
+    let raw_fu_str = serde_json::to_string(v.get("followups").unwrap_or(&json!([])))?;
+    let followups_dates = extract_followup_dates(&raw_fu_str, &followup_notes_vec);
+    let followups_json = serde_json::to_string(&followups_dates)?;
+    let followup_notes_json = serde_json::to_string(&followup_notes_vec)?;
     let aliases_json = serde_json::to_string(v.get("aliases").unwrap_or(&json!([])))?;
     let history_json = serde_json::to_string(v.get("history").unwrap_or(&json!([])))?;
     let thread_json = v
