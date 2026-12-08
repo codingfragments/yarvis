@@ -2,6 +2,7 @@
 	import {
 		BookOpen,
 		Info,
+		Layers,
 		LayoutDashboard,
 		MessageSquarePlus,
 		Settings,
@@ -16,9 +17,12 @@
 	let { tile }: Props = $props();
 
 	const iconComponent = $derived.by(() => {
+		if (tile.id.startsWith('tracker:')) return Target;
 		switch (tile.id) {
 			case 'dashboard':
 				return LayoutDashboard;
+			case 'trackers':
+				return Layers;
 			case 'oli':
 				return Target;
 			case 'learning':

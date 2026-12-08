@@ -486,7 +486,53 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
     })
 }
 
-/// Wipe ONLY Oli Tracker tables while keeping Daily Briefings, Watchlist, VIP Slack, Rules,
+/// Wipe ONLY a single Ask Tracker's asks, topic triage, updates, runs & cursors while keeping
+/// all other trackers, shared `oli_people`, Daily Briefings, and Yarvis config 100% intact.
+pub fn reset_tracker_data(conn: &Connection, tracker_slug: &str) -> Result<ResetOliReport> {
+    let slug = tracker_slug.trim().to_lowercase();
+    let asks_deleted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM oli_asks WHERE tracker_slug = ?1",
+            params![slug],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let updates_deleted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM oli_updates WHERE tracker_slug = ?1",
+            params![slug],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let runs_deleted: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM oli_runs WHERE tracker_slug = ?1",
+            params![slug],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("DELETE FROM oli_asks WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM oli_topic_triage WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM oli_updates WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM oli_runs WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute(
+        "DELETE FROM oli_meta WHERE key IN (?1, ?2)",
+        params![format!("cursors:{slug}"), format!("window:{slug}")],
+    )?;
+    rebuild_search_index(&tx)?;
+    tx.commit()?;
+
+    Ok(ResetOliReport {
+        asks_deleted,
+        updates_deleted,
+        people_deleted: 0,
+        runs_deleted,
+    })
+}
+
+/// Wipe ALL Ask Tracker tables while keeping Daily Briefings, Watchlist, VIP Slack, Rules,
 /// Feedback, and Claude Instructions 100% intact. Rebuilds FTS5 cleanly.
 pub fn reset_oli_data(conn: &Connection) -> Result<ResetOliReport> {
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };

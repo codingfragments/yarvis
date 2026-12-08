@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 
 SKILLS: list[tuple[str, str]] = [
     ("daily-dashboard", "daily-dashboard-SKILL.md"),
+    ("ask-tracker", "ask-tracker-SKILL.md"),
     ("oli-tracker", "oli-tracker-SKILL.md"),
 ]
 

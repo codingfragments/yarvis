@@ -95,9 +95,9 @@
 			accent: 'text-accent'
 		},
 		{
-			label: 'Oli Tracker',
-			hint: 'CEO asks & updates',
-			route: '/oli',
+			label: 'Ask Trackers',
+			hint: 'Oli, Bharat, Alexis, Sesh',
+			route: '/trackers',
 			icon: Target,
 			accent: 'text-error'
 		},
