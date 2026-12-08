@@ -559,6 +559,19 @@
 				: 'Executive Ask Trackers'
 	);
 	const headerAccent = $derived(currentTrackerMeta?.accent_color ?? '#c6a0f6');
+	const principalLabel = $derived.by(() => {
+		if (currentTrackerMeta) {
+			return currentTrackerMeta.display_name.replace(/\s*Tracker$/i, '').trim() || currentTrackerMeta.person_name;
+		}
+		return lockedTracker ? lockedTracker : 'Executive';
+	});
+	const inspectedAskPrincipalLabel = $derived.by(() => {
+		if (!inspectedAsk) return principalLabel;
+		const tr = trackerMap.get(inspectedAsk.tracker_slug);
+		return tr
+			? tr.display_name.replace(/\s*Tracker$/i, '').trim() || tr.person_name
+			: inspectedAsk.tracker_slug;
+	});
 </script>
 
 <div class="h-[calc(100vh-6rem)] flex flex-col px-4 w-full">
@@ -818,6 +831,7 @@
 						asks={scopedAsks}
 						updates={scopedUpdates}
 						{topicTriageMap}
+						{principalLabel}
 						selectedAskId={railTarget?.kind === 'ask' ? railTarget.askId : null}
 						activeGroupFilter={scopeGroup}
 						onSelectAsk={(id) => openAskInRail(id)}
@@ -1166,6 +1180,7 @@
 								record={inspectedPersonRecord}
 								asks={inspectedPersonAsks}
 								updates={inspectedPersonUpdates}
+								{principalLabel}
 								onSavePerson={handleSavePerson}
 								onSelectAsk={(id) => openAskInRail(id)}
 								onCreateTodo={handleCreateTodo}
@@ -1174,6 +1189,7 @@
 							<OliAskInspector
 								ask={inspectedAsk}
 								topicUpdates={inspectedAskUpdates}
+								principalLabel={inspectedAskPrincipalLabel}
 								onSetTriage={handleSetAskTriage}
 								onPromoteToAction={handlePromoteToAction}
 								onSelectPerson={(name) => openPersonInRail(name)}

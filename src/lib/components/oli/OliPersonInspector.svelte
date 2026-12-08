@@ -21,6 +21,7 @@
 		record: OliPersonRecord | null;
 		asks: OliAskRecord[];
 		updates: OliUpdateRecord[];
+		principalLabel?: string;
 		onSavePerson: (input: OliPersonInput) => Promise<void>;
 		onSelectAsk: (askId: string) => void;
 		onCreateTodo: (title: string, details: string) => Promise<void>;
@@ -31,6 +32,7 @@
 		record,
 		asks,
 		updates,
+		principalLabel = 'Executive',
 		onSavePerson,
 		onSelectAsk,
 		onCreateTodo
@@ -76,7 +78,7 @@
 		if (!t) return;
 		addingTodo = true;
 		try {
-			await onCreateTodo(t, `Oli Tracker person follow-up: ${personName} (${group})`);
+			await onCreateTodo(t, `${principalLabel} Tracker person follow-up: ${personName} (${group})`);
 			todoDraft = '';
 			todoSavedFlash = true;
 			setTimeout(() => (todoSavedFlash = false), 1800);
@@ -189,7 +191,7 @@
 	<section class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10">
 		<h3 class="text-xs uppercase tracking-wider font-semibold text-base-content/55 flex items-center gap-1.5">
 			<Target class="w-3.5 h-3.5 text-primary" />
-			<span>Relevant Oli Asks ({asks.length})</span>
+			<span>Relevant {principalLabel} Asks ({asks.length})</span>
 		</h3>
 		{#if asks.length === 0}
 			<p class="text-xs text-base-content/45">No asks linked to this person in current scope.</p>
