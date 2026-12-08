@@ -342,6 +342,7 @@ pub struct OliMergeReport {
     pub changed: usize,
     pub updates_added: usize,
     pub notes_marked_seen: usize,
+    pub woken: usize,
     pub problems: Vec<String>,
     pub cursors: HashMap<String, String>,
 }
@@ -664,6 +665,57 @@ fn derive_slack_date_from_id(id: &str, source_id: &str) -> Option<String> {
     None
 }
 
+/// Auto-derive a canonical source permalink when the caller omits `source_link` / `url`:
+/// - Slack (`s:<chan>:<ts>`): `https://dd.enterprise.slack.com/archives/<chan>/p<ts_nodot>`
+/// - Gmail (`g:<thread_id>#...`): `https://mail.google.com/mail/u/0/#all/<thread_id>`
+/// - Granola (`m:<meeting_id>#...`): `https://notes.granola.ai/d/<meeting_id>`
+fn derive_source_link(source: &str, id: &str, source_id: &str) -> Option<String> {
+    let src = source.trim().to_lowercase();
+    if src == "slack" || id.starts_with("s:") {
+        let raw = id.strip_prefix("s:").unwrap_or(source_id);
+        let mut parts = raw.split(':');
+        let chan = parts.next().map(str::trim).unwrap_or("");
+        let ts_raw = parts.next().map(str::trim).unwrap_or("");
+        let chan_ok = chan.len() >= 8
+            && matches!(chan.chars().next(), Some('C' | 'G' | 'D'))
+            && chan.chars().all(|c| c.is_ascii_alphanumeric());
+        let ts_clean: String = ts_raw.chars().filter(|c| c.is_ascii_digit()).collect();
+        if chan_ok && ts_clean.len() >= 10 {
+            let p_val = if ts_clean.len() == 10 {
+                format!("{ts_clean}000000")
+            } else {
+                ts_clean
+            };
+            return Some(format!(
+                "https://dd.enterprise.slack.com/archives/{chan}/p{p_val}"
+            ));
+        }
+    } else if src == "gmail" || id.starts_with("g:") {
+        let raw = id
+            .strip_prefix("g:")
+            .unwrap_or(source_id)
+            .split('#')
+            .next()
+            .map(str::trim)
+            .unwrap_or("");
+        if raw.len() >= 10 && raw.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(format!("https://mail.google.com/mail/u/0/#all/{raw}"));
+        }
+    } else if src == "granola" || id.starts_with("m:") {
+        let raw = id
+            .strip_prefix("m:")
+            .unwrap_or(source_id)
+            .split('#')
+            .next()
+            .map(str::trim)
+            .unwrap_or("");
+        if !raw.is_empty() && !raw.contains(' ') {
+            return Some(format!("https://notes.granola.ai/d/{raw}"));
+        }
+    }
+    None
+}
+
 fn lookup_person_group_and_title(conn: &Connection, owner: &str) -> Option<(String, Option<String>)> {
     let trimmed = owner.trim();
     if trimmed.is_empty() {
@@ -858,19 +910,39 @@ fn save_oli_meta(conn: &Connection, key: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<(bool, Vec<String>)> {
+struct UpsertOutcome {
+    inserted: bool,
+    woken: bool,
+    warnings: Vec<String>,
+}
+
+fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<UpsertOutcome> {
     let id = str_field(v, "id");
     if id.is_empty() {
         return Err(CoreError::Message("Ask missing required 'id'".into()));
     }
-    let existed: bool = conn
+    let existing_row: Option<(String, String, usize, usize, usize, Option<String>, Vec<Value>)> = conn
         .query_row(
-            "SELECT EXISTS(SELECT 1 FROM oli_asks WHERE tracker_slug = ?1 AND id = ?2)",
+            "SELECT state, last_activity, responses_json, followups_json, followup_notes_json, triage_state, history_json
+             FROM oli_asks WHERE tracker_slug = ?1 AND id = ?2",
             params![tracker_slug, id],
-            |r| r.get::<_, i64>(0),
+            |r| {
+                let state: String = r.get(0)?;
+                let last_act: String = r.get(1)?;
+                let resp_raw: String = r.get(2)?;
+                let fu_raw: String = r.get(3)?;
+                let fun_raw: String = r.get(4)?;
+                let triage_state: Option<String> = r.get(5)?;
+                let hist_raw: String = r.get(6)?;
+                let resp_n = serde_json::from_str::<Vec<Value>>(&resp_raw).map(|v| v.len()).unwrap_or(0);
+                let fu_n = serde_json::from_str::<Vec<Value>>(&fu_raw).map(|v| v.len()).unwrap_or(0);
+                let fun_n = serde_json::from_str::<Vec<Value>>(&fun_raw).map(|v| v.len()).unwrap_or(0);
+                let hist = serde_json::from_str::<Vec<Value>>(&hist_raw).unwrap_or_default();
+                Ok((state, last_act, resp_n, fu_n, fun_n, triage_state, hist))
+            },
         )
-        .unwrap_or(0)
-        != 0;
+        .optional()?;
+    let existed = existing_row.is_some();
 
     let mut warnings = Vec::new();
     let now = now_utc();
@@ -879,7 +951,8 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
         if s.is_empty() { "gmail".into() } else { s }
     };
     let source_id = str_field_any(v, &["source_id", "sourceId"]);
-    let url = opt_str_field(v, "url");
+    let url = opt_str_field_any(v, &["source_link", "sourceLink", "url"])
+        .or_else(|| derive_source_link(&source, &id, &source_id));
     let also_json = v
         .get("also")
         .filter(|x| !x.is_null())
@@ -921,7 +994,7 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
     }
     let group_was_explicit = raw_group.is_some();
     let explicit_state = opt_str_field(v, "state");
-    let state = explicit_state
+    let mut state = explicit_state
         .as_deref()
         .map(normalize_state)
         .unwrap_or_else(|| "open".to_string());
@@ -959,11 +1032,64 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
     let followups_json = serde_json::to_string(&followups_dates)?;
     let followup_notes_json = serde_json::to_string(&followup_notes_vec)?;
     let aliases_json = serde_json::to_string(v.get("aliases").unwrap_or(&json!([])))?;
-    let history_json = serde_json::to_string(v.get("history").unwrap_or(&json!([])))?;
+    let mut history_vec: Vec<Value> = v
+        .get("history")
+        .and_then(|x| serde_json::from_value(x.clone()).ok())
+        .unwrap_or_default();
     let thread_json = v
         .get("thread")
         .filter(|x| !x.is_null())
         .map(|x| serde_json::to_string(x).unwrap_or_default());
+
+    // Detect new activity on an existing ask -> wake silenced/muted/snoozed/answered asks back to active!
+    let mut woken = false;
+    let mut wake_triage = false;
+    let mut force_reopen_state = false;
+    if let Some((prev_state, prev_last, prev_resp_n, prev_fu_n, prev_fun_n, prev_triage, prev_hist)) =
+        existing_row
+    {
+        let has_new_activity = (!last_activity.is_empty()
+            && !prev_last.is_empty()
+            && last_activity > prev_last)
+            || responses.len() > prev_resp_n
+            || followups_dates.len() > prev_fu_n
+            || followup_notes_vec.len() > prev_fun_n;
+
+        if has_new_activity {
+            if matches!(
+                prev_triage.as_deref(),
+                Some("answered") | Some("mute") | Some("snooze")
+            ) {
+                wake_triage = true;
+                woken = true;
+            }
+            let explicit_closed = explicit_state
+                .as_deref()
+                .map(normalize_state)
+                .map(|s| matches!(s.as_str(), "answered" | "passed" | "fyi"))
+                .unwrap_or(false);
+            if !explicit_closed && matches!(prev_state.as_str(), "answered" | "passed") {
+                let reopened = if !responses.is_empty() || prev_resp_n > 0 {
+                    "in_progress".to_string()
+                } else {
+                    "open".to_string()
+                };
+                if history_vec.is_empty() {
+                    history_vec = prev_hist;
+                }
+                history_vec.push(json!({
+                    "at": now,
+                    "from": prev_state,
+                    "to": reopened,
+                    "reason": "new_activity"
+                }));
+                state = reopened;
+                force_reopen_state = true;
+                woken = true;
+            }
+        }
+    }
+    let history_json = serde_json::to_string(&history_vec)?;
 
     conn.execute(
         "INSERT INTO oli_asks (
@@ -1013,6 +1139,8 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
             aliases_json = CASE WHEN excluded.aliases_json = '[]' THEN oli_asks.aliases_json ELSE excluded.aliases_json END,
             history_json = CASE WHEN excluded.history_json = '[]' THEN oli_asks.history_json ELSE excluded.history_json END,
             thread_json = COALESCE(excluded.thread_json, oli_asks.thread_json),
+            triage_state = CASE WHEN ?40 = 1 THEN NULL ELSE oli_asks.triage_state END,
+            triage_snooze_until = CASE WHEN ?40 = 1 THEN NULL ELSE oli_asks.triage_snooze_until END,
             updated_at = excluded.updated_at",
         params![
             tracker_slug, id, source, source_id, url, also_json, subject, topic, theme, company,
@@ -1023,12 +1151,17 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
             if explicit_theme.is_some() { 1 } else { 0 },
             if explicit_type.is_some() { 1 } else { 0 },
             if group_was_explicit { 1 } else { 0 },
-            if explicit_state.is_some() { 1 } else { 0 },
+            if explicit_state.is_some() || force_reopen_state { 1 } else { 0 },
             if explicit_interest.is_some() { 1 } else { 0 },
+            if wake_triage { 1 } else { 0 },
         ],
     )?;
 
-    Ok((!existed, warnings))
+    Ok(UpsertOutcome {
+        inserted: !existed,
+        woken,
+        warnings,
+    })
 }
 
 // ── Import / Export ─────────────────────────────────────────────────────────
@@ -1843,20 +1976,33 @@ pub fn merge_oli_delta(
     let mut changed = 0usize;
     let mut updates_added = 0usize;
     let mut notes_marked_seen = 0usize;
-    let mut problems: Vec<String> = Vec::new();
+    let mut woken = 0usize;
+    let mut problems: Vec<String> = delta
+        .get("problems")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
 
     let tx = conn.unchecked_transaction()?;
 
     if let Some(upserts) = delta.get("upserts").and_then(Value::as_array) {
         for u in upserts {
             match upsert_ask_value(&tx, &slug, u) {
-                Ok((true, warns)) => {
-                    added += 1;
-                    problems.extend(warns);
-                }
-                Ok((false, warns)) => {
-                    changed += 1;
-                    problems.extend(warns);
+                Ok(out) => {
+                    if out.inserted {
+                        added += 1;
+                    } else {
+                        changed += 1;
+                    }
+                    if out.woken {
+                        woken += 1;
+                    }
+                    problems.extend(out.warnings);
                 }
                 Err(e) => problems.push(format!("upsert error: {e}")),
             }
@@ -1876,8 +2022,10 @@ pub fn merge_oli_delta(
                 continue;
             };
 
+            let prev_last_activity = ask.last_activity.clone();
             let mut touched = false;
-            let mut principal_pushed = false;
+            let mut has_new_activity = false;
+            let mut explicit_state_set: Option<String> = None;
 
             if let Some(set_obj) = p.get("set").and_then(Value::as_object) {
                 for (k, val) in set_obj {
@@ -1886,6 +2034,7 @@ pub fn merge_oli_delta(
                         "state" => {
                             if let Some(st) = s {
                                 let ns = normalize_state(st);
+                                explicit_state_set = Some(ns.clone());
                                 if ns != ask.state {
                                     ask.history.push(json!({ "at": now, "from": ask.state, "to": ns }));
                                     ask.state = ns;
@@ -1928,10 +2077,18 @@ pub fn merge_oli_delta(
                         "owner_title" | "ownerTitle" => { ask.owner_title = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         "owner_group" | "group" | "ownerGroup" => if let Some(v) = s { ask.owner_group = normalize_group(v); touched = true; },
                         "interest" => if let Some(v) = s { ask.interest = v.into(); touched = true; },
-                        "last_activity" | "last" | "lastActivity" => if let Some(v) = s { ask.last_activity = v.into(); touched = true; },
+                        "last_activity" | "last" | "lastActivity" => {
+                            if let Some(v) = s.filter(|x| !x.is_empty()) {
+                                if !prev_last_activity.is_empty() && v > prev_last_activity.as_str() {
+                                    has_new_activity = true;
+                                }
+                                ask.last_activity = v.into();
+                                touched = true;
+                            }
+                        }
                         "next_step" | "next" | "nextStep" => { ask.next_step = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         "reaction" => { ask.reaction = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
-                        "url" => { ask.url = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
+                        "source_link" | "sourceLink" | "url" => { ask.url = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         other => {
                             problems.push(format!("patch '{id}': ignored unknown field '{other}'"));
                         }
@@ -1952,6 +2109,7 @@ pub fn merge_oli_delta(
                                 ask.last_activity = item.date.clone();
                             }
                             ask.responses.push(item);
+                            has_new_activity = true;
                             touched = true;
                         }
                     }
@@ -1973,7 +2131,7 @@ pub fn merge_oli_delta(
                                     }
                                 }
                             }
-                            principal_pushed = true;
+                            has_new_activity = true;
                             touched = true;
                         }
                     }
@@ -1992,11 +2150,38 @@ pub fn merge_oli_delta(
             }
 
             if touched {
-                if principal_pushed
-                    && matches!(ask.triage_state.as_deref(), Some("snooze") | Some("mute"))
-                {
-                    ask.triage_state = None;
-                    ask.triage_snooze_until = None;
+                let mut ask_woken = false;
+                if has_new_activity {
+                    if matches!(
+                        ask.triage_state.as_deref(),
+                        Some("answered") | Some("mute") | Some("snooze")
+                    ) {
+                        ask.triage_state = None;
+                        ask.triage_snooze_until = None;
+                        ask_woken = true;
+                    }
+                    let explicit_closed = explicit_state_set
+                        .as_deref()
+                        .map(|s| matches!(s, "answered" | "passed" | "fyi"))
+                        .unwrap_or(false);
+                    if !explicit_closed && matches!(ask.state.as_str(), "answered" | "passed") {
+                        let reopened = if !ask.responses.is_empty() {
+                            "in_progress".to_string()
+                        } else {
+                            "open".to_string()
+                        };
+                        ask.history.push(json!({
+                            "at": now,
+                            "from": ask.state,
+                            "to": reopened,
+                            "reason": "new_activity"
+                        }));
+                        ask.state = reopened;
+                        ask_woken = true;
+                    }
+                }
+                if ask_woken {
+                    woken += 1;
                 }
                 let frd = compute_first_response_days(&ask.ask_date, &ask.responses)
                     .or(ask.first_response_days);
@@ -2043,7 +2228,7 @@ pub fn merge_oli_delta(
             }
             let summary = str_field(u, "summary");
             if summary.is_empty() { continue; }
-            let url = opt_str_field(u, "url");
+            let url = opt_str_field_any(u, &["source_link", "sourceLink", "url"]);
             let source = {
                 let s = str_field(u, "source");
                 if s.is_empty() { "slack".into() } else { s }
@@ -2128,6 +2313,7 @@ pub fn merge_oli_delta(
         changed,
         updates_added,
         notes_marked_seen,
+        woken,
         problems,
         cursors,
     })
@@ -2702,5 +2888,148 @@ mod tests {
             .unwrap();
         assert_eq!(bf_ask.owner_group, "eng");
         assert_eq!(bf_ask.owner_title.as_deref(), Some("Staff Engineer"));
+    }
+
+    #[test]
+    fn source_link_auto_derivation_and_wake_on_new_activity() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        // 1. Upsert with explicit source_link + auto-derived Slack/Gmail/Granola links
+        let rep = merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "upserts": [
+                    {
+                        "id": "s:G010P3AFD2M:1795533409.961059",
+                        "source": "slack",
+                        "subject": "Slack auto link",
+                        "topic": "Alpha",
+                        "ask_date": "2026-12-01",
+                        "summary": "Slack ask without explicit link.",
+                        "owner": "Stefan Marx",
+                        "owner_group": "corpdev",
+                        "state": "in_progress"
+                    },
+                    {
+                        "id": "g:1a2513cfd8522a70#1",
+                        "source": "gmail",
+                        "subject": "Gmail explicit source_link",
+                        "topic": "Beta",
+                        "ask_date": "2026-12-02",
+                        "summary": "Gmail ask with explicit source_link.",
+                        "source_link": "https://mail.google.com/mail/u/0/#all/1a2513cfd8522a70",
+                        "owner": "Stefan Marx",
+                        "owner_group": "corpdev",
+                        "state": "open"
+                    },
+                    {
+                        "id": "m:not_ea0yw2l8tk5hln#1",
+                        "source": "granola",
+                        "subject": "Granola auto link",
+                        "topic": "Gamma",
+                        "ask_date": "2026-12-03",
+                        "summary": "Meeting ask without explicit link.",
+                        "owner": "Stefan Marx",
+                        "owner_group": "corpdev",
+                        "state": "answered"
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(rep.added, 3);
+
+        let asks = list_oli_asks(&conn, Some("bharat")).unwrap();
+        assert_eq!(
+            asks.iter().find(|a| a.id == "s:G010P3AFD2M:1795533409.961059").unwrap().url.as_deref(),
+            Some("https://dd.enterprise.slack.com/archives/G010P3AFD2M/p1795533409961059")
+        );
+        assert_eq!(
+            asks.iter().find(|a| a.id == "g:1a2513cfd8522a70#1").unwrap().url.as_deref(),
+            Some("https://mail.google.com/mail/u/0/#all/1a2513cfd8522a70")
+        );
+        assert_eq!(
+            asks.iter().find(|a| a.id == "m:not_ea0yw2l8tk5hln#1").unwrap().url.as_deref(),
+            Some("https://notes.granola.ai/d/not_ea0yw2l8tk5hln")
+        );
+
+        // 2. Manually mark ask #1 as 'answered', ask #2 as 'mute', and ask #3 as 'snooze'
+        set_oli_ask_triage(
+            &conn,
+            &OliSetAskTriageInput {
+                tracker_slug: Some("bharat".into()),
+                id: "s:G010P3AFD2M:1795533409.961059".into(),
+                triage_state: Some(Some("answered".into())),
+                triage_snooze_until: None,
+                triage_pinned: None,
+                triage_note: None,
+            },
+        )
+        .unwrap();
+        set_oli_ask_triage(
+            &conn,
+            &OliSetAskTriageInput {
+                tracker_slug: Some("bharat".into()),
+                id: "g:1a2513cfd8522a70#1".into(),
+                triage_state: Some(Some("mute".into())),
+                triage_snooze_until: None,
+                triage_pinned: None,
+                triage_note: None,
+            },
+        )
+        .unwrap();
+        set_oli_ask_triage(
+            &conn,
+            &OliSetAskTriageInput {
+                tracker_slug: Some("bharat".into()),
+                id: "m:not_ea0yw2l8tk5hln#1".into(),
+                triage_state: Some(Some("snooze".into())),
+                triage_snooze_until: Some(Some("2027-01-01".into())),
+                triage_pinned: None,
+                triage_note: None,
+            },
+        )
+        .unwrap();
+
+        // 3. New activity via patches (response on #1, newer last_activity on #2) AND upsert (new followup on #3)
+        //    must wake ALL THREE back to active!
+        let wake_rep = merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "patches": [
+                    {
+                        "id": "s:G010P3AFD2M:1795533409.961059",
+                        "add_responses": [{ "who": "Jane", "group": "product", "date": "2026-12-08", "summary": "New reply arrived." }]
+                    },
+                    {
+                        "id": "g:1a2513cfd8522a70#1",
+                        "set": { "last_activity": "2026-12-08" }
+                    }
+                ],
+                "upserts": [
+                    {
+                        "id": "m:not_ea0yw2l8tk5hln#1",
+                        "source": "granola",
+                        "last_activity": "2026-12-08",
+                        "followup_notes": ["2026-12-08: Bharat asked again in sync."]
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(wake_rep.woken, 3, "all 3 silenced/answered asks must wake on new activity");
+
+        let after = list_oli_asks(&conn, Some("bharat")).unwrap();
+        let a1 = after.iter().find(|a| a.id == "s:G010P3AFD2M:1795533409.961059").unwrap();
+        let a2 = after.iter().find(|a| a.id == "g:1a2513cfd8522a70#1").unwrap();
+        let a3 = after.iter().find(|a| a.id == "m:not_ea0yw2l8tk5hln#1").unwrap();
+        assert_eq!(a1.triage_state, None);
+        assert_eq!(a2.triage_state, None);
+        assert_eq!(a3.triage_state, None);
+        assert_eq!(a3.triage_snooze_until, None);
+        assert_eq!(a3.state, "open", "previously answered ask reopens on new activity");
     }
 }

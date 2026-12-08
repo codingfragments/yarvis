@@ -536,6 +536,14 @@
 		});
 	}
 
+	function sourceLabel(src: string): string {
+		const s = (src || '').toLowerCase();
+		if (s === 'slack') return 'Slack';
+		if (s === 'granola') return 'Granola';
+		if (s === 'gmail') return 'Gmail';
+		return 'Source';
+	}
+
 	function stateBadgeClass(st: string): string {
 		switch (st) {
 			case 'open':
@@ -974,7 +982,7 @@
 													onclick={(e) => { e.stopPropagation(); void openUrl(ask.url); }}
 												>
 													<ExternalLink class="w-3 h-3" />
-													<span>{ask.source === 'slack' ? 'Slack' : 'Gmail'}</span>
+													<span>{sourceLabel(ask.source)}</span>
 												</button>
 											{/if}
 										</div>
