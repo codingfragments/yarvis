@@ -73,9 +73,20 @@
 	const todayIso = new Date().toISOString().slice(0, 10);
 	const todayMs = Date.parse(todayIso + 'T12:00:00Z');
 
+	const HOT_ACTIVE_STORAGE_KEY = 'yarvis.trackers.overviewHotActiveOnly';
+
 	let windowDays = $state<30 | 60 | 90 | 180>(60);
-	let showAllLanes = $state(false);
+	let hotAndActiveOnly = $state(true);
 	let attTab = $state<'waiting' | 'hot' | 'pinned'>('waiting');
+
+	function toggleHotAndActive() {
+		hotAndActiveOnly = !hotAndActiveOnly;
+		try {
+			localStorage.setItem(HOT_ACTIVE_STORAGE_KEY, hotAndActiveOnly ? '1' : '0');
+		} catch {
+			// Ignore storage errors
+		}
+	}
 	let hoveredTip = $state<{
 		x: number;
 		y: number;
@@ -140,6 +151,19 @@
 		return isLive(a) && idleDays(a) >= 14;
 	}
 
+	function isHotOrActiveAsk(a: OliAskRecord): boolean {
+		if (isParked(a)) return false;
+		if (a.triage_pinned || Boolean(topicTriageMap.get(a.topic)?.pinned)) return true;
+		// Hot: touched or followed up within the last 14 days
+		if (daysAgo(a.last_activity || a.ask_date) <= 14) return true;
+		// Active: still open / in progress and not gone cold (>21d idle)
+		if (isLive(a) && idleDays(a) <= 21) return true;
+		return false;
+	}
+
+	const displayAsks = $derived(hotAndActiveOnly ? asks.filter(isHotOrActiveAsk) : asks);
+	const suppressedAskCount = $derived(Math.max(0, asks.length - displayAsks.length));
+
 	function stateColor(st: string): string {
 		switch (st) {
 			case 'open':
@@ -188,8 +212,8 @@
 
 	// 1. 6-Card Executive KPIs
 	const kpiStats = $derived.by(() => {
-		const active = asks.filter((a) => !isParked(a));
-		const parkedCount = asks.length - active.length;
+		const active = displayAsks.filter((a) => !isParked(a));
+		const parkedCount = displayAsks.length - active.length;
 		const byState: Record<string, number> = {};
 		let staleCount = 0;
 		for (const a of active) {
@@ -197,7 +221,7 @@
 			byState[st] = (byState[st] ?? 0) + 1;
 			if (isStale(a)) staleCount++;
 		}
-		const frs = asks
+		const frs = displayAsks
 			.map((a) => a.first_response_days)
 			.filter((v): v is number => v !== null && Number.isFinite(v))
 			.sort((a, b) => a - b);
@@ -212,7 +236,7 @@
 			: 0;
 
 		return {
-			total: asks.length,
+			total: displayAsks.length,
 			activeTotal: Math.max(1, active.length),
 			parkedCount,
 			open: byState.open ?? 0,
@@ -347,14 +371,16 @@
 	});
 
 	const visibleLanes = $derived.by(() => {
-		const filtered = showAllLanes
-			? topicLanes
-			: topicLanes.filter(
+		const filtered = hotAndActiveOnly
+			? topicLanes.filter(
 					(t) =>
 						!t.parked &&
-						(t.asks.length > 1 || t.touches.length > 1 || t.heat === 'hot') &&
+						(Boolean(topicTriageMap.get(t.name)?.pinned) ||
+							t.heat === 'hot' ||
+							(t.heat === 'warm' && t.openCount > 0)) &&
 						parseMs(t.lastDate) >= pulseStartMs
-				);
+				)
+			: topicLanes;
 		return [...filtered].sort(
 			(a, b) =>
 				b.lastTouchDate.localeCompare(a.lastTouchDate) || b.touches.length - a.touches.length
@@ -367,6 +393,13 @@
 	let containerW = $state(960);
 
 	onMount(() => {
+		try {
+			const saved = localStorage.getItem(HOT_ACTIVE_STORAGE_KEY);
+			if (saved === '0') hotAndActiveOnly = false;
+			else if (saved === '1') hotAndActiveOnly = true;
+		} catch {
+			// Ignore storage errors
+		}
 		if (!pulseWrapEl || typeof ResizeObserver === 'undefined') return;
 		const ro = new ResizeObserver((entries) => {
 			for (const entry of entries) {
@@ -420,7 +453,7 @@
 				team: 0
 			});
 		}
-		for (const lane of topicLanes) {
+		for (const lane of visibleLanes) {
 			for (const t of lane.touches) {
 				const wi = Math.floor((parseMs(t.date) - pulseStartMs) / DAY / 7);
 				if (wi >= 0 && wi < buckets.length) buckets[wi].oli++;
@@ -440,26 +473,26 @@
 	// 3. Attention Queue
 	const attentionItems = $derived.by(() => {
 		if (attTab === 'waiting') {
-			return asks
+			return displayAsks
 				.filter((a) => !isParked(a) && (effectiveState(a) === 'open' || isStale(a)))
 				.sort((a, b) => idleDays(b) - idleDays(a));
 		}
 		if (attTab === 'hot') {
-			return asks
+			return displayAsks
 				.filter((a) => daysAgo(a.ask_date) <= 7 || a.followups.some((d) => daysAgo(d) <= 7))
 				.sort((a, b) => (b.last_activity || b.ask_date).localeCompare(a.last_activity || a.ask_date));
 		}
-		return asks
+		return displayAsks
 			.filter((a) => a.triage_pinned)
 			.sort((a, b) => (b.last_activity || b.ask_date).localeCompare(a.last_activity || a.ask_date));
 	});
 
-	const pinnedCount = $derived(asks.filter((a) => a.triage_pinned).length);
+	const pinnedCount = $derived(displayAsks.filter((a) => a.triage_pinned).length);
 
 	// 4. Owner Group Board
 	const groupCards = $derived.by(() => {
 		return GROUPS.map((g) => {
-			const list = asks.filter((a) => a.owner_group === g.k && !isParked(a));
+			const list = displayAsks.filter((a) => a.owner_group === g.k && !isParked(a));
 			const byState: Record<string, number> = {};
 			const ownerCounts = new Map<string, number>();
 			let live = 0;
@@ -503,13 +536,40 @@
 </script>
 
 <div class="flex flex-col gap-5 w-full pb-6">
+	<!-- Overview Focus Filter Bar (single toggle: Hot & Active vs All) -->
+	<div class="flex items-center justify-between gap-2 flex-wrap">
+		<div class="text-xs text-base-content/55">
+			{#if hotAndActiveOnly}
+				Showing <strong class="text-base-content">{displayAsks.length}</strong> hot &amp; active asks across <strong class="text-base-content">{visibleLanes.length}</strong> lanes
+				{#if suppressedAskCount > 0}
+					<span class="font-mono text-base-content/45">({suppressedAskCount} cold/old hidden)</span>
+				{/if}
+			{:else}
+				Showing all <strong class="text-base-content">{asks.length}</strong> asks across <strong class="text-base-content">{visibleLanes.length}</strong> lanes
+			{/if}
+		</div>
+		<button
+			type="button"
+			class="btn btn-xs gap-1.5 {hotAndActiveOnly
+				? 'btn-warning'
+				: 'btn-ghost border border-base-content/15 text-base-content/75'}"
+			onclick={toggleHotAndActive}
+			title={hotAndActiveOnly
+				? 'Suppressing cold (>21d) and old resolved asks — click to show all'
+				: 'Showing all asks including cold & old — click for Hot & Active only'}
+		>
+			<Flame class="w-3.5 h-3.5" />
+			<span>{hotAndActiveOnly ? 'Hot & Active' : `All (${asks.length})`}</span>
+		</button>
+	</div>
+
 	<!-- 1. 6-Card Executive KPI Strip -->
 	<section class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-2.5">
 		<!-- Total + stacked state bar -->
 		<div class="rounded-xl bg-base-200/50 border border-base-content/10 p-3 flex flex-col gap-1.5">
 			<div class="text-2xl font-mono font-bold text-base-content leading-none">{kpiStats.total}</div>
 			<div class="text-[11px] text-base-content/55">
-				asks tracked{kpiStats.parkedCount > 0 ? ` · ${kpiStats.parkedCount} parked` : ''}
+				{hotAndActiveOnly ? 'hot & active asks' : 'asks tracked'}{kpiStats.parkedCount > 0 ? ` · ${kpiStats.parkedCount} parked` : ''}
 			</div>
 			<div class="h-1.5 w-full rounded-full overflow-hidden flex bg-base-300/70 mt-auto">
 				{#each STATES as s (s.k)}
@@ -577,13 +637,6 @@
 						</button>
 					{/each}
 				</div>
-				<button
-					type="button"
-					class="btn btn-xs btn-ghost border border-base-content/10"
-					onclick={() => (showAllLanes = !showAllLanes)}
-				>
-					{showAllLanes ? 'Hot & active only' : `Show all (${topicLanes.length})`}
-				</button>
 			</div>
 		</div>
 
@@ -606,6 +659,14 @@
 		</div>
 
 		<div bind:this={pulseWrapEl} class="relative w-full overflow-x-auto">
+			{#if visibleLanes.length === 0 && hotAndActiveOnly && topicLanes.length > 0}
+				<div class="py-8 text-center flex flex-col items-center gap-2 text-xs text-base-content/55">
+					<span>No hot or active topic lanes in the last {windowDays}d ({topicLanes.length} cold/old hidden).</span>
+					<button type="button" class="btn btn-xs btn-ghost border border-base-content/15" onclick={toggleHotAndActive}>
+						Show All ({asks.length})
+					</button>
+				</div>
+			{:else}
 			<svg width={W} height={svgHeight} viewBox="0 0 {W} {svgHeight}" class="block select-none">
 				<!-- Weekly vertical gridlines & dates -->
 				{#each weekBuckets as wk (wk.iso)}
@@ -874,6 +935,7 @@
 					</g>
 				{/each}
 			</svg>
+			{/if}
 		</div>
 	</section>
 
