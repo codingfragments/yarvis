@@ -95,7 +95,23 @@ pub struct RunBootstrap {
     pub pending_instructions: Vec<ClaudeInstruction>,
     pub existing_today_event_count: i64,
     pub existing_tomorrow_event_count: i64,
+    /// Compact UI/Markdown formatting rules for this run (full spec: yarvis://docs/formatting-guidelines).
+    pub formatting_guidelines: String,
 }
+
+/// Compact formatting contract returned automatically in `get_run_bootstrap` so every run
+/// and its subagents format content consistently for Yarvis Dashboard v2 surfaces.
+pub const COMPACT_FORMATTING_GUIDELINES: &str = "\
+Yarvis UI Formatting Rules (full spec: yarvis://docs/formatting-guidelines):
+- Right Rail Inspectors (~330px inner width): bold, italic, `inline code`, compact bullets/numbered lists, and 2-column tables max (| Metric | Value | or | Loop | Status |). Never use #/## headings, >2-col tables, images, fenced code blocks, or raw HTML.
+- Inline [label](https://...) links: allowed ONLY in `prior_recap` and `deep_brief.summary`. Everywhere else put URLs in `link_url` or `sources[]`.
+- `prior_recap` (Background & History): NEVER a single paragraph. Use reverse-chronological bullets (newest first, ~6-10 max), each starting with a bold date: `- **Dec 8** — takeaway *[Gmail]*`. Use a 2-col table only for 3+ structured metrics/open loops.
+- `objective`: 2-3 sentences max; **bold** the #1 goal, decision, or blocker.
+- `talking_points[]`: 3-5 items with **bold 2-4 word lead-ins**; no leading `-` or numbering.
+- `event_updates.summary` & `deep_brief.summary`: 1-3 crisp lines or 2-3 tight bullets; **bold** key deltas/numbers.
+- `tracked_topics`: plain `headline` (<=12 words); **bold** core change in `delta_note`; **bold** lead-in `bullets[]` (no leading `-`); full GFM in `long_markdown` (Snapshot table -> ## Recent Deltas -> ## Open Questions & Risks -> ## Key Contacts & Links).
+- `email` / `slack` / `intel` summaries & `focus_text`: 1-2 crisp sentences with **bold** ask/deadline/metric; plain `action_needed` (<=12 words).
+- Hygiene: readable dates (`**Dec 8**`, add year only if not current year), bold 2-5 key words (never whole sentences), tag uncertain figures `*(unverified)*`, backtick `#channels`/slugs, no decorative emoji in sidebar fields.";
 
 fn normalize_channel_name(raw: &str) -> String {
     let trimmed = raw.trim().to_lowercase();
@@ -500,6 +516,7 @@ pub fn get_run_bootstrap(
         pending_instructions,
         existing_today_event_count,
         existing_tomorrow_event_count,
+        formatting_guidelines: COMPACT_FORMATTING_GUIDELINES.to_string(),
     })
 }
 

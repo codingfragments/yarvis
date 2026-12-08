@@ -12,6 +12,7 @@
 	import type { TrackedTopicDetailV2 } from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
+	import V2Markdown from './V2Markdown.svelte';
 
 	interface Props {
 		detail: TrackedTopicDetailV2 | null;
@@ -182,14 +183,16 @@
 								{upd.headline}
 							</div>
 							{#if upd.delta_note}
-								<div class="text-xs text-primary/90 leading-snug">Δ {upd.delta_note}</div>
+								<div class="text-xs text-primary/90 leading-snug">
+									Δ <V2Markdown text={upd.delta_note} inline={true} allowTables={false} />
+								</div>
 							{/if}
 							{#if upd.bullets.length > 0}
 								<ul class="flex flex-col gap-0.5 pt-0.5">
 									{#each upd.bullets as b}
 										<li class="text-xs text-base-content/75 flex items-start gap-1.5 leading-snug">
 											<span class="text-base-content/40">•</span>
-											<span>{b}</span>
+											<V2Markdown text={b} inline={true} allowTables={false} />
 										</li>
 									{/each}
 								</ul>

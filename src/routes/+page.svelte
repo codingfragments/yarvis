@@ -23,6 +23,7 @@
 	import { isTauri } from '$lib/services/tauri';
 	import { fmtMinutesAway, liveMinutesAway, staleness } from '$lib/dashboard/format';
 	import { formatUtcTime, resolveDisplayTimeZone, todayDateInZone } from '$lib/dashboard/timezone';
+	import { stripMarkdown } from '$lib/dashboard/markdown';
 	import type { ActionItemPreviewV2, DayOverviewV2 } from '$lib/types/dashboardV2';
 
 	const settings = getSettingsStore();
@@ -399,7 +400,7 @@
 							<span>Today’s focus</span>
 						</div>
 						<p class="text-xs text-base-content/85 leading-relaxed whitespace-pre-wrap break-words">
-							{ov.day.focus_text}
+							{stripMarkdown(ov.day.focus_text)}
 						</p>
 					</section>
 				{/if}
