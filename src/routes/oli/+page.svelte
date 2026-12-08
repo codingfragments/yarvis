@@ -59,10 +59,8 @@
 	// Manual search & tab-specific filters (NEVER overwritten by clicks!)
 	let query = $state('');
 	let stateFilter = $state<string>('active');
-	let groupFilter = $state<string>('all');
 	let themeFilter = $state<string>('all');
 	let interestFilter = $state<string>('all');
-	let pinnedOnly = $state(false);
 	let hasNoteOnly = $state(false);
 	let hideMutedSnoozed = $state(true);
 
@@ -266,10 +264,8 @@
 			} else if (stateFilter !== 'all' && a.state !== stateFilter) {
 				return false;
 			}
-			if (groupFilter !== 'all' && a.owner_group !== groupFilter) return false;
 			if (themeFilter !== 'all' && a.theme !== themeFilter) return false;
 			if (interestFilter !== 'all' && a.interest !== interestFilter) return false;
-			if (pinnedOnly && !a.triage_pinned) return false;
 			if (hasNoteOnly && !a.triage_note.trim()) return false;
 			if (hideMutedSnoozed) {
 				if (a.triage_state === 'mute' || a.triage_state === 'snooze') return false;
@@ -623,14 +619,6 @@
 					<option value="fyi">FYI</option>
 					<option value="passed">Passed</option>
 				</select>
-				<select class="select select-xs select-bordered text-xs" bind:value={groupFilter}>
-					<option value="all">All groups</option>
-					<option value="corpdev">CorpDev</option>
-					<option value="product">Product</option>
-					<option value="eng">Eng</option>
-					<option value="sales">Sales</option>
-					<option value="other">Other</option>
-				</select>
 				<select class="select select-xs select-bordered text-xs" bind:value={themeFilter}>
 					<option value="all">All themes</option>
 					{#each themes as th}
@@ -643,14 +631,6 @@
 					<option value="medium">Medium</option>
 					<option value="low">Low</option>
 				</select>
-				<button
-					type="button"
-					class="btn btn-xs gap-1 {pinnedOnly ? 'btn-primary' : 'btn-ghost border border-base-content/10'}"
-					onclick={() => (pinnedOnly = !pinnedOnly)}
-				>
-					<Pin class="w-3 h-3" />
-					<span>Pinned</span>
-				</button>
 				<button
 					type="button"
 					class="btn btn-xs gap-1 {hasNoteOnly ? 'btn-secondary' : 'btn-ghost border border-base-content/10'}"

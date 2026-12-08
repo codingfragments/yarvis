@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { Clock, Flame, Pin, Users } from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import type {
@@ -358,12 +359,29 @@
 		);
 	});
 
-	// SVG geometry
-	const W = 1000;
-	const LBL = 215;
-	const RIGHT = 112;
+	// Responsive 1:1 CSS-pixel SVG geometry: fonts stay crisp at a steady 11-12px
+	// while ONLY the horizontal timeline area (X0..X1) stretches or compresses!
+	let pulseWrapEl = $state<HTMLDivElement | null>(null);
+	let containerW = $state(960);
+
+	onMount(() => {
+		if (!pulseWrapEl || typeof ResizeObserver === 'undefined') return;
+		const ro = new ResizeObserver((entries) => {
+			for (const entry of entries) {
+				const w = Math.floor(entry.contentRect.width);
+				if (w > 0) containerW = w;
+			}
+		});
+		ro.observe(pulseWrapEl);
+		containerW = Math.floor(pulseWrapEl.clientWidth) || 960;
+		return () => ro.disconnect();
+	});
+
+	const W = $derived(Math.max(660, containerW));
+	const LBL = 205;
+	const RIGHT = 108;
 	const X0 = LBL;
-	const X1 = W - RIGHT;
+	const X1 = $derived(W - RIGHT);
 	const TOP = 26;
 	const HIST = 68;
 	const ROW = 28;
@@ -585,8 +603,8 @@
 			</span>
 		</div>
 
-		<div class="relative w-full overflow-x-auto">
-			<svg viewBox="0 0 {W} {svgHeight}" class="w-full min-w-[700px] h-auto select-none">
+		<div bind:this={pulseWrapEl} class="relative w-full overflow-x-auto">
+			<svg width={W} height={svgHeight} viewBox="0 0 {W} {svgHeight}" class="block select-none">
 				<!-- Weekly vertical gridlines & dates -->
 				{#each weekBuckets as wk (wk.iso)}
 					<line
