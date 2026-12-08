@@ -1,24 +1,33 @@
 ---
 name: ask-tracker
-version: 3.0.1
-description: Refresh one or all Executive Ask Trackers (Oli, Bharat, Alexis, Sesh, or any principal configured in Yarvis Settings) directly into Yarvis SQLite via yarvis mcp. Covers Gmail, Slack, and Granola without legacy Python scripts or HTML builds.
+version: 3.1.0
+description: Refresh one or all Executive Ask Trackers (Oli, Bharat, Alexis, Sesh, Erhan, or any principal configured in Yarvis Settings) directly into Yarvis SQLite via yarvis mcp. Covers Gmail, Slack, and Granola with strict write safety, closed-ask audit support, and post-write verification.
 ---
 
 # Executive Ask Tracker (Yarvis Native Multi-Principal)
 
-Refresh asks, follow-ups, responses, and progress updates from any tracked executive (Oli, Bharat, Alexis, Sesh, or any principal added in Yarvis Settings) directly into Yarvis SQLite (`~/.yarvis/yarvis.db`) via `yarvis mcp`. Yarvis watches the database and updates `/trackers` and `/trackers/<slug>` live in real time.
+Refresh asks, follow-ups, responses, and progress updates from any tracked executive (Oli, Bharat, Alexis, Sesh, Erhan, or any principal added in Yarvis Settings) directly into Yarvis SQLite (`~/.yarvis/yarvis.db`) via `yarvis mcp`. Yarvis watches the database and updates `/trackers` and `/trackers/<slug>` live in real time.
 
 No Python scripts, no JSON files on disk, no HTML builds, and no file writes required.
 
 ## Parameters & Target Selection
 
 The caller may pass:
-- `tracker`: a single tracker slug (`oli`, `bharat`, `alexis`, `sesh`, ...), a comma-separated list (`oli,bharat`), or `all` (every active tracker returned by `ask_tracker_list(active_only=true)`). Default if unspecified: `oli`.
-- `mode`: `incremental` (default) or `sweep` (full re-check of stale open/in-progress asks + wider lookback).
+- `tracker`: a single tracker slug (`oli`, `bharat`, `alexis`, `sesh`, `erhan`, ...), a comma-separated list (`oli,bharat`), or `all` (every active tracker returned by `ask_tracker_list(active_only=true)`). Default if unspecified: `oli`.
+- `mode`: `incremental` (default), `sweep` (full re-check of stale open/in-progress asks + wider lookback), or `audit` (inspect & patch missing dates, unresolved groups, or stale states including closed asks).
   - If running on an **even ISO week Monday** and mode is unspecified, default to `sweep`; otherwise `incremental`.
   - If a tracker has **zero asks and no cursors yet** (first-time bootstrap), automatically run an initial 60-day `sweep` lookback so the tracker starts populated.
 
 If `tracker=all` or multiple slugs are requested, call `ask_tracker_list(active_only=true)` first, then process each target tracker cleanly (sequentially or via parallel subagents, one per tracker slug). Never mix asks or updates across tracker slugs.
+
+## Core Write & Data Integrity Rules
+
+1. **Canonical `snake_case` field names everywhere:** Always use `ask_date`, `owner_group`, `owner_title`, `ask_type`, `last_activity`, `next_step`, `followup_notes`, `source_id` on both `upserts[]` and `patches[].set`. (Yarvis also accepts legacy aliases, and flags any unknown patch key in `problems[]`.)
+2. **Use `patches[]` to edit existing asks; never re-upsert blindly:** `upserts[]` is for brand-new asks. To fix an existing ask's `ask_date`, `owner_group`, `state`, `topic`, `summary`, `next_step`, or `responses`, inspect it first with `ask_tracker_list_asks` and send a targeted entry in `patches[]`.
+3. **Inspect closed asks before auditing or repairing:** `ask_tracker_get_recheck` returns live asks (`open`, `in_progress`, recent `fyi`). Whenever repairing missing fields or checking closed asks (`answered`, `passed`, `fyi`), call `ask_tracker_list_asks({ tracker, include_closed: true, only_missing_fields: true })` (or pass `ids: [...]`) so existing summaries and response details are preserved.
+4. **State transitions on replied threads:** Whenever an ask has team replies (`responses.length > 0`), never leave `state = "open"`. Set `"in_progress"` if follow-up work remains, or `"answered"` once substantively resolved.
+5. **Team-lead principals (e.g. Bharat, Erhan):** Count only **direct requests or explicit questions** from the principal as asks. Routine status reports, newsletters, and passive FYIs belong in `updates[]` or `state: "fyi"`.
+6. **Cursor integrity:** Advance `cursors.<source>` (`gmail`, `slack`, `granola`) to **today's date (`YYYY-MM-DD`)** ONLY when that source was fully read through the window (even if 0 new asks were found). Never write the lookback start date (e.g. `today - 60d`) into a cursor, and leave a source's cursor untouched (logging the gap in `problems[]`) if collection was truncated or skipped. To intentionally rewind a cursor, pass `reset_cursors: true` with the desired earlier date.
 
 ## Step 0: Startup & Identity Resolution via `yarvis mcp`
 
@@ -57,18 +66,20 @@ Use `identity.email`, `identity.slack_user_id`, `identity.aliases`, and `identit
 
 1. **Gmail:**
    - Search messages from/to `identity.email` (or `identity.person_name` if email unavailable) after `cursors.gmail` (or last 60 days on initial bootstrap).
-   - For any message matching an ask in `live` or introducing a new ask, read the full thread so you capture both the principal's ask/follow-ups and team responses.
-   - Ignore automated notifications, calendar invite noise, and threads where the principal was merely CC'd without asking or commenting.
+   - If a search returns no page token or hits result caps, split by month using `after:` / `before:` date windows so nothing is silently truncated.
+   - Read huge threads message-by-message via `get_message`. Skip automated alerts, calendar invite noise, and threads where the principal was merely CC'd without asking or commenting.
 2. **Slack:**
+   - Always request **detailed** output (concise output omits channel IDs and timestamps) and paginate until the end.
    - Search `from:<@slack_user_id>` after `cursors.slack` (or last 60 days on initial bootstrap), plus messages mentioning the principal's aliases if relevant to open asks.
-   - Read parent threads (`slack_read_thread`) for any hit so you capture team replies, owner handoffs, and whether the principal later acknowledged or followed up.
+   - Read parent threads (`slack_read_thread`) for any hit so you capture team replies, owner handoffs, and whether the principal later acknowledged or followed up. Remember the Unix `ts` in `s:<channel>:<ts>` gives the true `ask_date`.
    - Skip casual emoji-only reactions unless the principal explicitly asked a question or requested follow-up.
 3. **Granola (Meetings & Progress Updates):**
-   - Check recent Granola meetings since `cursors.granola` involving `identity.person_name` or touching topics in `live` / `existing_topics`.
+   - Paginate `search_meetings` via `next_cursor` until complete for the window, and fetch in-window meetings via `get_meetings` in batches of 10.
    - Extract concrete progress updates (`updates[]`) and any direct asks the principal made in the meeting.
-4. **Live Re-Check:**
+   - **Privacy boundary:** Skip private people-management, HR, compensation, and performance-review content.
+4. **Live Re-Check & Stefan's Notes:**
    - For asks in `live`, check whether the thread has new team responses, a new follow-up from the principal, or resolution (`answered` / `passed`).
-   - Also read every item in `unseen_notes` from Stefan: incorporate his guidance (e.g. "answered offline", "owned by X", "re-file under topic Y") into your patches, and list every processed ask/topic ID in `notes_seen`.
+   - Read every item in `unseen_notes` from Stefan: apply his guidance into `patches[]`, and include every processed ask/topic ID in `notes_seen[]`.
 
 ## Step 2: Classify & Structure the Delta
 
@@ -78,8 +89,9 @@ For every new or changed ask:
   - Slack: `s:<channel_id>:<ts_clean>`
   - Granola: `m:<meeting_id>#1`
   - Reuse existing IDs from `known_ids` / `aliases` rather than creating duplicates.
+- **Required fields on new upserts:** Always provide `ask_date` (`YYYY-MM-DD`), `owner`, `owner_group` (`corpdev|product|eng|sales|other`), `topic`, `theme`, `state`, `interest`, `summary`, and `last_activity`.
 - **Topic & Theme:** Reuse an exact string from `existing_topics` whenever it fits. Themes: `M&A deal`, `Strategy`, `Product`, `Competitive`, `Partner / GTM`, `Org / Team`, `Operations`, `Other`.
-- **State:** `open` (no meaningful reply yet), `in_progress` (acknowledged/working, not closed), `answered` (substantively answered or resolved), `passed` (declined/dropped), `fyi` (informational, no action expected).
+- **State:** `open` (no team reply yet), `in_progress` (acknowledged/replied/working, not closed), `answered` (substantively answered or resolved), `passed` (declined/dropped), `fyi` (informational, no action expected).
 - **Interest:** `high` (urgent, repeated follow-up, or explicit strategic priority), `medium` (standard ask), `low` (lightweight question/FYI).
 - **Follow-up Notes:** Prefix each entry with the ISO date (`YYYY-MM-DD: <concise note>`) so the Yarvis chronological timeline renders accurate `+Nd` markers.
 - **Quotes & Summaries:** Keep `quote` verbatim and concise (1-2 sentences max). Write `summary` as crisp executive prose.
@@ -94,11 +106,34 @@ ask_tracker_merge_delta({
   "delta": {
     "kind": "incremental",
     "cursors": { "gmail": "YYYY-MM-DD", "slack": "YYYY-MM-DD", "granola": "YYYY-MM-DD" },
-    "upserts": [ /* new or full ask objects */ ],
+    "upserts": [
+      {
+        "id": "g:...",
+        "source": "gmail",
+        "subject": "...",
+        "topic": "Exact Topic",
+        "theme": "M&A deal",
+        "ask_date": "YYYY-MM-DD",
+        "ask_type": "request",
+        "summary": "...",
+        "quote": "...",
+        "owner": "Jane Doe",
+        "owner_group": "corpdev",
+        "state": "open",
+        "interest": "high",
+        "last_activity": "YYYY-MM-DD"
+      }
+    ],
     "patches": [
       {
         "id": "g:...",
-        "set": { "state": "answered", "nextStep": "...", "lastActivity": "YYYY-MM-DD" },
+        "set": {
+          "state": "answered",
+          "ask_date": "YYYY-MM-DD",
+          "owner_group": "product",
+          "next_step": "...",
+          "last_activity": "YYYY-MM-DD"
+        },
         "add_responses": [{ "who": "Name", "group": "corpdev", "date": "YYYY-MM-DD", "summary": "..." }],
         "add_followup_notes": ["YYYY-MM-DD: Principal followed up asking for timeline."],
         "add_aliases": []
@@ -108,9 +143,9 @@ ask_tracker_merge_delta({
       {
         "topic": "Exact Topic",
         "company": "Company or null",
-        "date": "YYYY-MM-DD",
+        "update_date": "YYYY-MM-DD",
         "who": "Name",
-        "group": "corpdev",
+        "owner_group": "corpdev",
         "summary": "What moved.",
         "url": "https://...",
         "source": "slack",
@@ -123,13 +158,14 @@ ask_tracker_merge_delta({
 })
 ```
 
-User triage state (`triage_state`, `triage_pinned`, `triage_note`) is automatically protected by Yarvis. If the principal posts a new follow-up on a snoozed or muted ask, Yarvis automatically wakes it.
+Inspect the returned `problems[]` array immediately; if any unknown field or missing date warning was returned, fix it with a follow-up patch before finishing.
 
-## Step 4: Classify Unknown People (Shared Directory)
+## Step 4: Verify & Classify Unknown People (After Final Merge)
 
-If `unknown_people` from Step 0 or newly added owners/responders have no group in the shared people directory:
-1. Call `ask_tracker_list_unknown_people()` to see remaining unassigned names across all trackers.
-2. Assign groups (`corpdev` | `product` | `eng` | `sales` | `other` | `exec`) with optional title & basis via:
+Always run this step **after** all `ask_tracker_merge_delta` calls finish:
+1. Call `ask_tracker_list_unknown_people()` to see every unassigned owner/responder across all trackers.
+2. For each unknown person, look up their real title/department via Slack user search/profile (`slack_search_users` / `slack_read_user_profile`) rather than guessing solely from thread context.
+3. Batch-save assignments (`corpdev` | `product` | `eng` | `sales` | `other` | `exec`) with verified `title` and `basis`:
    ```json
    ask_tracker_set_people({
      "people": [
@@ -137,11 +173,25 @@ If `unknown_people` from Step 0 or newly added owners/responders have no group i
      ]
    })
    ```
+   Yarvis automatically backfills `owner_group` (and missing `owner_title`) on existing asks currently set to `other` and returns `{ saved, asks_backfilled }`.
 
-## Step 5: Concise Report
+## Step 5: Mandatory Post-Write Verification & Concise Report
+
+Before finishing, run a quick verification call for each refreshed tracker:
+
+```json
+ask_tracker_list_asks({
+  "tracker": "<slug>",
+  "include_closed": true,
+  "only_missing_fields": true
+})
+```
+
+If any ask is returned with a blank `ask_date`, unresolved `owner_group`, blank `summary`, or `state="open"` despite having `responses`, send a targeted `patches[]` call to resolve it.
 
 Output a short summary per refreshed tracker:
-- Tracker name & mode (`incremental` or `sweep`)
-- Counts: `added`, `changed`, `updates_added`, `woken` (snoozed/muted asks woken by a principal follow-up), `notes_seen_marked`
+- Tracker name & mode (`incremental`, `sweep`, or `audit`)
+- Counts: `added`, `changed`, `updates_added`, `notes_seen_marked`, `asks_backfilled`
+- Cursor state (`gmail`, `slack`, `granola`) and whether any source gap remains
+- Verification result (0 missing-field asks remaining, or exact list of any unresolvable items)
 - Top 3-5 notable new or changed items (with owner and state)
-- Any collection issues recorded in `problems[]`

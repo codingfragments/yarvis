@@ -308,6 +308,21 @@ pub struct OliSetTopicTriageInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OliSetPeopleReport {
+    pub saved: usize,
+    pub asks_backfilled: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct OliListAsksFilter {
+    pub tracker_slug: String,
+    pub include_closed: bool,
+    pub only_missing_fields: bool,
+    pub ids: Vec<String>,
+    pub limit: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OliPersonInput {
     pub name: String,
     pub group: String,
@@ -585,12 +600,83 @@ fn str_field(v: &Value, key: &str) -> String {
         .to_string()
 }
 
+fn str_field_any(v: &Value, keys: &[&str]) -> String {
+    for k in keys {
+        if let Some(s) = v.get(*k).and_then(Value::as_str).map(str::trim) {
+            if !s.is_empty() {
+                return s.to_string();
+            }
+        }
+    }
+    String::new()
+}
+
 fn opt_str_field(v: &Value, key: &str) -> Option<String> {
     v.get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+}
+
+fn opt_str_field_any(v: &Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(s) = v
+            .get(*k)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            return Some(s.to_string());
+        }
+    }
+    None
+}
+
+fn get_any<'a>(v: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    for k in keys {
+        if let Some(val) = v.get(*k) {
+            if !val.is_null() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+/// Derive a UTC `YYYY-MM-DD` date from a Slack ID (`s:C123:1765123456.789` / `s:C123:1765123456789` / `p1765123456...`)
+/// when the caller omitted `ask_date`.
+fn derive_slack_date_from_id(id: &str, source_id: &str) -> Option<String> {
+    for candidate in [source_id, id] {
+        for part in candidate.split([':', '/', '_', '-', 'p', 'P']) {
+            let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if digits.len() >= 10 {
+                if let Ok(secs) = digits[..10].parse::<i64>() {
+                    if (1_500_000_000..=2_200_000_000).contains(&secs) {
+                        if let Some(dt) = chrono::DateTime::<chrono::Utc>::from_timestamp(secs, 0) {
+                            return Some(dt.format("%Y-%m-%d").to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+fn lookup_person_group_and_title(conn: &Connection, owner: &str) -> Option<(String, Option<String>)> {
+    let trimmed = owner.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    conn.query_row(
+        "SELECT owner_group, title FROM oli_people WHERE LOWER(name) = LOWER(?1) LIMIT 1",
+        params![trimmed],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
+    )
+    .optional()
+    .ok()
+    .flatten()
 }
 
 fn normalize_state(raw: &str) -> String {
@@ -772,7 +858,7 @@ fn save_oli_meta(conn: &Connection, key: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<bool> {
+fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<(bool, Vec<String>)> {
     let id = str_field(v, "id");
     if id.is_empty() {
         return Err(CoreError::Message("Ask missing required 'id'".into()));
@@ -786,12 +872,13 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
         .unwrap_or(0)
         != 0;
 
+    let mut warnings = Vec::new();
     let now = now_utc();
     let source = {
         let s = str_field(v, "source");
         if s.is_empty() { "gmail".into() } else { s }
     };
-    let source_id = str_field(v, "source_id");
+    let source_id = str_field_any(v, &["source_id", "sourceId"]);
     let url = opt_str_field(v, "url");
     let also_json = v
         .get("also")
@@ -799,54 +886,72 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
         .map(|x| serde_json::to_string(x).unwrap_or_default());
     let subject = str_field(v, "subject");
     let topic = str_field(v, "topic");
-    let theme = {
-        let t = str_field(v, "theme");
-        if t.is_empty() { "Other".into() } else { t }
-    };
+    let explicit_theme = opt_str_field(v, "theme");
+    let theme = explicit_theme.clone().unwrap_or_else(|| "Other".into());
     let company = opt_str_field(v, "company");
-    let ask_date = str_field(v, "date");
-    let ask_type = {
-        let t = str_field(v, "type");
-        if t.is_empty() { "question".into() } else { t }
-    };
+    let mut ask_date = str_field_any(v, &["ask_date", "date", "askDate"]);
+    if ask_date.is_empty() && source.eq_ignore_ascii_case("slack") {
+        if let Some(derived) = derive_slack_date_from_id(&id, &source_id) {
+            ask_date = derived;
+        }
+    }
+    if ask_date.is_empty() && !existed {
+        warnings.push(format!("upsert '{id}': missing ask_date"));
+    }
+    let explicit_type = opt_str_field_any(v, &["ask_type", "type", "askType"]);
+    let ask_type = explicit_type.clone().unwrap_or_else(|| "question".into());
     let summary = str_field(v, "summary");
     let quote = str_field(v, "quote");
     let to_json = serde_json::to_string(v.get("to").unwrap_or(&json!([])))?;
     let owner = str_field(v, "owner");
-    let owner_title = opt_str_field(v, "ownerTitle");
-    let owner_group = normalize_group(&str_field(v, "group"));
-    let state = normalize_state(&str_field(v, "state"));
-    let interest = {
-        let i = str_field(v, "interest");
-        if i.is_empty() { "medium".into() } else { i }
-    };
+    let mut owner_title = opt_str_field_any(v, &["owner_title", "ownerTitle"]);
+    let raw_group = opt_str_field_any(v, &["owner_group", "group", "ownerGroup"]);
+    let mut owner_group = raw_group
+        .as_deref()
+        .map(normalize_group)
+        .unwrap_or_else(|| "other".to_string());
+    // Auto-fill owner_group & owner_title from shared oli_people when omitted or 'other'
+    if let Some((p_grp, p_title)) = lookup_person_group_and_title(conn, &owner) {
+        if owner_group == "other" && VALID_OLI_GROUPS.contains(&p_grp.as_str()) && p_grp != "other" {
+            owner_group = p_grp;
+        }
+        if owner_title.is_none() {
+            owner_title = p_title;
+        }
+    }
+    let group_was_explicit = raw_group.is_some();
+    let explicit_state = opt_str_field(v, "state");
+    let state = explicit_state
+        .as_deref()
+        .map(normalize_state)
+        .unwrap_or_else(|| "open".to_string());
+    let explicit_interest = opt_str_field(v, "interest");
+    let interest = explicit_interest.clone().unwrap_or_else(|| "medium".into());
     let reaction = opt_str_field(v, "reaction");
-    let next_step = opt_str_field(v, "next");
+    let next_step = opt_str_field_any(v, &["next_step", "next", "nextStep"]);
     let first_seen = {
-        let fs = str_field(v, "firstSeen");
+        let fs = str_field_any(v, &["first_seen", "firstSeen"]);
         if fs.is_empty() { now.clone() } else { fs }
     };
     let last_activity = {
-        let l = str_field(v, "last");
+        let l = str_field_any(v, &["last_activity", "last", "lastActivity"]);
         if l.is_empty() { ask_date.clone() } else { l }
     };
     let last_changed = {
-        let lc = str_field(v, "lastChanged");
+        let lc = str_field_any(v, &["last_changed", "lastChanged"]);
         if lc.is_empty() { now.clone() } else { lc }
     };
-    let oli_seen_at = opt_str_field(v, "oliSeenAt");
+    let oli_seen_at = opt_str_field_any(v, &["oli_seen_at", "oliSeenAt"]);
 
     let responses: Vec<OliResponseItem> = v
         .get("responses")
         .and_then(|x| serde_json::from_value(x.clone()).ok())
         .unwrap_or_default();
-    let first_response_days = v
-        .get("firstResponseDays")
+    let first_response_days = get_any(v, &["first_response_days", "firstResponseDays"])
         .and_then(Value::as_i64)
         .or_else(|| compute_first_response_days(&ask_date, &responses));
     let responses_json = serde_json::to_string(&responses)?;
-    let followup_notes_vec: Vec<String> = v
-        .get("followupNotes")
+    let followup_notes_vec: Vec<String> = get_any(v, &["followup_notes", "followupNotes"])
         .and_then(|x| serde_json::from_value(x.clone()).ok())
         .unwrap_or_default();
     let raw_fu_str = serde_json::to_string(v.get("followups").unwrap_or(&json!([])))?;
@@ -880,29 +985,33 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
             also_json = COALESCE(excluded.also_json, oli_asks.also_json),
             subject = CASE WHEN excluded.subject = '' THEN oli_asks.subject ELSE excluded.subject END,
             topic = CASE WHEN excluded.topic = '' THEN oli_asks.topic ELSE excluded.topic END,
-            theme = excluded.theme,
+            theme = CASE WHEN ?35 = 1 THEN excluded.theme ELSE oli_asks.theme END,
             company = COALESCE(excluded.company, oli_asks.company),
             ask_date = CASE WHEN excluded.ask_date = '' THEN oli_asks.ask_date ELSE excluded.ask_date END,
-            ask_type = excluded.ask_type,
+            ask_type = CASE WHEN ?36 = 1 THEN excluded.ask_type ELSE oli_asks.ask_type END,
             summary = CASE WHEN excluded.summary = '' THEN oli_asks.summary ELSE excluded.summary END,
             quote = CASE WHEN excluded.quote = '' THEN oli_asks.quote ELSE excluded.quote END,
-            to_json = excluded.to_json,
+            to_json = CASE WHEN excluded.to_json = '[]' THEN oli_asks.to_json ELSE excluded.to_json END,
             owner = CASE WHEN excluded.owner = '' THEN oli_asks.owner ELSE excluded.owner END,
             owner_title = COALESCE(excluded.owner_title, oli_asks.owner_title),
-            owner_group = excluded.owner_group,
-            state = excluded.state,
-            interest = excluded.interest,
+            owner_group = CASE
+                WHEN excluded.owner_group != 'other' THEN excluded.owner_group
+                WHEN ?37 = 1 THEN excluded.owner_group
+                ELSE oli_asks.owner_group
+            END,
+            state = CASE WHEN ?38 = 1 THEN excluded.state ELSE oli_asks.state END,
+            interest = CASE WHEN ?39 = 1 THEN excluded.interest ELSE oli_asks.interest END,
             reaction = COALESCE(excluded.reaction, oli_asks.reaction),
             next_step = COALESCE(excluded.next_step, oli_asks.next_step),
-            last_activity = excluded.last_activity,
+            last_activity = CASE WHEN excluded.last_activity = '' THEN oli_asks.last_activity ELSE excluded.last_activity END,
             last_changed = excluded.last_changed,
             oli_seen_at = COALESCE(excluded.oli_seen_at, oli_asks.oli_seen_at),
             first_response_days = COALESCE(excluded.first_response_days, oli_asks.first_response_days),
-            responses_json = excluded.responses_json,
-            followups_json = excluded.followups_json,
-            followup_notes_json = excluded.followup_notes_json,
-            aliases_json = excluded.aliases_json,
-            history_json = excluded.history_json,
+            responses_json = CASE WHEN excluded.responses_json = '[]' THEN oli_asks.responses_json ELSE excluded.responses_json END,
+            followups_json = CASE WHEN excluded.followups_json = '[]' THEN oli_asks.followups_json ELSE excluded.followups_json END,
+            followup_notes_json = CASE WHEN excluded.followup_notes_json = '[]' THEN oli_asks.followup_notes_json ELSE excluded.followup_notes_json END,
+            aliases_json = CASE WHEN excluded.aliases_json = '[]' THEN oli_asks.aliases_json ELSE excluded.aliases_json END,
+            history_json = CASE WHEN excluded.history_json = '[]' THEN oli_asks.history_json ELSE excluded.history_json END,
             thread_json = COALESCE(excluded.thread_json, oli_asks.thread_json),
             updated_at = excluded.updated_at",
         params![
@@ -910,11 +1019,16 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
             ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
             state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
             first_response_days, responses_json, followups_json, followup_notes_json, aliases_json,
-            history_json, thread_json, now
+            history_json, thread_json, now,
+            if explicit_theme.is_some() { 1 } else { 0 },
+            if explicit_type.is_some() { 1 } else { 0 },
+            if group_was_explicit { 1 } else { 0 },
+            if explicit_state.is_some() { 1 } else { 0 },
+            if explicit_interest.is_some() { 1 } else { 0 },
         ],
     )?;
 
-    Ok(!existed)
+    Ok((!existed, warnings))
 }
 
 // ── Import / Export ─────────────────────────────────────────────────────────
@@ -1372,15 +1486,62 @@ pub fn list_oli_unknown_people(conn: &Connection) -> Result<Vec<String>> {
     Ok(seen.into_iter().collect())
 }
 
-pub fn set_oli_people(conn: &Connection, people: &[OliPersonInput]) -> Result<usize> {
+pub fn list_tracker_asks_filtered(
+    conn: &Connection,
+    filter: &OliListAsksFilter,
+) -> Result<Vec<OliAskRecord>> {
+    let slug = normalize_tracker_slug(&filter.tracker_slug)?;
+    let _ = get_ask_tracker(conn, &slug)?
+        .ok_or_else(|| CoreError::Message(format!("Ask tracker '{slug}' not found")))?;
+    let all = list_oli_asks(conn, Some(&slug))?;
+    let id_set: std::collections::HashSet<String> = filter
+        .ids
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    let max_n = if filter.limit == 0 {
+        100
+    } else {
+        filter.limit.min(500)
+    };
+    let out: Vec<OliAskRecord> = all
+        .into_iter()
+        .filter(|a| {
+            if !id_set.is_empty() && !id_set.contains(&a.id) {
+                return false;
+            }
+            if !filter.include_closed && !matches!(a.state.as_str(), "open" | "in_progress") {
+                return false;
+            }
+            if filter.only_missing_fields {
+                let missing_date = a.ask_date.trim().is_empty();
+                let unresolved_group = a.owner_group == "other" && !a.owner.trim().is_empty();
+                let missing_summary = a.summary.trim().is_empty();
+                let replied_still_open = a.state == "open" && !a.responses.is_empty();
+                return missing_date || unresolved_group || missing_summary || replied_still_open;
+            }
+            true
+        })
+        .take(max_n)
+        .collect();
+    Ok(out)
+}
+
+pub fn set_oli_people_with_backfill(
+    conn: &Connection,
+    people: &[OliPersonInput],
+) -> Result<OliSetPeopleReport> {
     let now = now_utc();
     let tx = conn.unchecked_transaction()?;
     let mut saved = 0usize;
+    let mut asks_backfilled = 0usize;
     for p in people {
         let name = p.name.trim();
         if name.is_empty() { continue; }
         let grp = normalize_people_group(&p.group)?;
         let notes = p.notes.as_deref().map(str::trim);
+        let title = p.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         tx.execute(
             "INSERT INTO oli_people (name, owner_group, title, basis, notes, updated_at)
              VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ''), ?6)
@@ -1390,12 +1551,38 @@ pub fn set_oli_people(conn: &Connection, people: &[OliPersonInput]) -> Result<us
                 basis = COALESCE(excluded.basis, oli_people.basis),
                 notes = CASE WHEN ?5 IS NULL THEN oli_people.notes ELSE ?5 END,
                 updated_at = excluded.updated_at",
-            params![name, grp, p.title.as_deref(), p.basis.as_deref(), notes, now],
+            params![name, grp, title, p.basis.as_deref(), notes, now],
         )?;
+        // Backfill existing asks owned by this person whose owner_group is still 'other'
+        if VALID_OLI_GROUPS.contains(&grp.as_str()) && grp != "other" {
+            let n = tx.execute(
+                "UPDATE oli_asks
+                 SET owner_group = ?1,
+                     owner_title = COALESCE(owner_title, ?2),
+                     updated_at = ?3
+                 WHERE LOWER(owner) = LOWER(?4) AND owner_group = 'other'",
+                params![grp, title, now, name],
+            )?;
+            asks_backfilled += n;
+        } else if let Some(t) = title {
+            tx.execute(
+                "UPDATE oli_asks
+                 SET owner_title = ?1, updated_at = ?2
+                 WHERE LOWER(owner) = LOWER(?3) AND (owner_title IS NULL OR owner_title = '')",
+                params![t, now, name],
+            )?;
+        }
         saved += 1;
     }
     tx.commit()?;
-    Ok(saved)
+    Ok(OliSetPeopleReport {
+        saved,
+        asks_backfilled,
+    })
+}
+
+pub fn set_oli_people(conn: &Connection, people: &[OliPersonInput]) -> Result<usize> {
+    Ok(set_oli_people_with_backfill(conn, people)?.saved)
 }
 
 pub fn set_oli_ask_triage(conn: &Connection, input: &OliSetAskTriageInput) -> Result<OliAskRecord> {
@@ -1663,8 +1850,14 @@ pub fn merge_oli_delta(
     if let Some(upserts) = delta.get("upserts").and_then(Value::as_array) {
         for u in upserts {
             match upsert_ask_value(&tx, &slug, u) {
-                Ok(true) => added += 1,
-                Ok(false) => changed += 1,
+                Ok((true, warns)) => {
+                    added += 1;
+                    problems.extend(warns);
+                }
+                Ok((false, warns)) => {
+                    changed += 1;
+                    problems.extend(warns);
+                }
                 Err(e) => problems.push(format!("upsert error: {e}")),
             }
         }
@@ -1700,19 +1893,48 @@ pub fn merge_oli_delta(
                                 }
                             }
                         }
+                        "ask_date" | "date" | "askDate" => {
+                            if let Some(v) = s.filter(|x| !x.is_empty()) {
+                                ask.ask_date = v.into();
+                                if ask.last_activity.is_empty() || v > ask.last_activity.as_str() {
+                                    ask.last_activity = v.into();
+                                }
+                                touched = true;
+                            }
+                        }
+                        "subject" => if let Some(v) = s.filter(|x| !x.is_empty()) { ask.subject = v.into(); touched = true; },
+                        "quote" => if let Some(v) = s { ask.quote = v.into(); touched = true; },
+                        "ask_type" | "type" | "askType" => if let Some(v) = s.filter(|x| !x.is_empty()) { ask.ask_type = v.into(); touched = true; },
                         "topic" => if let Some(v) = s { ask.topic = v.into(); touched = true; },
                         "theme" => if let Some(v) = s { ask.theme = v.into(); touched = true; },
                         "company" => { ask.company = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         "summary" => if let Some(v) = s { ask.summary = v.into(); touched = true; },
-                        "owner" => if let Some(v) = s { ask.owner = v.into(); touched = true; },
-                        "ownerTitle" => { ask.owner_title = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
-                        "group" => if let Some(v) = s { ask.owner_group = normalize_group(v); touched = true; },
+                        "owner" => {
+                            if let Some(v) = s {
+                                ask.owner = v.into();
+                                if ask.owner_group == "other" {
+                                    if let Some((pg, pt)) = lookup_person_group_and_title(&tx, v) {
+                                        if VALID_OLI_GROUPS.contains(&pg.as_str()) && pg != "other" {
+                                            ask.owner_group = pg;
+                                        }
+                                        if ask.owner_title.is_none() {
+                                            ask.owner_title = pt;
+                                        }
+                                    }
+                                }
+                                touched = true;
+                            }
+                        }
+                        "owner_title" | "ownerTitle" => { ask.owner_title = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
+                        "owner_group" | "group" | "ownerGroup" => if let Some(v) = s { ask.owner_group = normalize_group(v); touched = true; },
                         "interest" => if let Some(v) = s { ask.interest = v.into(); touched = true; },
-                        "last" => if let Some(v) = s { ask.last_activity = v.into(); touched = true; },
-                        "next" => { ask.next_step = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
+                        "last_activity" | "last" | "lastActivity" => if let Some(v) = s { ask.last_activity = v.into(); touched = true; },
+                        "next_step" | "next" | "nextStep" => { ask.next_step = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         "reaction" => { ask.reaction = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
                         "url" => { ask.url = s.filter(|x| !x.is_empty()).map(str::to_string); touched = true; }
-                        _ => {}
+                        other => {
+                            problems.push(format!("patch '{id}': ignored unknown field '{other}'"));
+                        }
                     }
                 }
             }
@@ -1786,8 +2008,8 @@ pub fn merge_oli_delta(
                         url = ?14, first_response_days = ?15, responses_json = ?16,
                         followups_json = ?17, followup_notes_json = ?18, aliases_json = ?19,
                         history_json = ?20, triage_state = ?21, triage_snooze_until = ?22,
-                        updated_at = ?23
-                     WHERE tracker_slug = ?24 AND id = ?25",
+                        updated_at = ?23, ask_date = ?24, subject = ?25, quote = ?26, ask_type = ?27
+                     WHERE tracker_slug = ?28 AND id = ?29",
                     params![
                         ask.state, ask.topic, ask.theme, ask.company, ask.summary,
                         ask.owner, ask.owner_title, ask.owner_group, ask.interest,
@@ -1795,7 +2017,9 @@ pub fn merge_oli_delta(
                         ask.url, frd, serde_json::to_string(&ask.responses)?,
                         serde_json::to_string(&ask.followups)?, serde_json::to_string(&ask.followup_notes)?,
                         serde_json::to_string(&ask.aliases)?, serde_json::to_string(&ask.history)?,
-                        ask.triage_state, ask.triage_snooze_until, now, slug, ask.id
+                        ask.triage_state, ask.triage_snooze_until, now,
+                        ask.ask_date, ask.subject, ask.quote, ask.ask_type,
+                        slug, ask.id
                     ],
                 )?;
                 changed += 1;
@@ -1807,9 +2031,16 @@ pub fn merge_oli_delta(
         for u in upds {
             let topic = str_field(u, "topic");
             let company = opt_str_field(u, "company");
-            let udate = str_field(u, "date");
+            let udate = str_field_any(u, &["update_date", "date", "updateDate"]);
             let who = str_field(u, "who");
-            let grp = normalize_group(&str_field(u, "group"));
+            let mut grp = normalize_group(&str_field_any(u, &["owner_group", "group", "ownerGroup"]));
+            if grp == "other" {
+                if let Some((pg, _)) = lookup_person_group_and_title(&tx, &who) {
+                    if VALID_OLI_GROUPS.contains(&pg.as_str()) && pg != "other" {
+                        grp = pg;
+                    }
+                }
+            }
             let summary = str_field(u, "summary");
             if summary.is_empty() { continue; }
             let url = opt_str_field(u, "url");
@@ -1850,11 +2081,23 @@ pub fn merge_oli_delta(
         }
     }
 
+    let reset_cursors = delta
+        .get("reset_cursors")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut cursors = load_oli_cursors(&tx, &slug);
     if let Some(c_obj) = delta.get("cursors").and_then(Value::as_object) {
         for (k, v) in c_obj {
             if let Some(s) = v.as_str().map(str::trim).filter(|x| !x.is_empty()) {
-                cursors.insert(k.clone(), s.to_string());
+                let allow = reset_cursors
+                    || cursors.get(k).map(|prev| s >= prev.as_str()).unwrap_or(true);
+                if allow {
+                    cursors.insert(k.clone(), s.to_string());
+                } else if let Some(prev) = cursors.get(k) {
+                    problems.push(format!(
+                        "cursor '{k}': ignored backwards date '{s}' (current '{prev}'); set reset_cursors=true to rewind intentionally"
+                    ));
+                }
             }
         }
         save_oli_meta(&tx, &format!("cursors:{slug}"), &json!(cursors))?;
@@ -2262,5 +2505,202 @@ mod tests {
         assert!(restored[0].triage_pinned);
         assert_eq!(restored[0].triage_note, "Answered Oli live");
         let _ = fs::remove_file(&exp_file);
+    }
+
+    #[test]
+    fn merge_alias_normalization_non_destructive_upsert_backfill_and_audit() {
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        // 1. Upsert using canonical snake_case (ask_date, owner_group, last_activity, next_step, followup_notes)
+        //    plus a Slack ask with omitted ask_date that auto-derives UTC date from its ts (1765152000 = 2025-12-08)
+        let rep1 = merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "kind": "incremental",
+                "cursors": { "gmail": "2026-12-08", "slack": "2026-12-08" },
+                "upserts": [
+                    {
+                        "id": "g:t1#1",
+                        "source": "gmail",
+                        "subject": "Valuation check",
+                        "topic": "Meticulous",
+                        "theme": "M&A deal",
+                        "ask_date": "2026-12-01",
+                        "ask_type": "request",
+                        "summary": "Detailed original summary that must not be wiped.",
+                        "quote": "Can you refresh comps?",
+                        "owner": "Kelly Jablonicky",
+                        "owner_group": "other",
+                        "state": "open",
+                        "last_activity": "2026-12-05",
+                        "next_step": "Send deck",
+                        "responses": [
+                            { "who": "Kelly Jablonicky", "group": "other", "date": "2026-12-03", "summary": "Working on it." }
+                        ],
+                        "followup_notes": ["2026-12-05: Bharat nudged."]
+                    },
+                    {
+                        "id": "s:C01ABC:1765152000.123456",
+                        "source": "slack",
+                        "subject": "Slack ping",
+                        "topic": "LinearB",
+                        "summary": "Quick Slack check.",
+                        "owner": "Henry Wang",
+                        "state": "answered"
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert_eq!(rep1.added, 2);
+        assert!(rep1.problems.is_empty(), "unexpected problems: {:?}", rep1.problems);
+
+        let asks1 = list_oli_asks(&conn, Some("bharat")).unwrap();
+        let g1 = asks1.iter().find(|a| a.id == "g:t1#1").unwrap();
+        assert_eq!(g1.ask_date, "2026-12-01");
+        assert_eq!(g1.last_activity, "2026-12-05");
+        assert_eq!(g1.next_step.as_deref(), Some("Send deck"));
+        assert_eq!(g1.first_response_days, Some(2));
+        assert_eq!(g1.responses.len(), 1);
+        assert_eq!(g1.followup_notes.len(), 1);
+
+        let s1 = asks1.iter().find(|a| a.id == "s:C01ABC:1765152000.123456").unwrap();
+        assert_eq!(s1.ask_date, "2025-12-08", "Slack ts should auto-derive ask_date");
+
+        // 2. Partial re-upsert must NOT wipe existing summary, quote, responses, or followup_notes
+        merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "upserts": [
+                    {
+                        "id": "g:t1#1",
+                        "source": "gmail",
+                        "topic": "Meticulous",
+                        "owner_group": "product"
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        let g1_after = list_oli_asks(&conn, Some("bharat"))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "g:t1#1")
+            .unwrap();
+        assert_eq!(g1_after.summary, "Detailed original summary that must not be wiped.");
+        assert_eq!(g1_after.quote, "Can you refresh comps?");
+        assert_eq!(g1_after.responses.len(), 1);
+        assert_eq!(g1_after.followup_notes.len(), 1);
+        assert_eq!(g1_after.owner_group, "product");
+        assert_eq!(g1_after.theme, "M&A deal");
+
+        // 3. Patch accepts askDate/ask_date, ownerGroup/owner_group, nextStep, lastActivity & flags unknown keys
+        let rep3 = merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "cursors": { "gmail": "2026-10-09" },
+                "patches": [
+                    {
+                        "id": "s:C01ABC:1765152000.123456",
+                        "set": {
+                            "askDate": "2026-11-15",
+                            "ownerGroup": "eng",
+                            "nextStep": "Done",
+                            "bogusField": "nope"
+                        }
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        assert!(rep3.problems.iter().any(|p| p.contains("bogusField")));
+        assert!(rep3.problems.iter().any(|p| p.contains("ignored backwards date")));
+        // Monotonic cursor preserved!
+        assert_eq!(rep3.cursors.get("gmail").map(String::as_str), Some("2026-12-08"));
+
+        // 4. Explicit reset_cursors=true allows rewinding a cursor intentionally
+        let rep4 = merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "reset_cursors": true,
+                "cursors": { "gmail": "2026-10-09" }
+            }),
+        )
+        .unwrap();
+        assert_eq!(rep4.cursors.get("gmail").map(String::as_str), Some("2026-10-09"));
+
+        // 5. list_tracker_asks_filtered sees closed asks + flags replied-but-open ask
+        let closed_all = list_tracker_asks_filtered(
+            &conn,
+            &OliListAsksFilter {
+                tracker_slug: "bharat".into(),
+                include_closed: true,
+                only_missing_fields: false,
+                ids: vec![],
+                limit: 50,
+            },
+        )
+        .unwrap();
+        assert_eq!(closed_all.len(), 2);
+        let audited = list_tracker_asks_filtered(
+            &conn,
+            &OliListAsksFilter {
+                tracker_slug: "bharat".into(),
+                include_closed: true,
+                only_missing_fields: true,
+                ids: vec![],
+                limit: 50,
+            },
+        )
+        .unwrap();
+        // g:t1#1 has state=open with 1 response -> flagged!
+        assert_eq!(audited.len(), 1);
+        assert_eq!(audited[0].id, "g:t1#1");
+
+        // 6. set_oli_people_with_backfill updates existing owner_group='other' asks automatically
+        merge_oli_delta(
+            &conn,
+            "bharat",
+            &json!({
+                "upserts": [
+                    {
+                        "id": "g:backfill#1",
+                        "source": "gmail",
+                        "subject": "Backfill test",
+                        "topic": "Test",
+                        "ask_date": "2026-12-07",
+                        "summary": "Check backfill.",
+                        "owner": "Ali Benabdallah",
+                        "state": "answered"
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+        let bf = set_oli_people_with_backfill(
+            &conn,
+            &[OliPersonInput {
+                name: "Ali Benabdallah".into(),
+                group: "eng".into(),
+                title: Some("Staff Engineer".into()),
+                basis: Some("Slack profile".into()),
+                notes: None,
+            }],
+        )
+        .unwrap();
+        assert_eq!(bf.saved, 1);
+        assert_eq!(bf.asks_backfilled, 1);
+        let bf_ask = list_oli_asks(&conn, Some("bharat"))
+            .unwrap()
+            .into_iter()
+            .find(|a| a.id == "g:backfill#1")
+            .unwrap();
+        assert_eq!(bf_ask.owner_group, "eng");
+        assert_eq!(bf_ask.owner_title.as_deref(), Some("Staff Engineer"));
     }
 }

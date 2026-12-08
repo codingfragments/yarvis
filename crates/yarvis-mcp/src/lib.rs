@@ -26,8 +26,9 @@ use yarvis_core::docs::{
 use yarvis_core::doctor::run_doctor_with_sessions;
 use yarvis_core::instructions::{list_instructions, mark_instruction_applied};
 use yarvis_core::oli::{
-    get_oli_recheck, get_oli_status, list_ask_trackers, list_oli_unknown_people, merge_oli_delta,
-    set_oli_people, update_ask_tracker_identity, OliPersonInput, DEFAULT_TRACKER_SLUG,
+    get_oli_recheck, get_oli_status, list_ask_trackers, list_oli_unknown_people,
+    list_tracker_asks_filtered, merge_oli_delta, set_oli_people_with_backfill,
+    update_ask_tracker_identity, OliListAsksFilter, OliPersonInput, DEFAULT_TRACKER_SLUG,
 };
 use yarvis_core::sync::{fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::queries::get_day_overview;
@@ -1196,14 +1197,87 @@ fn tools_list() -> Value {
             }
         }),
         json!({
+            "name": "ask_tracker_list_asks",
+            "description": "Read full stored asks for a tracker (including closed answered/passed/fyi asks, summaries, responses, and follow-up notes). Use only_missing_fields=true to audit blank ask_date, unresolved owner_group='other', blank summary, or replied-but-open asks before patching.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["tracker"],
+                "properties": {
+                    "tracker": { "type": "string", "description": "Tracker slug (e.g. 'oli', 'bharat', 'alexis', 'sesh', 'erhan')" },
+                    "include_closed": { "type": "boolean", "default": true, "description": "Include answered, passed, and fyi asks (default true)." },
+                    "only_missing_fields": { "type": "boolean", "default": false, "description": "If true, return only asks missing ask_date, with owner_group='other', missing summary, or open with existing responses." },
+                    "ids": { "type": "array", "items": { "type": "string" }, "description": "Optional list of specific ask IDs to fetch." },
+                    "limit": { "type": "integer", "default": 100, "maximum": 500 }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
             "name": "ask_tracker_merge_delta",
-            "description": "Atomically merge an incremental or sweep delta for a specific Executive Ask Tracker (oli, bharat, alexis, sesh, ...). Preserves user triage state while waking snoozed/muted asks when the principal posts a new follow-up.",
+            "description": "Atomically merge an incremental or sweep delta for a specific Executive Ask Tracker. Accepts canonical snake_case (ask_date, owner_group, owner_title, ask_type, last_activity, next_step, followup_notes) as well as camelCase and short legacy aliases. Never wipes existing responses/summary/quote on partial upsert; reports unknown patch keys in problems[]. Cursors advance monotonically unless reset_cursors=true.",
             "inputSchema": {
                 "type": "object",
                 "required": ["tracker", "delta"],
                 "properties": {
                     "tracker": { "type": "string" },
-                    "delta": { "type": "object" }
+                    "delta": {
+                        "type": "object",
+                        "properties": {
+                            "kind": { "type": "string", "enum": ["incremental", "sweep"], "default": "incremental" },
+                            "cursors": { "type": "object", "description": "Source dates (YYYY-MM-DD) for sources fully scanned through today: { gmail, slack, granola }." },
+                            "reset_cursors": { "type": "boolean", "default": false, "description": "Set true ONLY when intentionally rewinding a source cursor to an earlier date." },
+                            "upserts": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["id"],
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "source": { "type": "string", "enum": ["gmail", "slack", "granola"] },
+                                        "source_id": { "type": "string" },
+                                        "url": { "type": "string" },
+                                        "subject": { "type": "string" },
+                                        "topic": { "type": "string" },
+                                        "theme": { "type": "string" },
+                                        "company": { "type": "string" },
+                                        "ask_date": { "type": "string", "description": "YYYY-MM-DD (also accepts date / askDate)" },
+                                        "ask_type": { "type": "string", "description": "request | question | fyi (also accepts type)" },
+                                        "summary": { "type": "string" },
+                                        "quote": { "type": "string" },
+                                        "to": { "type": "array", "items": { "type": "string" } },
+                                        "owner": { "type": "string" },
+                                        "owner_title": { "type": "string" },
+                                        "owner_group": { "type": "string", "enum": ["corpdev", "product", "eng", "sales", "other"], "description": "Also accepts group / ownerGroup" },
+                                        "state": { "type": "string", "enum": ["open", "in_progress", "answered", "passed", "fyi"] },
+                                        "interest": { "type": "string", "enum": ["high", "medium", "low"] },
+                                        "last_activity": { "type": "string", "description": "YYYY-MM-DD (also accepts last / lastActivity)" },
+                                        "next_step": { "type": "string" },
+                                        "responses": { "type": "array", "items": { "type": "object" } },
+                                        "followups": { "type": "array", "items": { "type": "string" } },
+                                        "followup_notes": { "type": "array", "items": { "type": "string" } },
+                                        "aliases": { "type": "array", "items": { "type": "string" } }
+                                    }
+                                }
+                            },
+                            "patches": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["id"],
+                                    "properties": {
+                                        "id": { "type": "string" },
+                                        "set": { "type": "object", "description": "Any of: state, ask_date, subject, quote, ask_type, topic, theme, company, summary, owner, owner_title, owner_group, interest, last_activity, next_step, reaction, url." },
+                                        "add_responses": { "type": "array", "items": { "type": "object" } },
+                                        "add_followup_notes": { "type": "array", "items": { "type": "string" } },
+                                        "add_aliases": { "type": "array", "items": { "type": "string" } }
+                                    }
+                                }
+                            },
+                            "updates": { "type": "array", "items": { "type": "object" } },
+                            "notes_seen": { "type": "array", "items": { "type": "string" } },
+                            "problems": { "type": "array", "items": { "type": "string" } }
+                        }
+                    }
                 },
                 "additionalProperties": false
             }
@@ -2053,6 +2127,44 @@ pub fn handle_request_with_docs(
                         .map_err(|e| (-32000, e.to_string()))
                         .and_then(|ppl| text_result(&ppl))
                 }
+                "ask_tracker_list_asks" => {
+                    let tracker = args
+                        .get("tracker")
+                        .and_then(Value::as_str)
+                        .ok_or_else(|| (-32602, "Missing required 'tracker'".to_string()));
+                    tracker.and_then(|slug| {
+                        let filter = OliListAsksFilter {
+                            tracker_slug: slug.to_string(),
+                            include_closed: args
+                                .get("include_closed")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(true),
+                            only_missing_fields: args
+                                .get("only_missing_fields")
+                                .and_then(Value::as_bool)
+                                .unwrap_or(false),
+                            ids: args
+                                .get("ids")
+                                .and_then(Value::as_array)
+                                .map(|arr| {
+                                    arr.iter()
+                                        .filter_map(Value::as_str)
+                                        .map(str::to_string)
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
+                            limit: args
+                                .get("limit")
+                                .and_then(Value::as_u64)
+                                .map(|n| n as usize)
+                                .unwrap_or(100),
+                        };
+                        open_and_migrate(db_path)
+                            .and_then(|c| list_tracker_asks_filtered(&c, &filter))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|list| text_result(&list))
+                    })
+                }
                 "ask_tracker_set_people" | "oli_set_people" => {
                     #[derive(serde::Deserialize)]
                     struct SetPeopleArgs {
@@ -2060,9 +2172,9 @@ pub fn handle_request_with_docs(
                     }
                     parse_args::<SetPeopleArgs>(args).and_then(|a| {
                         open_and_migrate(db_path)
-                            .and_then(|c| set_oli_people(&c, &a.people))
+                            .and_then(|c| set_oli_people_with_backfill(&c, &a.people))
                             .map_err(|e| (-32602, e.to_string()))
-                            .and_then(|saved| text_result(&json!({ "saved": saved })))
+                            .and_then(|rep| text_result(&rep))
                     })
                 }
                 "oli_get_status" | "ask_tracker_get_status" => {
@@ -3121,6 +3233,7 @@ mod tests {
             .collect();
         for expected in [
             "ask_tracker_list",
+            "ask_tracker_list_asks",
             "ask_tracker_get_recheck",
             "ask_tracker_merge_delta",
             "ask_tracker_get_status",
@@ -3134,6 +3247,25 @@ mod tests {
             !names.iter().any(|n| n.starts_with("oli_")),
             "legacy oli_* aliases should not clutter tools/list"
         );
+
+        // 5b. ask_tracker_list_asks returns full asks (including closed & audit filtering)
+        let list_asks = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 850,
+                "method": "tools/call",
+                "params": {
+                    "name": "ask_tracker_list_asks",
+                    "arguments": { "tracker": "bharat", "include_closed": true }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let la_txt = list_asks["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(la_txt.contains("g:bharat1#1"));
+        assert!(la_txt.contains("Meticulous valuation comps"));
 
         // 6. ask_tracker_list_unknown_people & ask_tracker_set_people work (and legacy alias still routes)
         let unk = handle_request_with_docs(
