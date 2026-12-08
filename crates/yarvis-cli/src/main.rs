@@ -28,7 +28,8 @@ use yarvis_core::maintenance::{
 };
 use yarvis_core::oli::{
     export_oli_json_file, get_oli_recheck, get_oli_status, import_oli_from_path, list_ask_trackers,
-    list_oli_unknown_people, set_oli_people, OliPersonInput, DEFAULT_TRACKER_SLUG,
+    list_oli_unknown_people, list_tracker_asks_filtered, set_oli_people, OliListAsksFilter,
+    OliPersonInput, DEFAULT_TRACKER_SLUG,
 };
 use yarvis_core::review::get_period_summary;
 use yarvis_core::search::search_fts;
@@ -471,6 +472,13 @@ enum TrackerAction {
     Import {
         slug: String,
         path: String,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Audit a tracker for asks missing ask_date, unresolved owner_group='other', or open with replies
+    Audit {
+        #[arg(default_value = "oli")]
+        slug: String,
         #[arg(long)]
         json: bool,
     },
@@ -1980,6 +1988,40 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                             "Imported tracker '{}' from {}: {} asks, {} updates, {} people, {} runs",
                             rep.tracker_slug, rep.source_dir, rep.asks_imported, rep.updates_imported, rep.people_imported, rep.runs_imported
                         );
+                    }
+                }
+                TrackerAction::Audit { slug, json } => {
+                    let list = list_tracker_asks_filtered(
+                        &conn,
+                        &OliListAsksFilter {
+                            tracker_slug: slug.clone(),
+                            include_closed: true,
+                            only_missing_fields: true,
+                            ids: vec![],
+                            limit: 500,
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&list)?);
+                    } else if list.is_empty() {
+                        println!("Audit '{slug}': 0 issues (all asks have dates, groups, summaries & valid states).");
+                    } else {
+                        println!("Audit '{slug}': {} ask(s) need attention:", list.len());
+                        for a in list {
+                            let mut flags = Vec::new();
+                            if a.ask_date.trim().is_empty() { flags.push("blank_date"); }
+                            if a.owner_group == "other" && !a.owner.trim().is_empty() { flags.push("group=other"); }
+                            if a.summary.trim().is_empty() { flags.push("blank_summary"); }
+                            if a.state == "open" && !a.responses.is_empty() { flags.push("open_with_replies"); }
+                            println!(
+                                "  {:<28} state={:<11} date={:<10} owner={:<18} [{}]",
+                                a.id,
+                                a.state,
+                                if a.ask_date.is_empty() { "<blank>" } else { &a.ask_date },
+                                a.owner,
+                                flags.join(", ")
+                            );
+                        }
                     }
                 }
                 TrackerAction::Reset { slug, yes, json } => {
