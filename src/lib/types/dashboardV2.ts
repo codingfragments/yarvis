@@ -625,18 +625,23 @@ export interface BackupEntryV2 {
 	path: string;
 	size_bytes: number;
 	modified_at: string;
+	schema_version?: number | null;
+	app_version?: string | null;
 }
 
 export interface BackupReportV2 {
 	backup_path: string;
 	size_bytes: number;
 	created_at: string;
+	schema_version?: number;
 }
 
 export interface RestoreReportV2 {
 	restored_from: string;
 	safety_backup_path: string | null;
+	from_schema_version?: number;
 	schema_version: number;
+	migrated_steps?: number;
 }
 
 export interface ConfigExportReportV2 {

@@ -3,10 +3,10 @@
 	import { Clock, Flame, Pin, Users } from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import type {
-		OliAskRecord,
-		OliTopicTriageRecord,
-		OliUpdateRecord
-	} from '$lib/types/oli';
+		TrackerAskRecord,
+		TrackerTopicTriageRecord,
+		TrackerUpdateRecord
+	} from '$lib/types/trackers';
 
 	const settings = getSettingsStore();
 	const isLight = $derived(
@@ -46,9 +46,9 @@
 	);
 
 	interface Props {
-		asks: OliAskRecord[];
-		updates: OliUpdateRecord[];
-		topicTriageMap: Map<string, OliTopicTriageRecord>;
+		asks: TrackerAskRecord[];
+		updates: TrackerUpdateRecord[];
+		topicTriageMap: Map<string, TrackerTopicTriageRecord>;
 		selectedAskId: string | null;
 		activeGroupFilter: string;
 		principalLabel?: string;
@@ -125,7 +125,7 @@
 		return Math.max(0, Math.round((todayMs - parseMs(d)) / DAY));
 	}
 
-	function isParked(a: OliAskRecord): boolean {
+	function isParked(a: TrackerAskRecord): boolean {
 		return (
 			a.triage_state === 'mute' ||
 			a.triage_state === 'snooze' ||
@@ -133,25 +133,25 @@
 		);
 	}
 
-	function effectiveState(a: OliAskRecord): string {
+	function effectiveState(a: TrackerAskRecord): string {
 		if (a.triage_state === 'answered') return 'answered';
 		return a.state;
 	}
 
-	function isLive(a: OliAskRecord): boolean {
+	function isLive(a: TrackerAskRecord): boolean {
 		const st = effectiveState(a);
 		return st === 'open' || st === 'in_progress';
 	}
 
-	function idleDays(a: OliAskRecord): number {
+	function idleDays(a: TrackerAskRecord): number {
 		return daysAgo(a.last_activity || a.ask_date);
 	}
 
-	function isStale(a: OliAskRecord): boolean {
+	function isStale(a: TrackerAskRecord): boolean {
 		return isLive(a) && idleDays(a) >= 14;
 	}
 
-	function isHotOrActiveAsk(a: OliAskRecord): boolean {
+	function isHotOrActiveAsk(a: TrackerAskRecord): boolean {
 		if (isParked(a)) return false;
 		if (a.triage_pinned || Boolean(topicTriageMap.get(a.topic)?.pinned)) return true;
 		// Hot: touched or followed up within the last 14 days
@@ -256,7 +256,7 @@
 
 	interface TopicLane {
 		name: string;
-		asks: OliAskRecord[];
+		asks: TrackerAskRecord[];
 		touches: Array<{
 			askId: string;
 			date: string;
@@ -437,7 +437,7 @@
 			label: string;
 			x: number;
 			w: number;
-			oli: number;
+			principal: number;
 			team: number;
 		}> = [];
 		const nWeeks = Math.ceil(pulseSpan / 7);
@@ -449,14 +449,14 @@
 				label: `${months[d.getUTCMonth()]} ${d.getUTCDate()}`,
 				x: X0 + i * wPx,
 				w: wPx,
-				oli: 0,
+				principal: 0,
 				team: 0
 			});
 		}
 		for (const lane of visibleLanes) {
 			for (const t of lane.touches) {
 				const wi = Math.floor((parseMs(t.date) - pulseStartMs) / DAY / 7);
-				if (wi >= 0 && wi < buckets.length) buckets[wi].oli++;
+				if (wi >= 0 && wi < buckets.length) buckets[wi].principal++;
 			}
 			for (const r of lane.replies) {
 				const wi = Math.floor((parseMs(r.date) - pulseStartMs) / DAY / 7);
@@ -467,7 +467,7 @@
 	});
 
 	const maxWeekVal = $derived(
-		Math.max(1, ...weekBuckets.map((b) => Math.max(b.oli, b.team)))
+		Math.max(1, ...weekBuckets.map((b) => Math.max(b.principal, b.team)))
 	);
 
 	// 3. Attention Queue
@@ -730,7 +730,7 @@
 				<!-- Weekly histogram bars -->
 				{#each weekBuckets as wk (wk.iso)}
 					{@const bw = Math.max(4, Math.min(18, wk.w / 2 - 4))}
-					{@const oliH = (wk.oli / maxWeekVal) * (HIST - 16)}
+					{@const principalH = (wk.principal / maxWeekVal) * (HIST - 16)}
 					{@const teamH = (wk.team / maxWeekVal) * (HIST - 16)}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<g
@@ -738,7 +738,7 @@
 							setTip(
 								e,
 								`Week of ${wk.label}`,
-								`${principalLabel} touches: ${wk.oli} · Team replies & updates: ${wk.team}`
+								`${principalLabel} touches: ${wk.principal} · Team replies & updates: ${wk.team}`
 							)}
 						onmousemove={moveTip}
 						onmouseleave={() => (hoveredTip = null)}
@@ -746,9 +746,9 @@
 						<rect x={wk.x} y={TOP} width={wk.w} height={HIST} fill="transparent" />
 						<rect
 							x={wk.x + wk.w / 2 - bw - 1.5}
-							y={BASE_Y - oliH}
+							y={BASE_Y - principalH}
 							width={bw}
-							height={oliH}
+							height={principalH}
 							rx="2"
 							fill={pal.mauve}
 							opacity="0.9"
@@ -762,17 +762,17 @@
 							fill={pal.teal}
 							opacity="0.82"
 						/>
-						{#if wk.oli > 0}
+						{#if wk.principal > 0}
 							<text
 								x={wk.x + wk.w / 2 - bw / 2 - 1.5}
-								y={BASE_Y - oliH - 3}
+								y={BASE_Y - principalH - 3}
 								font-size="9.5"
 								font-weight="600"
 								text-anchor="middle"
 								fill={pal.mauve}
 								font-family="ui-monospace, monospace"
 							>
-								{wk.oli}
+								{wk.principal}
 							</text>
 						{/if}
 					</g>

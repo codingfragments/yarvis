@@ -10,7 +10,6 @@ pub mod instructions;
 pub mod maintenance;
 pub mod models;
 pub mod notifications;
-pub mod oli;
 pub mod queries;
 pub mod review;
 pub mod search;
@@ -20,6 +19,7 @@ pub mod sync;
 pub mod tags;
 pub mod time;
 pub mod topics;
+pub mod trackers;
 
 use thiserror::Error;
 

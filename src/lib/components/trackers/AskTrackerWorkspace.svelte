@@ -20,21 +20,21 @@
 		X
 	} from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
-	import * as oliService from '$lib/services/oli';
+	import * as trackerService from '$lib/services/trackers';
 	import * as v2Service from '$lib/services/dashboardV2';
 	import { isTauri, openUrl } from '$lib/services/tauri';
-	import OliAskInspector from './OliAskInspector.svelte';
-	import OliOverviewPanel from './OliOverviewPanel.svelte';
-	import OliPersonInspector from './OliPersonInspector.svelte';
-	import OliTopicInspector from './OliTopicInspector.svelte';
-	import OliTopicSparkline from './OliTopicSparkline.svelte';
+	import TrackerAskInspector from './TrackerAskInspector.svelte';
+	import TrackerOverviewPanel from './TrackerOverviewPanel.svelte';
+	import TrackerPersonInspector from './TrackerPersonInspector.svelte';
+	import TrackerTopicInspector from './TrackerTopicInspector.svelte';
+	import TrackerTopicSparkline from './TrackerTopicSparkline.svelte';
 	import type {
-		OliAskRecord,
-		OliDashboardState,
-		OliPersonInput,
-		OliSetAskTriageInput,
-		OliSetTopicTriageInput
-	} from '$lib/types/oli';
+		TrackerAskRecord,
+		TrackerDashboardState,
+		TrackerPersonInput,
+		SetTrackerAskTriageInput,
+		SetTrackerTopicTriageInput
+	} from '$lib/types/trackers';
 
 	interface Props {
 		/** When set (e.g. "oli" or "bharat"), locks the view to that person and hides the principal selector. */
@@ -47,7 +47,7 @@
 	const inTauri = isTauri();
 	const dbPath = $derived(settings.current.db_path || '~/.yarvis/yarvis.db');
 
-	type OliView = 'overview' | 'topics' | 'asks' | 'updates' | 'people';
+	type TrackerView = 'overview' | 'topics' | 'asks' | 'updates' | 'people';
 	type RailTarget =
 		| { kind: 'topic'; topic: string; trackerSlug: string }
 		| { kind: 'ask'; askId: string; trackerSlug: string }
@@ -56,11 +56,11 @@
 	let selectedTracker = $state<string>('all'); // only used when lockedTracker === null
 	const activeTrackerSlug = $derived(lockedTracker ?? (selectedTracker === 'all' ? null : selectedTracker));
 
-	let stateData = $state<OliDashboardState | null>(null);
+	let stateData = $state<TrackerDashboardState | null>(null);
 	let loading = $state(false);
 	let importing = $state(false);
 	let error = $state<string | null>(null);
-	let view = $state<OliView>('overview');
+	let view = $state<TrackerView>('overview');
 	let scopeGroup = $state<string>('all');
 
 	// Universal structured topic filter (independent of manual Search!)
@@ -78,7 +78,7 @@
 	let railTarget = $state<RailTarget | null>(null);
 	let railOpen = $state(false);
 
-	const RAIL_STORAGE_KEY = 'yarvis.oli.rightRailWidth';
+	const RAIL_STORAGE_KEY = 'yarvis.trackers.rightRailWidth';
 	const RAIL_MIN_WIDTH = 320;
 	const RAIL_MAX_WIDTH = 980;
 	let railWidth = $state(560);
@@ -185,7 +185,7 @@
 		loading = true;
 		error = null;
 		try {
-			stateData = await oliService.getOliState(dbPath, activeTrackerSlug);
+			stateData = await trackerService.getTrackerState(dbPath, activeTrackerSlug);
 		} catch (e) {
 			error = String(e);
 		} finally {
@@ -407,11 +407,11 @@
 	});
 
 	const viewTabs = $derived([
-		{ key: 'overview' as OliView, label: 'Overview', icon: BarChart3, count: null as number | null },
-		{ key: 'topics' as OliView, label: 'Topics', icon: Layers, count: topicSummaries.length },
-		{ key: 'asks' as OliView, label: 'Asks', icon: Target, count: filteredAsks.length },
-		{ key: 'updates' as OliView, label: 'Updates', icon: MessageSquare, count: filteredUpdates.length },
-		{ key: 'people' as OliView, label: 'People', icon: Users, count: filteredPeople.length + unknownPeople.length }
+		{ key: 'overview' as TrackerView, label: 'Overview', icon: BarChart3, count: null as number | null },
+		{ key: 'topics' as TrackerView, label: 'Topics', icon: Layers, count: topicSummaries.length },
+		{ key: 'asks' as TrackerView, label: 'Asks', icon: Target, count: filteredAsks.length },
+		{ key: 'updates' as TrackerView, label: 'Updates', icon: MessageSquare, count: filteredUpdates.length },
+		{ key: 'people' as TrackerView, label: 'People', icon: Users, count: filteredPeople.length + unknownPeople.length }
 	]);
 
 	const inspectedAsk = $derived.by(() => {
@@ -469,7 +469,7 @@
 		importing = true;
 		error = null;
 		try {
-			await oliService.importOliJsonDir(
+			await trackerService.importTrackerJson(
 				dbPath,
 				'~/claude-chats/apps/oli-ask-tracker/state',
 				activeTrackerSlug ?? 'oli'
@@ -482,42 +482,42 @@
 		}
 	}
 
-	async function handleSetAskTriage(input: OliSetAskTriageInput) {
+	async function handleSetAskTriage(input: SetTrackerAskTriageInput) {
 		try {
 			const slug =
 				input.tracker_slug ??
 				(railTarget?.kind === 'ask' ? railTarget.trackerSlug : activeTrackerSlug) ??
 				'oli';
-			await oliService.setOliAskTriage(dbPath, { ...input, tracker_slug: slug });
+			await trackerService.setTrackerAskTriage(dbPath, { ...input, tracker_slug: slug });
 			await loadState();
 		} catch (e) {
 			error = String(e);
 		}
 	}
 
-	async function handleSetTopicTriage(input: OliSetTopicTriageInput) {
+	async function handleSetTopicTriage(input: SetTrackerTopicTriageInput) {
 		try {
 			const slug =
 				input.tracker_slug ??
 				(railTarget?.kind === 'topic' ? railTarget.trackerSlug : activeTrackerSlug) ??
 				'oli';
-			await oliService.setOliTopicTriage(dbPath, { ...input, tracker_slug: slug });
+			await trackerService.setTrackerTopicTriage(dbPath, { ...input, tracker_slug: slug });
 			await loadState();
 		} catch (e) {
 			error = String(e);
 		}
 	}
 
-	async function handleSavePerson(input: OliPersonInput) {
+	async function handleSavePerson(input: TrackerPersonInput) {
 		try {
-			await oliService.setOliPersonGroup(dbPath, input);
+			await trackerService.setTrackerPersonGroup(dbPath, input);
 			await loadState();
 		} catch (e) {
 			error = String(e);
 		}
 	}
 
-	async function handlePromoteToAction(ask: OliAskRecord) {
+	async function handlePromoteToAction(ask: TrackerAskRecord) {
 		const label = trackerMap.get(ask.tracker_slug)?.display_name.replace(/ Tracker$/i, '') ?? ask.tracker_slug;
 		await v2Service.createAction(dbPath, {
 			title: `[${label}] ${ask.topic || ask.subject}`,
@@ -835,7 +835,7 @@
 		<div class="flex flex-1 min-h-0 overflow-hidden -mx-4">
 			<main class="flex-1 min-w-0 overflow-y-auto overscroll-contain px-4 py-3">
 				{#if view === 'overview'}
-					<OliOverviewPanel
+					<TrackerOverviewPanel
 						asks={scopedAsks}
 						updates={scopedUpdates}
 						{topicTriageMap}
@@ -886,7 +886,7 @@
 								</div>
 
 								<div class="flex items-center gap-2 shrink-0">
-									<OliTopicSparkline
+									<TrackerTopicSparkline
 										asks={tAsks}
 										updates={tUpds}
 										startDateIso={sparkStartIso}
@@ -1168,7 +1168,7 @@
 
 					<div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
 						{#if railTarget.kind === 'topic'}
-							<OliTopicInspector
+							<TrackerTopicInspector
 								topic={railTarget.topic}
 								asks={inspectedTopicAsks}
 								updates={inspectedTopicUpdates}
@@ -1183,7 +1183,7 @@
 								onSelectPerson={(name) => openPersonInRail(name)}
 							/>
 						{:else if railTarget.kind === 'person'}
-							<OliPersonInspector
+							<TrackerPersonInspector
 								personName={railTarget.name}
 								record={inspectedPersonRecord}
 								asks={inspectedPersonAsks}
@@ -1194,7 +1194,7 @@
 								onCreateTodo={handleCreateTodo}
 							/>
 						{:else if inspectedAsk}
-							<OliAskInspector
+							<TrackerAskInspector
 								ask={inspectedAsk}
 								topicUpdates={inspectedAskUpdates}
 								principalLabel={inspectedAskPrincipalLabel}

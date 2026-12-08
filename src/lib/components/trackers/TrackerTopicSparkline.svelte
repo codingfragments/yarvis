@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
-	import type { OliAskRecord, OliUpdateRecord } from '$lib/types/oli';
+	import type { TrackerAskRecord, TrackerUpdateRecord } from '$lib/types/trackers';
 
 	interface Props {
-		asks: OliAskRecord[];
-		updates: OliUpdateRecord[];
+		asks: TrackerAskRecord[];
+		updates: TrackerUpdateRecord[];
 		startDateIso: string;
 		todayIso: string;
 	}

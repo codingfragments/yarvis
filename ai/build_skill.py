@@ -5,14 +5,14 @@
 # ///
 """
 Build Claude Desktop (.skill) and Claude Code / Cowork (.zip) skill bundles
-for all Yarvis skills (`daily-dashboard` and `oli-tracker`).
+for all Yarvis skills (`daily-dashboard` and `ask-tracker`).
 
 Usage:
     build_skill.py [output_dir]
 
 Default output:
     ./dist/daily-dashboard.skill   & ./dist/daily-dashboard.zip
-    ./dist/oli-tracker.skill       & ./dist/oli-tracker.zip
+    ./dist/ask-tracker.skill       & ./dist/ask-tracker.zip
 """
 from __future__ import annotations
 
@@ -27,7 +27,6 @@ HERE = Path(__file__).resolve().parent
 SKILLS: list[tuple[str, str]] = [
     ("daily-dashboard", "daily-dashboard-SKILL.md"),
     ("ask-tracker", "ask-tracker-SKILL.md"),
-    ("oli-tracker", "oli-tracker-SKILL.md"),
 ]
 
 

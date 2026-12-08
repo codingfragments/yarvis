@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import type { AppTileConfig } from '$lib/types';
-	import type { AskTrackerRecord } from '$lib/types/oli';
+	import type { AskTrackerRecord } from '$lib/types/trackers';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
-	import * as oliService from '$lib/services/oli';
+	import * as trackerService from '$lib/services/trackers';
 	import { isTauri } from '$lib/services/tauri';
 	import AppTile from './AppTile.svelte';
 	import SearchBar from './SearchBar.svelte';
@@ -17,7 +17,7 @@
 		void settings.load().then(async () => {
 			try {
 				const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
-				trackers = await oliService.listAskTrackers(dbPath, true);
+				trackers = await trackerService.listAskTrackers(dbPath, true);
 			} catch {
 				// Non-fatal fallback
 			}

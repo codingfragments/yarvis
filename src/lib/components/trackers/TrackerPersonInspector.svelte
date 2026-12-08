@@ -9,20 +9,20 @@
 	} from 'lucide-svelte';
 	import { openUrl } from '$lib/services/tauri';
 	import type {
-		OliAskRecord,
-		OliPersonGroup,
-		OliPersonInput,
-		OliPersonRecord,
-		OliUpdateRecord
-	} from '$lib/types/oli';
+		TrackerAskRecord,
+		TrackerPersonGroup,
+		TrackerPersonInput,
+		TrackerPersonRecord,
+		TrackerUpdateRecord
+	} from '$lib/types/trackers';
 
 	interface Props {
 		personName: string;
-		record: OliPersonRecord | null;
-		asks: OliAskRecord[];
-		updates: OliUpdateRecord[];
+		record: TrackerPersonRecord | null;
+		asks: TrackerAskRecord[];
+		updates: TrackerUpdateRecord[];
 		principalLabel?: string;
-		onSavePerson: (input: OliPersonInput) => Promise<void>;
+		onSavePerson: (input: TrackerPersonInput) => Promise<void>;
 		onSelectAsk: (askId: string) => void;
 		onCreateTodo: (title: string, details: string) => Promise<void>;
 	}
@@ -38,7 +38,7 @@
 		onCreateTodo
 	}: Props = $props();
 
-	let group = $state<OliPersonGroup>('other');
+	let group = $state<TrackerPersonGroup>('other');
 	let title = $state('');
 	let notes = $state('');
 	let saving = $state(false);
@@ -48,7 +48,7 @@
 	let todoSavedFlash = $state(false);
 
 	$effect(() => {
-		group = (record?.owner_group as OliPersonGroup) || 'other';
+		group = (record?.owner_group as TrackerPersonGroup) || 'other';
 		title = record?.title ?? '';
 		notes = record?.notes ?? '';
 		savedFlash = false;

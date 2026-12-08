@@ -10,10 +10,10 @@ use std::fs;
 use std::path::Path;
 
 pub const DEFAULT_TRACKER_SLUG: &str = "oli";
-pub const VALID_OLI_STATES: &[&str] = &["open", "in_progress", "answered", "passed", "fyi"];
-pub const VALID_OLI_GROUPS: &[&str] = &["corpdev", "product", "eng", "sales", "other"];
-pub const VALID_OLI_PEOPLE_GROUPS: &[&str] = &["corpdev", "product", "eng", "sales", "other", "exec"];
-pub const VALID_OLI_TRIAGE_STATES: &[&str] = &["snooze", "mute", "answered"];
+pub const VALID_TRACKER_STATES: &[&str] = &["open", "in_progress", "answered", "passed", "fyi"];
+pub const VALID_TRACKER_GROUPS: &[&str] = &["corpdev", "product", "eng", "sales", "other"];
+pub const VALID_TRACKER_PEOPLE_GROUPS: &[&str] = &["corpdev", "product", "eng", "sales", "other", "exec"];
+pub const VALID_TRACKER_TRIAGE_STATES: &[&str] = &["snooze", "mute", "answered"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AskTrackerRecord {
@@ -60,7 +60,7 @@ pub struct UpsertAskTrackerInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliResponseItem {
+pub struct TrackerResponseItem {
     pub who: String,
     #[serde(default)]
     pub group: Option<String>,
@@ -71,7 +71,7 @@ pub struct OliResponseItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliAskRecord {
+pub struct TrackerAskRecord {
     pub seq_id: i64,
     #[serde(default = "default_tracker_slug")]
     pub tracker_slug: String,
@@ -99,9 +99,9 @@ pub struct OliAskRecord {
     pub first_seen: String,
     pub last_activity: String,
     pub last_changed: String,
-    pub oli_seen_at: Option<String>,
+    pub principal_seen_at: Option<String>,
     pub first_response_days: Option<i64>,
-    pub responses: Vec<OliResponseItem>,
+    pub responses: Vec<TrackerResponseItem>,
     pub followups: Vec<String>,
     pub followup_notes: Vec<String>,
     pub aliases: Vec<String>,
@@ -122,7 +122,7 @@ fn default_tracker_slug() -> String {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliTopicTriageRecord {
+pub struct TrackerTopicTriageRecord {
     #[serde(default = "default_tracker_slug")]
     pub tracker_slug: String,
     pub topic: String,
@@ -135,7 +135,7 @@ pub struct OliTopicTriageRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliUpdateRecord {
+pub struct TrackerUpdateRecord {
     pub id: i64,
     #[serde(default = "default_tracker_slug")]
     pub tracker_slug: String,
@@ -153,7 +153,7 @@ pub struct OliUpdateRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliPersonRecord {
+pub struct TrackerPersonRecord {
     pub name: String,
     pub owner_group: String,
     pub title: Option<String>,
@@ -164,7 +164,7 @@ pub struct OliPersonRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliRunRecord {
+pub struct TrackerRunRecord {
     pub id: i64,
     #[serde(default = "default_tracker_slug")]
     pub tracker_slug: String,
@@ -178,21 +178,21 @@ pub struct OliRunRecord {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliDashboardState {
+pub struct TrackerDashboardState {
     pub tracker_slug: Option<String>,
     pub trackers: Vec<AskTrackerRecord>,
-    pub asks: Vec<OliAskRecord>,
-    pub topic_triage: Vec<OliTopicTriageRecord>,
-    pub updates: Vec<OliUpdateRecord>,
-    pub people: Vec<OliPersonRecord>,
-    pub runs: Vec<OliRunRecord>,
+    pub asks: Vec<TrackerAskRecord>,
+    pub topic_triage: Vec<TrackerTopicTriageRecord>,
+    pub updates: Vec<TrackerUpdateRecord>,
+    pub people: Vec<TrackerPersonRecord>,
+    pub runs: Vec<TrackerRunRecord>,
     pub cursors: HashMap<String, String>,
     pub window: Value,
     pub unknown_people: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliImportReport {
+pub struct TrackerImportReport {
     pub tracker_slug: String,
     pub source_dir: String,
     pub asks_imported: usize,
@@ -203,22 +203,28 @@ pub struct OliImportReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliExportBundle {
+pub struct TrackerExportBundle {
     pub version: u32,
+    #[serde(default)]
+    pub schema_version: i64,
+    #[serde(default)]
+    pub domain_version: String,
+    #[serde(default)]
+    pub app_version: String,
     #[serde(default = "default_tracker_slug")]
     pub tracker_slug: String,
     pub exported_at: String,
-    pub asks: Vec<OliAskRecord>,
-    pub topic_triage: Vec<OliTopicTriageRecord>,
-    pub updates: Vec<OliUpdateRecord>,
-    pub people: Vec<OliPersonRecord>,
-    pub runs: Vec<OliRunRecord>,
+    pub asks: Vec<TrackerAskRecord>,
+    pub topic_triage: Vec<TrackerTopicTriageRecord>,
+    pub updates: Vec<TrackerUpdateRecord>,
+    pub people: Vec<TrackerPersonRecord>,
+    pub runs: Vec<TrackerRunRecord>,
     pub cursors: HashMap<String, String>,
     pub window: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliExportReport {
+pub struct TrackerExportReport {
     pub tracker_slug: String,
     pub export_path: String,
     pub asks_count: usize,
@@ -228,7 +234,7 @@ pub struct OliExportReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliStatusReport {
+pub struct TrackerStatusReport {
     pub tracker_slug: String,
     pub total_asks: i64,
     pub by_state: BTreeMap<String, i64>,
@@ -237,7 +243,7 @@ pub struct OliStatusReport {
     pub unknown_people_count: usize,
     pub unseen_notes_count: usize,
     pub cursors: HashMap<String, String>,
-    pub last_run: Option<OliRunRecord>,
+    pub last_run: Option<TrackerRunRecord>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -260,27 +266,27 @@ pub struct OliRecheckLiveAsk {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliUnseenNote {
+pub struct TrackerUnseenNote {
     pub key: String, // ask id OR "topic:<name>"
     pub note: String,
     pub updated_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliRecheckReport {
+pub struct TrackerRecheckReport {
     pub tracker_slug: String,
     pub identity: AskTrackerRecord,
     pub cursors: HashMap<String, String>,
     pub window: Value,
     pub live: Vec<OliRecheckLiveAsk>,
-    pub unseen_notes: Vec<OliUnseenNote>,
+    pub unseen_notes: Vec<TrackerUnseenNote>,
     pub known_ids: Vec<String>,
     pub existing_topics: Vec<String>,
     pub unknown_people: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliSetAskTriageInput {
+pub struct SetTrackerAskTriageInput {
     #[serde(default)]
     pub tracker_slug: Option<String>,
     pub id: String,
@@ -295,7 +301,7 @@ pub struct OliSetAskTriageInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliSetTopicTriageInput {
+pub struct SetTrackerTopicTriageInput {
     #[serde(default)]
     pub tracker_slug: Option<String>,
     pub topic: String,
@@ -308,13 +314,13 @@ pub struct OliSetTopicTriageInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliSetPeopleReport {
+pub struct SetTrackerPeopleReport {
     pub saved: usize,
     pub asks_backfilled: usize,
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct OliListAsksFilter {
+pub struct ListTrackerAsksFilter {
     pub tracker_slug: String,
     pub include_closed: bool,
     pub only_missing_fields: bool,
@@ -323,7 +329,7 @@ pub struct OliListAsksFilter {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliPersonInput {
+pub struct TrackerPersonInput {
     pub name: String,
     pub group: String,
     #[serde(default)]
@@ -335,7 +341,7 @@ pub struct OliPersonInput {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct OliMergeReport {
+pub struct TrackerMergeReport {
     pub tracker_slug: String,
     pub kind: String,
     pub added: usize,
@@ -406,8 +412,8 @@ const TRACKER_SELECT: &str = "
         t.slug, t.display_name, t.person_name, t.role_label, t.email, t.slack_user_id,
         t.aliases_json, t.exclude_names_json, t.accent_color, t.show_on_home,
         t.sort_order, t.active, t.updated_at,
-        (SELECT COUNT(*) FROM oli_asks a WHERE a.tracker_slug = t.slug),
-        (SELECT COUNT(*) FROM oli_asks a WHERE a.tracker_slug = t.slug AND a.state IN ('open', 'in_progress'))
+        (SELECT COUNT(*) FROM tracker_asks a WHERE a.tracker_slug = t.slug),
+        (SELECT COUNT(*) FROM tracker_asks a WHERE a.tracker_slug = t.slug AND a.state IN ('open', 'in_progress'))
     FROM ask_trackers t
 ";
 
@@ -577,7 +583,7 @@ pub fn delete_ask_tracker(conn: &Connection, slug: &str) -> Result<bool> {
     let norm = normalize_tracker_slug(slug)?;
     let ask_count: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_asks WHERE tracker_slug = ?1",
+            "SELECT COUNT(*) FROM tracker_asks WHERE tracker_slug = ?1",
             params![norm],
             |r| r.get(0),
         )
@@ -722,7 +728,7 @@ fn lookup_person_group_and_title(conn: &Connection, owner: &str) -> Option<(Stri
         return None;
     }
     conn.query_row(
-        "SELECT owner_group, title FROM oli_people WHERE LOWER(name) = LOWER(?1) LIMIT 1",
+        "SELECT owner_group, title FROM tracker_people WHERE LOWER(name) = LOWER(?1) LIMIT 1",
         params![trimmed],
         |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
     )
@@ -733,7 +739,7 @@ fn lookup_person_group_and_title(conn: &Connection, owner: &str) -> Option<(Stri
 
 fn normalize_state(raw: &str) -> String {
     let l = raw.trim().to_lowercase();
-    if VALID_OLI_STATES.contains(&l.as_str()) {
+    if VALID_TRACKER_STATES.contains(&l.as_str()) {
         l
     } else {
         "open".to_string()
@@ -742,7 +748,7 @@ fn normalize_state(raw: &str) -> String {
 
 fn normalize_group(raw: &str) -> String {
     let l = raw.trim().to_lowercase();
-    if VALID_OLI_GROUPS.contains(&l.as_str()) {
+    if VALID_TRACKER_GROUPS.contains(&l.as_str()) {
         l
     } else {
         "other".to_string()
@@ -751,12 +757,12 @@ fn normalize_group(raw: &str) -> String {
 
 fn normalize_people_group(raw: &str) -> Result<String> {
     let l = raw.trim().to_lowercase();
-    if VALID_OLI_PEOPLE_GROUPS.contains(&l.as_str()) {
+    if VALID_TRACKER_PEOPLE_GROUPS.contains(&l.as_str()) {
         Ok(l)
     } else {
         Err(CoreError::Message(format!(
             "Invalid person group '{raw}': expected one of {}",
-            VALID_OLI_PEOPLE_GROUPS.join(", ")
+            VALID_TRACKER_PEOPLE_GROUPS.join(", ")
         )))
     }
 }
@@ -783,7 +789,7 @@ fn compute_update_dedup_key(
     }
 }
 
-fn compute_first_response_days(ask_date: &str, responses: &[OliResponseItem]) -> Option<i64> {
+fn compute_first_response_days(ask_date: &str, responses: &[TrackerResponseItem]) -> Option<i64> {
     let start = chrono::NaiveDate::parse_from_str(ask_date.trim(), "%Y-%m-%d").ok()?;
     let earliest = responses
         .iter()
@@ -811,7 +817,7 @@ fn extract_followup_dates(raw_followups: &str, followup_notes: &[String]) -> Vec
     dates
 }
 
-fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
+fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<TrackerAskRecord> {
     let also_raw: Option<String> = r.get(6)?;
     let to_raw: String = r.get(15)?;
     let resp_raw: String = r.get(27)?;
@@ -823,7 +829,7 @@ fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
     let followup_notes: Vec<String> = serde_json::from_str(&fun_raw).unwrap_or_default();
     let followups = extract_followup_dates(&fu_raw, &followup_notes);
 
-    Ok(OliAskRecord {
+    Ok(TrackerAskRecord {
         seq_id: r.get(0)?,
         tracker_slug: r.get(1)?,
         id: r.get(2)?,
@@ -850,7 +856,7 @@ fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
         first_seen: r.get(23)?,
         last_activity: r.get(24)?,
         last_changed: r.get(25)?,
-        oli_seen_at: r.get(26)?,
+        principal_seen_at: r.get(26)?,
         first_response_days: r.get(39)?,
         responses: serde_json::from_str(&resp_raw).unwrap_or_default(),
         followups,
@@ -871,16 +877,16 @@ fn row_to_ask(r: &rusqlite::Row<'_>) -> rusqlite::Result<OliAskRecord> {
 const ASK_SELECT_COLS: &str = "
     seq_id, tracker_slug, id, source, source_id, url, also_json, subject, topic, theme, company,
     ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
-    state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
+    state, interest, reaction, next_step, first_seen, last_activity, last_changed, principal_seen_at,
     responses_json, followups_json, followup_notes_json, aliases_json, history_json, thread_json,
     triage_state, triage_snooze_until, triage_pinned, triage_note, triage_note_seen_at, triage_updated_at,
     first_response_days, updated_at
 ";
 
-pub fn load_oli_cursors(conn: &Connection, tracker_slug: &str) -> HashMap<String, String> {
+pub fn load_tracker_cursors(conn: &Connection, tracker_slug: &str) -> HashMap<String, String> {
     let key = format!("cursors:{tracker_slug}");
     conn.query_row(
-        "SELECT value_json FROM oli_meta WHERE key = ?1",
+        "SELECT value_json FROM tracker_meta WHERE key = ?1",
         params![key],
         |r| r.get::<_, String>(0),
     )
@@ -889,10 +895,10 @@ pub fn load_oli_cursors(conn: &Connection, tracker_slug: &str) -> HashMap<String
     .unwrap_or_default()
 }
 
-pub fn load_oli_window(conn: &Connection, tracker_slug: &str) -> Value {
+pub fn load_tracker_window(conn: &Connection, tracker_slug: &str) -> Value {
     let key = format!("window:{tracker_slug}");
     conn.query_row(
-        "SELECT value_json FROM oli_meta WHERE key = ?1",
+        "SELECT value_json FROM tracker_meta WHERE key = ?1",
         params![key],
         |r| r.get::<_, String>(0),
     )
@@ -901,9 +907,9 @@ pub fn load_oli_window(conn: &Connection, tracker_slug: &str) -> Value {
     .unwrap_or_else(|| json!({}))
 }
 
-fn save_oli_meta(conn: &Connection, key: &str, value: &Value) -> Result<()> {
+fn save_tracker_meta(conn: &Connection, key: &str, value: &Value) -> Result<()> {
     conn.execute(
-        "INSERT INTO oli_meta (key, value_json, updated_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO tracker_meta (key, value_json, updated_at) VALUES (?1, ?2, ?3)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at",
         params![key, serde_json::to_string(value)?, now_utc()],
     )?;
@@ -924,7 +930,7 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
     let existing_row: Option<(String, String, usize, usize, usize, Option<String>, Vec<Value>)> = conn
         .query_row(
             "SELECT state, last_activity, responses_json, followups_json, followup_notes_json, triage_state, history_json
-             FROM oli_asks WHERE tracker_slug = ?1 AND id = ?2",
+             FROM tracker_asks WHERE tracker_slug = ?1 AND id = ?2",
             params![tracker_slug, id],
             |r| {
                 let state: String = r.get(0)?;
@@ -983,9 +989,9 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
         .as_deref()
         .map(normalize_group)
         .unwrap_or_else(|| "other".to_string());
-    // Auto-fill owner_group & owner_title from shared oli_people when omitted or 'other'
+    // Auto-fill owner_group & owner_title from shared tracker_people when omitted or 'other'
     if let Some((p_grp, p_title)) = lookup_person_group_and_title(conn, &owner) {
-        if owner_group == "other" && VALID_OLI_GROUPS.contains(&p_grp.as_str()) && p_grp != "other" {
+        if owner_group == "other" && VALID_TRACKER_GROUPS.contains(&p_grp.as_str()) && p_grp != "other" {
             owner_group = p_grp;
         }
         if owner_title.is_none() {
@@ -1014,9 +1020,9 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
         let lc = str_field_any(v, &["last_changed", "lastChanged"]);
         if lc.is_empty() { now.clone() } else { lc }
     };
-    let oli_seen_at = opt_str_field_any(v, &["oli_seen_at", "oliSeenAt"]);
+    let principal_seen_at = opt_str_field_any(v, &["principal_seen_at", "principalSeenAt", "oli_seen_at", "oliSeenAt"]);
 
-    let responses: Vec<OliResponseItem> = v
+    let responses: Vec<TrackerResponseItem> = v
         .get("responses")
         .and_then(|x| serde_json::from_value(x.clone()).ok())
         .unwrap_or_default();
@@ -1092,10 +1098,10 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
     let history_json = serde_json::to_string(&history_vec)?;
 
     conn.execute(
-        "INSERT INTO oli_asks (
+        "INSERT INTO tracker_asks (
             tracker_slug, id, source, source_id, url, also_json, subject, topic, theme, company,
             ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
-            state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
+            state, interest, reaction, next_step, first_seen, last_activity, last_changed, principal_seen_at,
             first_response_days, responses_json, followups_json, followup_notes_json, aliases_json,
             history_json, thread_json, updated_at
          ) VALUES (
@@ -1106,46 +1112,46 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
          )
          ON CONFLICT(tracker_slug, id) DO UPDATE SET
             source = excluded.source,
-            source_id = CASE WHEN excluded.source_id = '' THEN oli_asks.source_id ELSE excluded.source_id END,
-            url = COALESCE(excluded.url, oli_asks.url),
-            also_json = COALESCE(excluded.also_json, oli_asks.also_json),
-            subject = CASE WHEN excluded.subject = '' THEN oli_asks.subject ELSE excluded.subject END,
-            topic = CASE WHEN excluded.topic = '' THEN oli_asks.topic ELSE excluded.topic END,
-            theme = CASE WHEN ?35 = 1 THEN excluded.theme ELSE oli_asks.theme END,
-            company = COALESCE(excluded.company, oli_asks.company),
-            ask_date = CASE WHEN excluded.ask_date = '' THEN oli_asks.ask_date ELSE excluded.ask_date END,
-            ask_type = CASE WHEN ?36 = 1 THEN excluded.ask_type ELSE oli_asks.ask_type END,
-            summary = CASE WHEN excluded.summary = '' THEN oli_asks.summary ELSE excluded.summary END,
-            quote = CASE WHEN excluded.quote = '' THEN oli_asks.quote ELSE excluded.quote END,
-            to_json = CASE WHEN excluded.to_json = '[]' THEN oli_asks.to_json ELSE excluded.to_json END,
-            owner = CASE WHEN excluded.owner = '' THEN oli_asks.owner ELSE excluded.owner END,
-            owner_title = COALESCE(excluded.owner_title, oli_asks.owner_title),
+            source_id = CASE WHEN excluded.source_id = '' THEN tracker_asks.source_id ELSE excluded.source_id END,
+            url = COALESCE(excluded.url, tracker_asks.url),
+            also_json = COALESCE(excluded.also_json, tracker_asks.also_json),
+            subject = CASE WHEN excluded.subject = '' THEN tracker_asks.subject ELSE excluded.subject END,
+            topic = CASE WHEN excluded.topic = '' THEN tracker_asks.topic ELSE excluded.topic END,
+            theme = CASE WHEN ?35 = 1 THEN excluded.theme ELSE tracker_asks.theme END,
+            company = COALESCE(excluded.company, tracker_asks.company),
+            ask_date = CASE WHEN excluded.ask_date = '' THEN tracker_asks.ask_date ELSE excluded.ask_date END,
+            ask_type = CASE WHEN ?36 = 1 THEN excluded.ask_type ELSE tracker_asks.ask_type END,
+            summary = CASE WHEN excluded.summary = '' THEN tracker_asks.summary ELSE excluded.summary END,
+            quote = CASE WHEN excluded.quote = '' THEN tracker_asks.quote ELSE excluded.quote END,
+            to_json = CASE WHEN excluded.to_json = '[]' THEN tracker_asks.to_json ELSE excluded.to_json END,
+            owner = CASE WHEN excluded.owner = '' THEN tracker_asks.owner ELSE excluded.owner END,
+            owner_title = COALESCE(excluded.owner_title, tracker_asks.owner_title),
             owner_group = CASE
                 WHEN excluded.owner_group != 'other' THEN excluded.owner_group
                 WHEN ?37 = 1 THEN excluded.owner_group
-                ELSE oli_asks.owner_group
+                ELSE tracker_asks.owner_group
             END,
-            state = CASE WHEN ?38 = 1 THEN excluded.state ELSE oli_asks.state END,
-            interest = CASE WHEN ?39 = 1 THEN excluded.interest ELSE oli_asks.interest END,
-            reaction = COALESCE(excluded.reaction, oli_asks.reaction),
-            next_step = COALESCE(excluded.next_step, oli_asks.next_step),
-            last_activity = CASE WHEN excluded.last_activity = '' THEN oli_asks.last_activity ELSE excluded.last_activity END,
+            state = CASE WHEN ?38 = 1 THEN excluded.state ELSE tracker_asks.state END,
+            interest = CASE WHEN ?39 = 1 THEN excluded.interest ELSE tracker_asks.interest END,
+            reaction = COALESCE(excluded.reaction, tracker_asks.reaction),
+            next_step = COALESCE(excluded.next_step, tracker_asks.next_step),
+            last_activity = CASE WHEN excluded.last_activity = '' THEN tracker_asks.last_activity ELSE excluded.last_activity END,
             last_changed = excluded.last_changed,
-            oli_seen_at = COALESCE(excluded.oli_seen_at, oli_asks.oli_seen_at),
-            first_response_days = COALESCE(excluded.first_response_days, oli_asks.first_response_days),
-            responses_json = CASE WHEN excluded.responses_json = '[]' THEN oli_asks.responses_json ELSE excluded.responses_json END,
-            followups_json = CASE WHEN excluded.followups_json = '[]' THEN oli_asks.followups_json ELSE excluded.followups_json END,
-            followup_notes_json = CASE WHEN excluded.followup_notes_json = '[]' THEN oli_asks.followup_notes_json ELSE excluded.followup_notes_json END,
-            aliases_json = CASE WHEN excluded.aliases_json = '[]' THEN oli_asks.aliases_json ELSE excluded.aliases_json END,
-            history_json = CASE WHEN excluded.history_json = '[]' THEN oli_asks.history_json ELSE excluded.history_json END,
-            thread_json = COALESCE(excluded.thread_json, oli_asks.thread_json),
-            triage_state = CASE WHEN ?40 = 1 THEN NULL ELSE oli_asks.triage_state END,
-            triage_snooze_until = CASE WHEN ?40 = 1 THEN NULL ELSE oli_asks.triage_snooze_until END,
+            principal_seen_at = COALESCE(excluded.principal_seen_at, tracker_asks.principal_seen_at),
+            first_response_days = COALESCE(excluded.first_response_days, tracker_asks.first_response_days),
+            responses_json = CASE WHEN excluded.responses_json = '[]' THEN tracker_asks.responses_json ELSE excluded.responses_json END,
+            followups_json = CASE WHEN excluded.followups_json = '[]' THEN tracker_asks.followups_json ELSE excluded.followups_json END,
+            followup_notes_json = CASE WHEN excluded.followup_notes_json = '[]' THEN tracker_asks.followup_notes_json ELSE excluded.followup_notes_json END,
+            aliases_json = CASE WHEN excluded.aliases_json = '[]' THEN tracker_asks.aliases_json ELSE excluded.aliases_json END,
+            history_json = CASE WHEN excluded.history_json = '[]' THEN tracker_asks.history_json ELSE excluded.history_json END,
+            thread_json = COALESCE(excluded.thread_json, tracker_asks.thread_json),
+            triage_state = CASE WHEN ?40 = 1 THEN NULL ELSE tracker_asks.triage_state END,
+            triage_snooze_until = CASE WHEN ?40 = 1 THEN NULL ELSE tracker_asks.triage_snooze_until END,
             updated_at = excluded.updated_at",
         params![
             tracker_slug, id, source, source_id, url, also_json, subject, topic, theme, company,
             ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
-            state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
+            state, interest, reaction, next_step, first_seen, last_activity, last_changed, principal_seen_at,
             first_response_days, responses_json, followups_json, followup_notes_json, aliases_json,
             history_json, thread_json, now,
             if explicit_theme.is_some() { 1 } else { 0 },
@@ -1166,11 +1172,11 @@ fn upsert_ask_value(conn: &Connection, tracker_slug: &str, v: &Value) -> Result<
 
 // ── Import / Export ─────────────────────────────────────────────────────────
 
-pub fn import_oli_json_dir<P: AsRef<Path>>(
+pub fn import_tracker_json_dir<P: AsRef<Path>>(
     conn: &Connection,
     tracker_slug: &str,
     dir: P,
-) -> Result<OliImportReport> {
+) -> Result<TrackerImportReport> {
     let slug = normalize_tracker_slug(tracker_slug)?;
     let root = expand_tilde(&dir.as_ref().to_string_lossy());
     if !root.is_dir() {
@@ -1223,11 +1229,11 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                 };
                 let key = compute_update_dedup_key(&source, &udate, &who, &topic, url.as_deref(), &summary);
                 tx.execute(
-                    "INSERT INTO oli_updates (tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
+                    "INSERT INTO tracker_updates (tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
                      ON CONFLICT(tracker_slug, dedup_key) DO UPDATE SET
                         summary = excluded.summary,
-                        company = COALESCE(excluded.company, oli_updates.company)",
+                        company = COALESCE(excluded.company, tracker_updates.company)",
                     params![slug, key, topic, company, udate, who, grp, summary, url, source, meeting, first_seen],
                 )?;
                 updates_imported += 1;
@@ -1244,12 +1250,12 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                 let title = opt_str_field(pval, "title");
                 let basis = opt_str_field(pval, "basis");
                 tx.execute(
-                    "INSERT INTO oli_people (name, owner_group, title, basis, updated_at)
+                    "INSERT INTO tracker_people (name, owner_group, title, basis, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5)
                      ON CONFLICT(name) DO UPDATE SET
                         owner_group = excluded.owner_group,
-                        title = COALESCE(excluded.title, oli_people.title),
-                        basis = COALESCE(excluded.basis, oli_people.basis),
+                        title = COALESCE(excluded.title, tracker_people.title),
+                        basis = COALESCE(excluded.basis, tracker_people.basis),
                         updated_at = excluded.updated_at",
                     params![name.trim(), grp, title, basis, now],
                 )?;
@@ -1262,10 +1268,10 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
     if meta_path.is_file() {
         let raw: Value = serde_json::from_str(&fs::read_to_string(&meta_path)?)?;
         if let Some(cursors) = raw.get("cursors") {
-            save_oli_meta(&tx, &format!("cursors:{slug}"), cursors)?;
+            save_tracker_meta(&tx, &format!("cursors:{slug}"), cursors)?;
         }
         if let Some(window) = raw.get("window") {
-            save_oli_meta(&tx, &format!("window:{slug}"), window)?;
+            save_tracker_meta(&tx, &format!("window:{slug}"), window)?;
         }
         if let Some(runs) = raw.get("runs").and_then(Value::as_array) {
             for r in runs {
@@ -1273,7 +1279,7 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                 if run_at.is_empty() { continue; }
                 let exists: i64 = tx
                     .query_row(
-                        "SELECT COUNT(*) FROM oli_runs WHERE tracker_slug = ?1 AND run_at = ?2",
+                        "SELECT COUNT(*) FROM tracker_runs WHERE tracker_slug = ?1 AND run_at = ?2",
                         params![slug, run_at],
                         |row| row.get(0),
                     )
@@ -1289,7 +1295,7 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                 let problems_json = serde_json::to_string(r.get("problems").unwrap_or(&json!([])))?;
                 let cursors_json = serde_json::to_string(r.get("cursors").unwrap_or(&json!({})))?;
                 tx.execute(
-                    "INSERT INTO oli_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
+                    "INSERT INTO tracker_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                     params![slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json],
                 )?;
@@ -1310,7 +1316,7 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                     let seen_at = opt_str_field(tv, "noteSeen");
                     let upd = opt_str_field(tv, "at").unwrap_or_else(|| now.clone());
                     tx.execute(
-                        "UPDATE oli_asks
+                        "UPDATE tracker_asks
                          SET triage_state = ?1, triage_snooze_until = ?2, triage_pinned = ?3,
                              triage_note = ?4, triage_note_seen_at = ?5, triage_updated_at = ?6
                          WHERE tracker_slug = ?7 AND id = ?8",
@@ -1327,7 +1333,7 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
                     let seen_at = opt_str_field(tv, "noteSeen");
                     let upd = opt_str_field(tv, "at").unwrap_or_else(|| now.clone());
                     tx.execute(
-                        "INSERT INTO oli_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
+                        "INSERT INTO tracker_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
                          VALUES (?1, ?2, 0, ?3, ?4, ?5, ?6)
                          ON CONFLICT(tracker_slug, topic) DO UPDATE SET
                             muted = excluded.muted, note = excluded.note,
@@ -1343,7 +1349,7 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
-    Ok(OliImportReport {
+    Ok(TrackerImportReport {
         tracker_slug: slug,
         source_dir: root.to_string_lossy().to_string(),
         asks_imported,
@@ -1354,19 +1360,22 @@ pub fn import_oli_json_dir<P: AsRef<Path>>(
     })
 }
 
-pub fn export_oli_json_file<P: AsRef<Path>>(
+pub fn export_tracker_json_file<P: AsRef<Path>>(
     conn: &Connection,
     tracker_slug: &str,
     dest: P,
-) -> Result<OliExportReport> {
+) -> Result<TrackerExportReport> {
     let slug = normalize_tracker_slug(tracker_slug)?;
     let target = expand_tilde(&dest.as_ref().to_string_lossy());
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent)?;
     }
-    let state = get_oli_dashboard_data(conn, Some(&slug))?;
-    let bundle = OliExportBundle {
-        version: 2,
+    let state = get_tracker_dashboard_data(conn, Some(&slug))?;
+    let bundle = TrackerExportBundle {
+        version: 3,
+        schema_version: crate::db::LATEST_SCHEMA_VERSION,
+        domain_version: crate::db::DOMAIN_VERSION_TRACKERS.to_string(),
+        app_version: crate::db::APP_VERSION.to_string(),
         tracker_slug: slug.clone(),
         exported_at: now_utc(),
         asks: state.asks,
@@ -1381,7 +1390,7 @@ pub fn export_oli_json_file<P: AsRef<Path>>(
     fs::write(&tmp, serde_json::to_string_pretty(&bundle)?)?;
     fs::rename(&tmp, &target)?;
 
-    Ok(OliExportReport {
+    Ok(TrackerExportReport {
         tracker_slug: slug,
         export_path: target.to_string_lossy().to_string(),
         asks_count: bundle.asks.len(),
@@ -1391,15 +1400,15 @@ pub fn export_oli_json_file<P: AsRef<Path>>(
     })
 }
 
-pub fn import_oli_from_path<P: AsRef<Path>>(
+pub fn import_tracker_from_path<P: AsRef<Path>>(
     conn: &Connection,
     tracker_slug: &str,
     path: P,
-) -> Result<OliImportReport> {
+) -> Result<TrackerImportReport> {
     let slug = normalize_tracker_slug(tracker_slug)?;
     let resolved = expand_tilde(&path.as_ref().to_string_lossy());
     if resolved.is_dir() {
-        return import_oli_json_dir(conn, &slug, &resolved);
+        return import_tracker_json_dir(conn, &slug, &resolved);
     }
     if !resolved.is_file() {
         return Err(CoreError::Message(format!(
@@ -1408,7 +1417,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
         )));
     }
 
-    let bundle: OliExportBundle = serde_json::from_str(&fs::read_to_string(&resolved)?)?;
+    let bundle: TrackerExportBundle = serde_json::from_str(&fs::read_to_string(&resolved)?)?;
     let now = now_utc();
     let tx = conn.unchecked_transaction()?;
 
@@ -1422,10 +1431,10 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
         let also_json = a.also.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default());
         let thread_json = a.thread.as_ref().map(|v| serde_json::to_string(v).unwrap_or_default());
         tx.execute(
-            "INSERT INTO oli_asks (
+            "INSERT INTO tracker_asks (
                 tracker_slug, id, source, source_id, url, also_json, subject, topic, theme, company,
                 ask_date, ask_type, summary, quote, to_json, owner, owner_title, owner_group,
-                state, interest, reaction, next_step, first_seen, last_activity, last_changed, oli_seen_at,
+                state, interest, reaction, next_step, first_seen, last_activity, last_changed, principal_seen_at,
                 first_response_days, responses_json, followups_json, followup_notes_json, aliases_json,
                 history_json, thread_json, triage_state, triage_snooze_until, triage_pinned,
                 triage_note, triage_note_seen_at, triage_updated_at, updated_at
@@ -1444,7 +1453,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
                 to_json = excluded.to_json, owner = excluded.owner, owner_title = excluded.owner_title,
                 owner_group = excluded.owner_group, state = excluded.state, interest = excluded.interest,
                 reaction = excluded.reaction, next_step = excluded.next_step, last_activity = excluded.last_activity,
-                last_changed = excluded.last_changed, oli_seen_at = excluded.oli_seen_at,
+                last_changed = excluded.last_changed, principal_seen_at = excluded.principal_seen_at,
                 first_response_days = excluded.first_response_days, responses_json = excluded.responses_json,
                 followups_json = excluded.followups_json, followup_notes_json = excluded.followup_notes_json,
                 aliases_json = excluded.aliases_json, history_json = excluded.history_json,
@@ -1456,7 +1465,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
                 slug, a.id, a.source, a.source_id, a.url, also_json, a.subject, a.topic, a.theme, a.company,
                 a.ask_date, a.ask_type, a.summary, a.quote, serde_json::to_string(&a.to)?,
                 a.owner, a.owner_title, a.owner_group, a.state, a.interest, a.reaction, a.next_step,
-                a.first_seen, a.last_activity, a.last_changed, a.oli_seen_at, a.first_response_days,
+                a.first_seen, a.last_activity, a.last_changed, a.principal_seen_at, a.first_response_days,
                 serde_json::to_string(&a.responses)?, serde_json::to_string(&a.followups)?,
                 serde_json::to_string(&a.followup_notes)?, serde_json::to_string(&a.aliases)?,
                 serde_json::to_string(&a.history)?, thread_json, a.triage_state, a.triage_snooze_until,
@@ -1472,7 +1481,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
 
     for tt in &bundle.topic_triage {
         tx.execute(
-            "INSERT INTO oli_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
+            "INSERT INTO tracker_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(tracker_slug, topic) DO UPDATE SET
                 pinned = excluded.pinned, muted = excluded.muted, note = excluded.note,
@@ -1487,7 +1496,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
 
     for u in &bundle.updates {
         tx.execute(
-            "INSERT INTO oli_updates (tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
+            "INSERT INTO tracker_updates (tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
              ON CONFLICT(tracker_slug, dedup_key) DO UPDATE SET summary = excluded.summary",
             params![
@@ -1500,7 +1509,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
 
     for p in &bundle.people {
         tx.execute(
-            "INSERT INTO oli_people (name, owner_group, title, basis, notes, updated_at)
+            "INSERT INTO tracker_people (name, owner_group, title, basis, notes, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(name) DO UPDATE SET
                 owner_group = excluded.owner_group, title = excluded.title,
@@ -1513,14 +1522,14 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
     for r in &bundle.runs {
         let exists: i64 = tx
             .query_row(
-                "SELECT COUNT(*) FROM oli_runs WHERE tracker_slug = ?1 AND run_at = ?2",
+                "SELECT COUNT(*) FROM tracker_runs WHERE tracker_slug = ?1 AND run_at = ?2",
                 params![slug, r.run_at],
                 |row| row.get(0),
             )
             .unwrap_or(0);
         if exists == 0 {
             tx.execute(
-                "INSERT INTO oli_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
+                "INSERT INTO tracker_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     slug, r.run_at, r.kind, r.added, r.changed, r.updates_added,
@@ -1532,16 +1541,16 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
     }
 
     if !bundle.cursors.is_empty() {
-        save_oli_meta(&tx, &format!("cursors:{slug}"), &json!(bundle.cursors))?;
+        save_tracker_meta(&tx, &format!("cursors:{slug}"), &json!(bundle.cursors))?;
     }
     if !bundle.window.is_null() {
-        save_oli_meta(&tx, &format!("window:{slug}"), &bundle.window)?;
+        save_tracker_meta(&tx, &format!("window:{slug}"), &bundle.window)?;
     }
 
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
-    Ok(OliImportReport {
+    Ok(TrackerImportReport {
         tracker_slug: slug,
         source_dir: resolved.to_string_lossy().to_string(),
         asks_imported,
@@ -1554,7 +1563,7 @@ pub fn import_oli_from_path<P: AsRef<Path>>(
 
 // ── Queries, Triage, Recheck & Merge ────────────────────────────────────────
 
-pub fn list_oli_asks(conn: &Connection, tracker_slug: Option<&str>) -> Result<Vec<OliAskRecord>> {
+pub fn list_tracker_asks(conn: &Connection, tracker_slug: Option<&str>) -> Result<Vec<TrackerAskRecord>> {
     let filter = tracker_slug
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
@@ -1563,7 +1572,7 @@ pub fn list_oli_asks(conn: &Connection, tracker_slug: Option<&str>) -> Result<Ve
 
     let sql = if filter.is_some() {
         format!(
-            "SELECT {ASK_SELECT_COLS} FROM oli_asks
+            "SELECT {ASK_SELECT_COLS} FROM tracker_asks
              WHERE tracker_slug = ?1
              ORDER BY triage_pinned DESC,
                       CASE state WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'fyi' THEN 2 WHEN 'answered' THEN 3 ELSE 4 END,
@@ -1571,7 +1580,7 @@ pub fn list_oli_asks(conn: &Connection, tracker_slug: Option<&str>) -> Result<Ve
         )
     } else {
         format!(
-            "SELECT {ASK_SELECT_COLS} FROM oli_asks
+            "SELECT {ASK_SELECT_COLS} FROM tracker_asks
              ORDER BY triage_pinned DESC,
                       CASE state WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 WHEN 'fyi' THEN 2 WHEN 'answered' THEN 3 ELSE 4 END,
                       ask_date DESC, seq_id DESC"
@@ -1588,15 +1597,15 @@ pub fn list_oli_asks(conn: &Connection, tracker_slug: Option<&str>) -> Result<Ve
     Ok(rows)
 }
 
-pub fn list_oli_unknown_people(conn: &Connection) -> Result<Vec<String>> {
+pub fn list_tracker_unknown_people(conn: &Connection) -> Result<Vec<String>> {
     let mut known: HashSet<String> = HashSet::new();
-    let mut stmt = conn.prepare("SELECT name FROM oli_people")?;
+    let mut stmt = conn.prepare("SELECT name FROM tracker_people")?;
     for n in stmt.query_map([], |r| r.get::<_, String>(0))?.flatten() {
         known.insert(n.trim().to_lowercase());
     }
 
     let mut seen: BTreeSet<String> = BTreeSet::new();
-    for ask in list_oli_asks(conn, None)? {
+    for ask in list_tracker_asks(conn, None)? {
         if !ask.owner.trim().is_empty() && !known.contains(&ask.owner.trim().to_lowercase()) {
             seen.insert(ask.owner.trim().to_string());
         }
@@ -1606,7 +1615,7 @@ pub fn list_oli_unknown_people(conn: &Connection) -> Result<Vec<String>> {
             }
         }
     }
-    let mut u_stmt = conn.prepare("SELECT DISTINCT who FROM oli_updates WHERE who != ''")?;
+    let mut u_stmt = conn.prepare("SELECT DISTINCT who FROM tracker_updates WHERE who != ''")?;
     for who in u_stmt.query_map([], |r| r.get::<_, String>(0))?.flatten() {
         if !known.contains(&who.trim().to_lowercase()) {
             seen.insert(who.trim().to_string());
@@ -1621,12 +1630,12 @@ pub fn list_oli_unknown_people(conn: &Connection) -> Result<Vec<String>> {
 
 pub fn list_tracker_asks_filtered(
     conn: &Connection,
-    filter: &OliListAsksFilter,
-) -> Result<Vec<OliAskRecord>> {
+    filter: &ListTrackerAsksFilter,
+) -> Result<Vec<TrackerAskRecord>> {
     let slug = normalize_tracker_slug(&filter.tracker_slug)?;
     let _ = get_ask_tracker(conn, &slug)?
         .ok_or_else(|| CoreError::Message(format!("Ask tracker '{slug}' not found")))?;
-    let all = list_oli_asks(conn, Some(&slug))?;
+    let all = list_tracker_asks(conn, Some(&slug))?;
     let id_set: std::collections::HashSet<String> = filter
         .ids
         .iter()
@@ -1638,7 +1647,7 @@ pub fn list_tracker_asks_filtered(
     } else {
         filter.limit.min(500)
     };
-    let out: Vec<OliAskRecord> = all
+    let out: Vec<TrackerAskRecord> = all
         .into_iter()
         .filter(|a| {
             if !id_set.is_empty() && !id_set.contains(&a.id) {
@@ -1661,10 +1670,10 @@ pub fn list_tracker_asks_filtered(
     Ok(out)
 }
 
-pub fn set_oli_people_with_backfill(
+pub fn set_tracker_people_with_backfill(
     conn: &Connection,
-    people: &[OliPersonInput],
-) -> Result<OliSetPeopleReport> {
+    people: &[TrackerPersonInput],
+) -> Result<SetTrackerPeopleReport> {
     let now = now_utc();
     let tx = conn.unchecked_transaction()?;
     let mut saved = 0usize;
@@ -1676,20 +1685,20 @@ pub fn set_oli_people_with_backfill(
         let notes = p.notes.as_deref().map(str::trim);
         let title = p.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
         tx.execute(
-            "INSERT INTO oli_people (name, owner_group, title, basis, notes, updated_at)
+            "INSERT INTO tracker_people (name, owner_group, title, basis, notes, updated_at)
              VALUES (?1, ?2, ?3, ?4, COALESCE(?5, ''), ?6)
              ON CONFLICT(name) DO UPDATE SET
                 owner_group = excluded.owner_group,
-                title = COALESCE(excluded.title, oli_people.title),
-                basis = COALESCE(excluded.basis, oli_people.basis),
-                notes = CASE WHEN ?5 IS NULL THEN oli_people.notes ELSE ?5 END,
+                title = COALESCE(excluded.title, tracker_people.title),
+                basis = COALESCE(excluded.basis, tracker_people.basis),
+                notes = CASE WHEN ?5 IS NULL THEN tracker_people.notes ELSE ?5 END,
                 updated_at = excluded.updated_at",
             params![name, grp, title, p.basis.as_deref(), notes, now],
         )?;
         // Backfill existing asks owned by this person whose owner_group is still 'other'
-        if VALID_OLI_GROUPS.contains(&grp.as_str()) && grp != "other" {
+        if VALID_TRACKER_GROUPS.contains(&grp.as_str()) && grp != "other" {
             let n = tx.execute(
-                "UPDATE oli_asks
+                "UPDATE tracker_asks
                  SET owner_group = ?1,
                      owner_title = COALESCE(owner_title, ?2),
                      updated_at = ?3
@@ -1699,7 +1708,7 @@ pub fn set_oli_people_with_backfill(
             asks_backfilled += n;
         } else if let Some(t) = title {
             tx.execute(
-                "UPDATE oli_asks
+                "UPDATE tracker_asks
                  SET owner_title = ?1, updated_at = ?2
                  WHERE LOWER(owner) = LOWER(?3) AND (owner_title IS NULL OR owner_title = '')",
                 params![t, now, name],
@@ -1708,19 +1717,19 @@ pub fn set_oli_people_with_backfill(
         saved += 1;
     }
     tx.commit()?;
-    Ok(OliSetPeopleReport {
+    Ok(SetTrackerPeopleReport {
         saved,
         asks_backfilled,
     })
 }
 
-pub fn set_oli_people(conn: &Connection, people: &[OliPersonInput]) -> Result<usize> {
-    Ok(set_oli_people_with_backfill(conn, people)?.saved)
+pub fn set_tracker_people(conn: &Connection, people: &[TrackerPersonInput]) -> Result<usize> {
+    Ok(set_tracker_people_with_backfill(conn, people)?.saved)
 }
 
-pub fn set_oli_ask_triage(conn: &Connection, input: &OliSetAskTriageInput) -> Result<OliAskRecord> {
+pub fn set_tracker_ask_triage(conn: &Connection, input: &SetTrackerAskTriageInput) -> Result<TrackerAskRecord> {
     let slug = resolve_tracker_slug_opt(input.tracker_slug.as_deref())?;
-    let sql_get = format!("SELECT {ASK_SELECT_COLS} FROM oli_asks WHERE tracker_slug = ?1 AND id = ?2");
+    let sql_get = format!("SELECT {ASK_SELECT_COLS} FROM tracker_asks WHERE tracker_slug = ?1 AND id = ?2");
     let existing = conn
         .query_row(&sql_get, params![slug, input.id.trim()], row_to_ask)
         .optional()?
@@ -1729,10 +1738,10 @@ pub fn set_oli_ask_triage(conn: &Connection, input: &OliSetAskTriageInput) -> Re
     let next_state = match &input.triage_state {
         Some(Some(raw)) => {
             let s = raw.trim().to_lowercase();
-            if !VALID_OLI_TRIAGE_STATES.contains(&s.as_str()) {
+            if !VALID_TRACKER_TRIAGE_STATES.contains(&s.as_str()) {
                 return Err(CoreError::Message(format!(
                     "Invalid triage_state '{raw}': expected one of {}",
-                    VALID_OLI_TRIAGE_STATES.join(", ")
+                    VALID_TRACKER_TRIAGE_STATES.join(", ")
                 )));
             }
             Some(s)
@@ -1756,7 +1765,7 @@ pub fn set_oli_ask_triage(conn: &Connection, input: &OliSetAskTriageInput) -> Re
 
     let now = now_utc();
     conn.execute(
-        "UPDATE oli_asks
+        "UPDATE tracker_asks
          SET triage_state = ?1, triage_snooze_until = ?2, triage_pinned = ?3,
              triage_note = ?4, triage_note_seen_at = ?5, triage_updated_at = ?6, updated_at = ?6
          WHERE tracker_slug = ?7 AND id = ?8",
@@ -1776,22 +1785,22 @@ pub fn set_oli_ask_triage(conn: &Connection, input: &OliSetAskTriageInput) -> Re
         .map_err(Into::into)
 }
 
-pub fn set_oli_topic_triage(
+pub fn set_tracker_topic_triage(
     conn: &Connection,
-    input: &OliSetTopicTriageInput,
-) -> Result<OliTopicTriageRecord> {
+    input: &SetTrackerTopicTriageInput,
+) -> Result<TrackerTopicTriageRecord> {
     let slug = resolve_tracker_slug_opt(input.tracker_slug.as_deref())?;
     let topic = input.topic.trim();
     if topic.is_empty() {
         return Err(CoreError::Message("Topic cannot be empty".into()));
     }
-    let existing: Option<OliTopicTriageRecord> = conn
+    let existing: Option<TrackerTopicTriageRecord> = conn
         .query_row(
             "SELECT tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at
-             FROM oli_topic_triage WHERE tracker_slug = ?1 AND topic = ?2",
+             FROM tracker_topic_triage WHERE tracker_slug = ?1 AND topic = ?2",
             params![slug, topic],
             |r| {
-                Ok(OliTopicTriageRecord {
+                Ok(TrackerTopicTriageRecord {
                     tracker_slug: r.get(0)?,
                     topic: r.get(1)?,
                     pinned: r.get::<_, i64>(2)? != 0,
@@ -1828,7 +1837,7 @@ pub fn set_oli_topic_triage(
     };
     let now = now_utc();
     conn.execute(
-        "INSERT INTO oli_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
+        "INSERT INTO tracker_topic_triage (tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT(tracker_slug, topic) DO UPDATE SET
             pinned = excluded.pinned, muted = excluded.muted, note = excluded.note,
@@ -1844,7 +1853,7 @@ pub fn set_oli_topic_triage(
         ],
     )?;
 
-    Ok(OliTopicTriageRecord {
+    Ok(TrackerTopicTriageRecord {
         tracker_slug: slug,
         topic: topic.to_string(),
         pinned,
@@ -1855,15 +1864,15 @@ pub fn set_oli_topic_triage(
     })
 }
 
-pub fn get_oli_recheck(
+pub fn get_tracker_recheck(
     conn: &Connection,
     tracker_slug: &str,
     include_stale: bool,
-) -> Result<OliRecheckReport> {
+) -> Result<TrackerRecheckReport> {
     let slug = normalize_tracker_slug(tracker_slug)?;
     let identity = get_ask_tracker(conn, &slug)?
         .ok_or_else(|| CoreError::Message(format!("Ask tracker '{slug}' not found")))?;
-    let asks = list_oli_asks(conn, Some(&slug))?;
+    let asks = list_tracker_asks(conn, Some(&slug))?;
     let cutoff_14d = (chrono::Utc::now() - chrono::Duration::days(14))
         .format("%Y-%m-%d")
         .to_string();
@@ -1884,7 +1893,7 @@ pub fn get_oli_recheck(
             topics.insert(a.topic.clone());
         }
         if !a.triage_note.trim().is_empty() && a.triage_note_seen_at.is_none() {
-            unseen_notes.push(OliUnseenNote {
+            unseen_notes.push(TrackerUnseenNote {
                 key: a.id.clone(),
                 note: a.triage_note.clone(),
                 updated_at: a.triage_updated_at.clone(),
@@ -1920,7 +1929,7 @@ pub fn get_oli_recheck(
     }
 
     let mut t_stmt = conn.prepare(
-        "SELECT topic, note, updated_at FROM oli_topic_triage
+        "SELECT topic, note, updated_at FROM tracker_topic_triage
          WHERE tracker_slug = ?1 AND note != '' AND note_seen_at IS NULL",
     )?;
     for row in t_stmt
@@ -1933,20 +1942,20 @@ pub fn get_oli_recheck(
         })?
         .flatten()
     {
-        unseen_notes.push(OliUnseenNote {
+        unseen_notes.push(TrackerUnseenNote {
             key: format!("topic:{}", row.0),
             note: row.1,
             updated_at: Some(row.2),
         });
     }
 
-    let unknown_people = list_oli_unknown_people(conn)?;
+    let unknown_people = list_tracker_unknown_people(conn)?;
 
-    Ok(OliRecheckReport {
+    Ok(TrackerRecheckReport {
         tracker_slug: slug.clone(),
         identity,
-        cursors: load_oli_cursors(conn, &slug),
-        window: load_oli_window(conn, &slug),
+        cursors: load_tracker_cursors(conn, &slug),
+        window: load_tracker_window(conn, &slug),
         live,
         unseen_notes,
         known_ids,
@@ -1955,11 +1964,11 @@ pub fn get_oli_recheck(
     })
 }
 
-pub fn merge_oli_delta(
+pub fn merge_tracker_delta(
     conn: &Connection,
     tracker_slug: &str,
     delta: &Value,
-) -> Result<OliMergeReport> {
+) -> Result<TrackerMergeReport> {
     let slug = normalize_tracker_slug(tracker_slug)?;
     if get_ask_tracker(conn, &slug)?.is_none() {
         return Err(CoreError::Message(format!(
@@ -2010,7 +2019,7 @@ pub fn merge_oli_delta(
     }
 
     if let Some(patches) = delta.get("patches").and_then(Value::as_array) {
-        let sql_get = format!("SELECT {ASK_SELECT_COLS} FROM oli_asks WHERE tracker_slug = ?1 AND id = ?2");
+        let sql_get = format!("SELECT {ASK_SELECT_COLS} FROM tracker_asks WHERE tracker_slug = ?1 AND id = ?2");
         for p in patches {
             let id = str_field(p, "id");
             if id.is_empty() {
@@ -2063,7 +2072,7 @@ pub fn merge_oli_delta(
                                 ask.owner = v.into();
                                 if ask.owner_group == "other" {
                                     if let Some((pg, pt)) = lookup_person_group_and_title(&tx, v) {
-                                        if VALID_OLI_GROUPS.contains(&pg.as_str()) && pg != "other" {
+                                        if VALID_TRACKER_GROUPS.contains(&pg.as_str()) && pg != "other" {
                                             ask.owner_group = pg;
                                         }
                                         if ask.owner_title.is_none() {
@@ -2098,7 +2107,7 @@ pub fn merge_oli_delta(
 
             if let Some(add_resp) = p.get("add_responses").and_then(Value::as_array) {
                 for rv in add_resp {
-                    if let Ok(item) = serde_json::from_value::<OliResponseItem>(rv.clone()) {
+                    if let Ok(item) = serde_json::from_value::<TrackerResponseItem>(rv.clone()) {
                         let dup = ask.responses.iter().any(|r| {
                             r.who.eq_ignore_ascii_case(&item.who)
                                 && r.date == item.date
@@ -2186,7 +2195,7 @@ pub fn merge_oli_delta(
                 let frd = compute_first_response_days(&ask.ask_date, &ask.responses)
                     .or(ask.first_response_days);
                 tx.execute(
-                    "UPDATE oli_asks SET
+                    "UPDATE tracker_asks SET
                         state = ?1, topic = ?2, theme = ?3, company = ?4, summary = ?5,
                         owner = ?6, owner_title = ?7, owner_group = ?8, interest = ?9,
                         last_activity = ?10, last_changed = ?11, next_step = ?12, reaction = ?13,
@@ -2221,7 +2230,7 @@ pub fn merge_oli_delta(
             let mut grp = normalize_group(&str_field_any(u, &["owner_group", "group", "ownerGroup"]));
             if grp == "other" {
                 if let Some((pg, _)) = lookup_person_group_and_title(&tx, &who) {
-                    if VALID_OLI_GROUPS.contains(&pg.as_str()) && pg != "other" {
+                    if VALID_TRACKER_GROUPS.contains(&pg.as_str()) && pg != "other" {
                         grp = pg;
                     }
                 }
@@ -2236,7 +2245,7 @@ pub fn merge_oli_delta(
             let meeting = opt_str_field(u, "meeting");
             let key = compute_update_dedup_key(&source, &udate, &who, &topic, url.as_deref(), &summary);
             let n = tx.execute(
-                "INSERT OR IGNORE INTO oli_updates
+                "INSERT OR IGNORE INTO tracker_updates
                     (tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![slug, key, topic, company, udate, who, grp, summary, url, source, meeting, now],
@@ -2252,13 +2261,13 @@ pub fn merge_oli_delta(
             let Some(k) = sv.as_str().map(str::trim).filter(|s| !s.is_empty()) else { continue };
             if let Some(topic) = k.strip_prefix("topic:") {
                 let n = tx.execute(
-                    "UPDATE oli_topic_triage SET note_seen_at = ?1, updated_at = ?1 WHERE tracker_slug = ?2 AND topic = ?3",
+                    "UPDATE tracker_topic_triage SET note_seen_at = ?1, updated_at = ?1 WHERE tracker_slug = ?2 AND topic = ?3",
                     params![now, slug, topic],
                 )?;
                 notes_marked_seen += n;
             } else {
                 let n = tx.execute(
-                    "UPDATE oli_asks SET triage_note_seen_at = ?1, updated_at = ?1 WHERE tracker_slug = ?2 AND id = ?3",
+                    "UPDATE tracker_asks SET triage_note_seen_at = ?1, updated_at = ?1 WHERE tracker_slug = ?2 AND id = ?3",
                     params![now, slug, k],
                 )?;
                 notes_marked_seen += n;
@@ -2270,7 +2279,7 @@ pub fn merge_oli_delta(
         .get("reset_cursors")
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let mut cursors = load_oli_cursors(&tx, &slug);
+    let mut cursors = load_tracker_cursors(&tx, &slug);
     if let Some(c_obj) = delta.get("cursors").and_then(Value::as_object) {
         for (k, v) in c_obj {
             if let Some(s) = v.as_str().map(str::trim).filter(|x| !x.is_empty()) {
@@ -2285,11 +2294,11 @@ pub fn merge_oli_delta(
                 }
             }
         }
-        save_oli_meta(&tx, &format!("cursors:{slug}"), &json!(cursors))?;
+        save_tracker_meta(&tx, &format!("cursors:{slug}"), &json!(cursors))?;
     }
 
     tx.execute(
-        "INSERT INTO oli_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
+        "INSERT INTO tracker_runs (tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             slug,
@@ -2306,7 +2315,7 @@ pub fn merge_oli_delta(
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
-    Ok(OliMergeReport {
+    Ok(TrackerMergeReport {
         tracker_slug: slug,
         kind,
         added,
@@ -2319,12 +2328,12 @@ pub fn merge_oli_delta(
     })
 }
 
-pub fn get_oli_status(conn: &Connection, tracker_slug: Option<&str>) -> Result<OliStatusReport> {
+pub fn get_tracker_status(conn: &Connection, tracker_slug: Option<&str>) -> Result<TrackerStatusReport> {
     let slug = resolve_tracker_slug_opt(tracker_slug)?;
     let mut by_state = BTreeMap::new();
     let mut total_asks = 0i64;
     let mut stmt = conn.prepare(
-        "SELECT state, COUNT(*) FROM oli_asks WHERE tracker_slug = ?1 GROUP BY state",
+        "SELECT state, COUNT(*) FROM tracker_asks WHERE tracker_slug = ?1 GROUP BY state",
     )?;
     for row in stmt
         .query_map(params![slug], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
@@ -2336,38 +2345,38 @@ pub fn get_oli_status(conn: &Connection, tracker_slug: Option<&str>) -> Result<O
 
     let total_updates: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_updates WHERE tracker_slug = ?1",
+            "SELECT COUNT(*) FROM tracker_updates WHERE tracker_slug = ?1",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
     let total_people: i64 = conn
-        .query_row("SELECT COUNT(*) FROM oli_people", [], |r| r.get(0))
+        .query_row("SELECT COUNT(*) FROM tracker_people", [], |r| r.get(0))
         .unwrap_or(0);
     let unseen_notes_asks: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_asks WHERE tracker_slug = ?1 AND triage_note != '' AND triage_note_seen_at IS NULL",
+            "SELECT COUNT(*) FROM tracker_asks WHERE tracker_slug = ?1 AND triage_note != '' AND triage_note_seen_at IS NULL",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
     let unseen_notes_topics: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_topic_triage WHERE tracker_slug = ?1 AND note != '' AND note_seen_at IS NULL",
+            "SELECT COUNT(*) FROM tracker_topic_triage WHERE tracker_slug = ?1 AND note != '' AND note_seen_at IS NULL",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
 
-    let last_run: Option<OliRunRecord> = conn
+    let last_run: Option<TrackerRunRecord> = conn
         .query_row(
             "SELECT id, tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json
-             FROM oli_runs WHERE tracker_slug = ?1 ORDER BY run_at DESC, id DESC LIMIT 1",
+             FROM tracker_runs WHERE tracker_slug = ?1 ORDER BY run_at DESC, id DESC LIMIT 1",
             params![slug],
             |r| {
                 let pr: String = r.get(7)?;
                 let cr: String = r.get(8)?;
-                Ok(OliRunRecord {
+                Ok(TrackerRunRecord {
                     id: r.get(0)?,
                     tracker_slug: r.get(1)?,
                     run_at: r.get(2)?,
@@ -2382,9 +2391,9 @@ pub fn get_oli_status(conn: &Connection, tracker_slug: Option<&str>) -> Result<O
         )
         .optional()?;
 
-    let unknown_people = list_oli_unknown_people(conn)?;
+    let unknown_people = list_tracker_unknown_people(conn)?;
 
-    Ok(OliStatusReport {
+    Ok(TrackerStatusReport {
         tracker_slug: slug.clone(),
         total_asks,
         by_state,
@@ -2392,15 +2401,15 @@ pub fn get_oli_status(conn: &Connection, tracker_slug: Option<&str>) -> Result<O
         total_people,
         unknown_people_count: unknown_people.len(),
         unseen_notes_count: (unseen_notes_asks + unseen_notes_topics) as usize,
-        cursors: load_oli_cursors(conn, &slug),
+        cursors: load_tracker_cursors(conn, &slug),
         last_run,
     })
 }
 
-pub fn get_oli_dashboard_data(
+pub fn get_tracker_dashboard_data(
     conn: &Connection,
     tracker_slug: Option<&str>,
-) -> Result<OliDashboardState> {
+) -> Result<TrackerDashboardState> {
     let filter = tracker_slug
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all"))
@@ -2408,16 +2417,16 @@ pub fn get_oli_dashboard_data(
         .transpose()?;
 
     let trackers = list_ask_trackers(conn, false)?;
-    let asks = list_oli_asks(conn, filter.as_deref())?;
+    let asks = list_tracker_asks(conn, filter.as_deref())?;
 
     let topic_triage = if let Some(ref slug) = filter {
         let mut s = conn.prepare(
             "SELECT tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at
-             FROM oli_topic_triage WHERE tracker_slug = ?1 ORDER BY topic ASC",
+             FROM tracker_topic_triage WHERE tracker_slug = ?1 ORDER BY topic ASC",
         )?;
         let rows = s
             .query_map(params![slug], |r| {
-                Ok(OliTopicTriageRecord {
+                Ok(TrackerTopicTriageRecord {
                     tracker_slug: r.get(0)?,
                     topic: r.get(1)?,
                     pinned: r.get::<_, i64>(2)? != 0,
@@ -2432,11 +2441,11 @@ pub fn get_oli_dashboard_data(
     } else {
         let mut s = conn.prepare(
             "SELECT tracker_slug, topic, pinned, muted, note, note_seen_at, updated_at
-             FROM oli_topic_triage ORDER BY topic ASC",
+             FROM tracker_topic_triage ORDER BY topic ASC",
         )?;
         let rows = s
             .query_map([], |r| {
-                Ok(OliTopicTriageRecord {
+                Ok(TrackerTopicTriageRecord {
                     tracker_slug: r.get(0)?,
                     topic: r.get(1)?,
                     pinned: r.get::<_, i64>(2)? != 0,
@@ -2453,11 +2462,11 @@ pub fn get_oli_dashboard_data(
     let updates = if let Some(ref slug) = filter {
         let mut s = conn.prepare(
             "SELECT id, tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen
-             FROM oli_updates WHERE tracker_slug = ?1 ORDER BY update_date DESC, id DESC",
+             FROM tracker_updates WHERE tracker_slug = ?1 ORDER BY update_date DESC, id DESC",
         )?;
         let rows = s
             .query_map(params![slug], |r| {
-                Ok(OliUpdateRecord {
+                Ok(TrackerUpdateRecord {
                     id: r.get(0)?,
                     tracker_slug: r.get(1)?,
                     dedup_key: r.get(2)?,
@@ -2478,11 +2487,11 @@ pub fn get_oli_dashboard_data(
     } else {
         let mut s = conn.prepare(
             "SELECT id, tracker_slug, dedup_key, topic, company, update_date, who, owner_group, summary, url, source, meeting, first_seen
-             FROM oli_updates ORDER BY update_date DESC, id DESC",
+             FROM tracker_updates ORDER BY update_date DESC, id DESC",
         )?;
         let rows = s
             .query_map([], |r| {
-                Ok(OliUpdateRecord {
+                Ok(TrackerUpdateRecord {
                     id: r.get(0)?,
                     tracker_slug: r.get(1)?,
                     dedup_key: r.get(2)?,
@@ -2503,11 +2512,11 @@ pub fn get_oli_dashboard_data(
     };
 
     let mut p_stmt = conn.prepare(
-        "SELECT name, owner_group, title, basis, notes, updated_at FROM oli_people ORDER BY name ASC",
+        "SELECT name, owner_group, title, basis, notes, updated_at FROM tracker_people ORDER BY name ASC",
     )?;
     let people = p_stmt
         .query_map([], |r| {
-            Ok(OliPersonRecord {
+            Ok(TrackerPersonRecord {
                 name: r.get(0)?,
                 owner_group: r.get(1)?,
                 title: r.get(2)?,
@@ -2521,13 +2530,13 @@ pub fn get_oli_dashboard_data(
     let runs = if let Some(ref slug) = filter {
         let mut s = conn.prepare(
             "SELECT id, tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json
-             FROM oli_runs WHERE tracker_slug = ?1 ORDER BY run_at DESC, id DESC LIMIT 30",
+             FROM tracker_runs WHERE tracker_slug = ?1 ORDER BY run_at DESC, id DESC LIMIT 30",
         )?;
         let rows = s
             .query_map(params![slug], |r| {
                 let pr: String = r.get(7)?;
                 let cr: String = r.get(8)?;
-                Ok(OliRunRecord {
+                Ok(TrackerRunRecord {
                     id: r.get(0)?,
                     tracker_slug: r.get(1)?,
                     run_at: r.get(2)?,
@@ -2544,13 +2553,13 @@ pub fn get_oli_dashboard_data(
     } else {
         let mut s = conn.prepare(
             "SELECT id, tracker_slug, run_at, kind, added, changed, updates_added, problems_json, cursors_json
-             FROM oli_runs ORDER BY run_at DESC, id DESC LIMIT 30",
+             FROM tracker_runs ORDER BY run_at DESC, id DESC LIMIT 30",
         )?;
         let rows = s
             .query_map([], |r| {
                 let pr: String = r.get(7)?;
                 let cr: String = r.get(8)?;
-                Ok(OliRunRecord {
+                Ok(TrackerRunRecord {
                     id: r.get(0)?,
                     tracker_slug: r.get(1)?,
                     run_at: r.get(2)?,
@@ -2567,11 +2576,11 @@ pub fn get_oli_dashboard_data(
     };
 
     let cursor_slug = filter.as_deref().unwrap_or(DEFAULT_TRACKER_SLUG);
-    let cursors = load_oli_cursors(conn, cursor_slug);
-    let window = load_oli_window(conn, cursor_slug);
-    let unknown_people = list_oli_unknown_people(conn)?;
+    let cursors = load_tracker_cursors(conn, cursor_slug);
+    let window = load_tracker_window(conn, cursor_slug);
+    let unknown_people = list_tracker_unknown_people(conn)?;
 
-    Ok(OliDashboardState {
+    Ok(TrackerDashboardState {
         tracker_slug: filter,
         trackers,
         asks,
@@ -2627,13 +2636,13 @@ mod tests {
                 }
             ]
         });
-        assert_eq!(merge_oli_delta(&conn, "oli", &ask_payload).unwrap().added, 1);
-        assert_eq!(merge_oli_delta(&conn, "bharat", &ask_payload).unwrap().added, 1);
+        assert_eq!(merge_tracker_delta(&conn, "oli", &ask_payload).unwrap().added, 1);
+        assert_eq!(merge_tracker_delta(&conn, "bharat", &ask_payload).unwrap().added, 1);
 
         // Shared people directory
-        set_oli_people(
+        set_tracker_people(
             &conn,
-            &[OliPersonInput {
+            &[TrackerPersonInput {
                 name: "Othmane Abou-Amal".into(),
                 group: "product".into(),
                 title: Some("VP".into()),
@@ -2644,9 +2653,9 @@ mod tests {
         .unwrap();
 
         // Triage on oli does NOT leak to bharat
-        set_oli_ask_triage(
+        set_tracker_ask_triage(
             &conn,
-            &OliSetAskTriageInput {
+            &SetTrackerAskTriageInput {
                 tracker_slug: Some("oli".into()),
                 id: "g:shared123#1".into(),
                 triage_state: Some(Some("snooze".into())),
@@ -2657,11 +2666,11 @@ mod tests {
         )
         .unwrap();
 
-        let oli_asks = list_oli_asks(&conn, Some("oli")).unwrap();
-        let bharat_asks = list_oli_asks(&conn, Some("bharat")).unwrap();
-        assert_eq!(oli_asks.len(), 1);
+        let tracker_asks = list_tracker_asks(&conn, Some("oli")).unwrap();
+        let bharat_asks = list_tracker_asks(&conn, Some("bharat")).unwrap();
+        assert_eq!(tracker_asks.len(), 1);
         assert_eq!(bharat_asks.len(), 1);
-        assert!(oli_asks[0].triage_pinned);
+        assert!(tracker_asks[0].triage_pinned);
         assert!(!bharat_asks[0].triage_pinned);
 
         // FTS5 routes each tracker hit cleanly to trackers/<slug>
@@ -2672,22 +2681,22 @@ mod tests {
         // Scoped reset of bharat leaves oli + shared people intact!
         let rb = reset_tracker_data(&conn, "bharat").unwrap();
         assert_eq!(rb.asks_deleted, 1);
-        assert_eq!(list_oli_asks(&conn, Some("bharat")).unwrap().len(), 0);
-        assert_eq!(list_oli_asks(&conn, Some("oli")).unwrap().len(), 1);
+        assert_eq!(list_tracker_asks(&conn, Some("bharat")).unwrap().len(), 0);
+        assert_eq!(list_tracker_asks(&conn, Some("oli")).unwrap().len(), 1);
 
         // Briefing reset leaves oli intact
         reset_briefing_data(&conn).unwrap();
-        assert_eq!(list_oli_asks(&conn, Some("oli")).unwrap().len(), 1);
+        assert_eq!(list_tracker_asks(&conn, Some("oli")).unwrap().len(), 1);
 
         // Per-tracker export -> reset -> import round-trip
         let exp_file = std::env::temp_dir().join(format!("yarvis_multi_exp_{}.json", std::process::id()));
-        let exp = export_oli_json_file(&conn, "oli", &exp_file).unwrap();
+        let exp = export_tracker_json_file(&conn, "oli", &exp_file).unwrap();
         assert_eq!(exp.asks_count, 1);
         reset_tracker_data(&conn, "oli").unwrap();
-        assert_eq!(list_oli_asks(&conn, Some("oli")).unwrap().len(), 0);
-        let imp = import_oli_from_path(&conn, "oli", &exp_file).unwrap();
+        assert_eq!(list_tracker_asks(&conn, Some("oli")).unwrap().len(), 0);
+        let imp = import_tracker_from_path(&conn, "oli", &exp_file).unwrap();
         assert_eq!(imp.asks_imported, 1);
-        let restored = list_oli_asks(&conn, Some("oli")).unwrap();
+        let restored = list_tracker_asks(&conn, Some("oli")).unwrap();
         assert!(restored[0].triage_pinned);
         assert_eq!(restored[0].triage_note, "Answered Oli live");
         let _ = fs::remove_file(&exp_file);
@@ -2700,7 +2709,7 @@ mod tests {
 
         // 1. Upsert using canonical snake_case (ask_date, owner_group, last_activity, next_step, followup_notes)
         //    plus a Slack ask with omitted ask_date that auto-derives UTC date from its ts (1765152000 = 2025-12-08)
-        let rep1 = merge_oli_delta(
+        let rep1 = merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2743,7 +2752,7 @@ mod tests {
         assert_eq!(rep1.added, 2);
         assert!(rep1.problems.is_empty(), "unexpected problems: {:?}", rep1.problems);
 
-        let asks1 = list_oli_asks(&conn, Some("bharat")).unwrap();
+        let asks1 = list_tracker_asks(&conn, Some("bharat")).unwrap();
         let g1 = asks1.iter().find(|a| a.id == "g:t1#1").unwrap();
         assert_eq!(g1.ask_date, "2026-12-01");
         assert_eq!(g1.last_activity, "2026-12-05");
@@ -2756,7 +2765,7 @@ mod tests {
         assert_eq!(s1.ask_date, "2025-12-08", "Slack ts should auto-derive ask_date");
 
         // 2. Partial re-upsert must NOT wipe existing summary, quote, responses, or followup_notes
-        merge_oli_delta(
+        merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2771,7 +2780,7 @@ mod tests {
             }),
         )
         .unwrap();
-        let g1_after = list_oli_asks(&conn, Some("bharat"))
+        let g1_after = list_tracker_asks(&conn, Some("bharat"))
             .unwrap()
             .into_iter()
             .find(|a| a.id == "g:t1#1")
@@ -2784,7 +2793,7 @@ mod tests {
         assert_eq!(g1_after.theme, "M&A deal");
 
         // 3. Patch accepts askDate/ask_date, ownerGroup/owner_group, nextStep, lastActivity & flags unknown keys
-        let rep3 = merge_oli_delta(
+        let rep3 = merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2809,7 +2818,7 @@ mod tests {
         assert_eq!(rep3.cursors.get("gmail").map(String::as_str), Some("2026-12-08"));
 
         // 4. Explicit reset_cursors=true allows rewinding a cursor intentionally
-        let rep4 = merge_oli_delta(
+        let rep4 = merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2823,7 +2832,7 @@ mod tests {
         // 5. list_tracker_asks_filtered sees closed asks + flags replied-but-open ask
         let closed_all = list_tracker_asks_filtered(
             &conn,
-            &OliListAsksFilter {
+            &ListTrackerAsksFilter {
                 tracker_slug: "bharat".into(),
                 include_closed: true,
                 only_missing_fields: false,
@@ -2835,7 +2844,7 @@ mod tests {
         assert_eq!(closed_all.len(), 2);
         let audited = list_tracker_asks_filtered(
             &conn,
-            &OliListAsksFilter {
+            &ListTrackerAsksFilter {
                 tracker_slug: "bharat".into(),
                 include_closed: true,
                 only_missing_fields: true,
@@ -2848,8 +2857,8 @@ mod tests {
         assert_eq!(audited.len(), 1);
         assert_eq!(audited[0].id, "g:t1#1");
 
-        // 6. set_oli_people_with_backfill updates existing owner_group='other' asks automatically
-        merge_oli_delta(
+        // 6. set_tracker_people_with_backfill updates existing owner_group='other' asks automatically
+        merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2868,9 +2877,9 @@ mod tests {
             }),
         )
         .unwrap();
-        let bf = set_oli_people_with_backfill(
+        let bf = set_tracker_people_with_backfill(
             &conn,
-            &[OliPersonInput {
+            &[TrackerPersonInput {
                 name: "Ali Benabdallah".into(),
                 group: "eng".into(),
                 title: Some("Staff Engineer".into()),
@@ -2881,7 +2890,7 @@ mod tests {
         .unwrap();
         assert_eq!(bf.saved, 1);
         assert_eq!(bf.asks_backfilled, 1);
-        let bf_ask = list_oli_asks(&conn, Some("bharat"))
+        let bf_ask = list_tracker_asks(&conn, Some("bharat"))
             .unwrap()
             .into_iter()
             .find(|a| a.id == "g:backfill#1")
@@ -2896,7 +2905,7 @@ mod tests {
         migrate(&conn).unwrap();
 
         // 1. Upsert with explicit source_link + auto-derived Slack/Gmail/Granola links
-        let rep = merge_oli_delta(
+        let rep = merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -2941,7 +2950,7 @@ mod tests {
         .unwrap();
         assert_eq!(rep.added, 3);
 
-        let asks = list_oli_asks(&conn, Some("bharat")).unwrap();
+        let asks = list_tracker_asks(&conn, Some("bharat")).unwrap();
         assert_eq!(
             asks.iter().find(|a| a.id == "s:G010P3AFD2M:1795533409.961059").unwrap().url.as_deref(),
             Some("https://dd.enterprise.slack.com/archives/G010P3AFD2M/p1795533409961059")
@@ -2956,9 +2965,9 @@ mod tests {
         );
 
         // 2. Manually mark ask #1 as 'answered', ask #2 as 'mute', and ask #3 as 'snooze'
-        set_oli_ask_triage(
+        set_tracker_ask_triage(
             &conn,
-            &OliSetAskTriageInput {
+            &SetTrackerAskTriageInput {
                 tracker_slug: Some("bharat".into()),
                 id: "s:G010P3AFD2M:1795533409.961059".into(),
                 triage_state: Some(Some("answered".into())),
@@ -2968,9 +2977,9 @@ mod tests {
             },
         )
         .unwrap();
-        set_oli_ask_triage(
+        set_tracker_ask_triage(
             &conn,
-            &OliSetAskTriageInput {
+            &SetTrackerAskTriageInput {
                 tracker_slug: Some("bharat".into()),
                 id: "g:1a2513cfd8522a70#1".into(),
                 triage_state: Some(Some("mute".into())),
@@ -2980,9 +2989,9 @@ mod tests {
             },
         )
         .unwrap();
-        set_oli_ask_triage(
+        set_tracker_ask_triage(
             &conn,
-            &OliSetAskTriageInput {
+            &SetTrackerAskTriageInput {
                 tracker_slug: Some("bharat".into()),
                 id: "m:not_ea0yw2l8tk5hln#1".into(),
                 triage_state: Some(Some("snooze".into())),
@@ -2995,7 +3004,7 @@ mod tests {
 
         // 3. New activity via patches (response on #1, newer last_activity on #2) AND upsert (new followup on #3)
         //    must wake ALL THREE back to active!
-        let wake_rep = merge_oli_delta(
+        let wake_rep = merge_tracker_delta(
             &conn,
             "bharat",
             &json!({
@@ -3022,7 +3031,7 @@ mod tests {
         .unwrap();
         assert_eq!(wake_rep.woken, 3, "all 3 silenced/answered asks must wake on new activity");
 
-        let after = list_oli_asks(&conn, Some("bharat")).unwrap();
+        let after = list_tracker_asks(&conn, Some("bharat")).unwrap();
         let a1 = after.iter().find(|a| a.id == "s:G010P3AFD2M:1795533409.961059").unwrap();
         let a2 = after.iter().find(|a| a.id == "g:1a2513cfd8522a70#1").unwrap();
         let a3 = after.iter().find(|a| a.id == "m:not_ea0yw2l8tk5hln#1").unwrap();

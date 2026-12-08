@@ -1,4 +1,7 @@
-use crate::db::{expand_tilde, open_and_migrate};
+use crate::db::{
+    expand_tilde, open_and_migrate, probe_backup_schema, record_schema_changelog, set_db_metadata,
+    LATEST_SCHEMA_VERSION,
+};
 use crate::search::rebuild_search_index;
 use crate::time::{now_utc, today_utc_date, validate_date};
 use crate::{CoreError, Result};
@@ -70,6 +73,8 @@ pub struct BackupEntry {
     pub path: String,
     pub size_bytes: u64,
     pub modified_at: String,
+    pub schema_version: Option<i64>,
+    pub app_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,17 +82,20 @@ pub struct BackupReport {
     pub backup_path: String,
     pub size_bytes: u64,
     pub created_at: String,
+    pub schema_version: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RestoreReport {
     pub restored_from: String,
     pub safety_backup_path: Option<String>,
+    pub from_schema_version: i64,
     pub schema_version: i64,
+    pub migrated_steps: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ResetOliReport {
+pub struct ResetTrackersReport {
     pub asks_deleted: i64,
     pub updates_deleted: i64,
     pub people_deleted: i64,
@@ -101,9 +109,9 @@ pub struct DbDomainCounts {
     pub open_actions: i64,
     pub watchlist_items: i64,
     pub vip_slack_channels: i64,
-    pub oli_asks: i64,
-    pub oli_updates: i64,
-    pub oli_people: i64,
+    pub tracker_asks: i64,
+    pub tracker_updates: i64,
+    pub tracker_people: i64,
     pub feedback_items: i64,
     pub claude_instructions: i64,
 }
@@ -358,6 +366,15 @@ pub fn backup_db<P: AsRef<Path>>(
         fs::remove_file(&dest)?;
     }
 
+    let now = now_utc();
+    let _ = set_db_metadata(conn, "last_backup_at", &now);
+    let schema_version: i64 = conn
+        .query_row(
+            "SELECT COALESCE(MAX(version), 0) FROM schema_migrations",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or(LATEST_SCHEMA_VERSION);
     let dest_str = dest.to_string_lossy().to_string();
     conn.execute("VACUUM INTO ?1", params![dest_str])?;
     let size_bytes = fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
@@ -365,11 +382,13 @@ pub fn backup_db<P: AsRef<Path>>(
     Ok(BackupReport {
         backup_path: dest_str,
         size_bytes,
-        created_at: now_utc(),
+        created_at: now,
+        schema_version,
     })
 }
 
-/// List available SQLite backups in `<db_dir>/backups/` sorted newest first.
+/// List available SQLite backups in `<db_dir>/backups/` sorted newest first,
+/// probing each backup's schema & app version read-only.
 pub fn list_backups<P: AsRef<Path>>(db_path: P) -> Result<Vec<BackupEntry>> {
     let dir = default_backups_dir(db_path);
     if !dir.is_dir() {
@@ -397,11 +416,14 @@ pub fn list_backups<P: AsRef<Path>>(db_path: P) -> Result<Vec<BackupEntry>> {
                 dt.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
             })
             .unwrap_or_default();
+        let probe = probe_backup_schema(&path).ok();
         entries.push(BackupEntry {
             filename: name.to_string(),
             path: path.to_string_lossy().to_string(),
             size_bytes: meta.len(),
             modified_at: modified,
+            schema_version: probe.as_ref().map(|p| p.schema_version),
+            app_version: probe.and_then(|p| p.app_version),
         });
     }
     entries.sort_by(|a, b| b.modified_at.cmp(&a.modified_at).then_with(|| b.filename.cmp(&a.filename)));
@@ -409,6 +431,8 @@ pub fn list_backups<P: AsRef<Path>>(db_path: P) -> Result<Vec<BackupEntry>> {
 }
 
 /// Validate and restore a SQLite backup over `db_path`, taking a pre-restore safety snapshot first.
+/// Refuses backups from a newer schema version than this binary; automatically runs pending
+/// forward migrations and records a `restore_migrate` audit entry when restoring an older backup.
 pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
     db_path: P,
     backup_path: Q,
@@ -422,22 +446,15 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
         )));
     }
 
-    // Validate the backup is a real Yarvis SQLite database before touching target
-    {
-        let probe = Connection::open(&src)?;
-        let has_migrations: i64 = probe
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap_or(0);
-        if has_migrations == 0 {
-            return Err(CoreError::Message(format!(
-                "File '{}' is not a valid Yarvis SQLite backup (missing schema_migrations table)",
-                src.display()
-            )));
-        }
+    // Validate the backup read-only (works even on chmod 444 locked backups!) & guard against downgrades
+    let probe = probe_backup_schema(&src)?;
+    if probe.schema_version > LATEST_SCHEMA_VERSION {
+        return Err(CoreError::Message(format!(
+            "Backup '{}' uses newer schema v{} (this Yarvis supports up to v{}). Upgrade Yarvis before restoring.",
+            src.display(),
+            probe.schema_version,
+            LATEST_SCHEMA_VERSION
+        )));
     }
 
     // Take an automatic pre-restore safety snapshot if the live DB exists
@@ -465,11 +482,17 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
 
     let tmp_restore = target.with_extension("db.restore.tmp");
     fs::copy(&src, &tmp_restore)?;
+    // Ensure restored copy is writable even if source backup was chmod 444 locked
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&tmp_restore, fs::Permissions::from_mode(0o644));
+    }
     fs::rename(&tmp_restore, &target)?;
 
-    // Open and apply any pending migrations so restored DB is immediately current & in WAL mode
+    // Open and apply any pending forward migrations so restored DB is immediately current & in WAL mode
     let conn = open_and_migrate(&target)?;
-    // Rebuild FTS5 index across Dashboard + Oli Tracker after restore so search is 100% consistent
+    // Rebuild FTS5 index across Dashboard + Ask Trackers after restore so search is 100% consistent
     let _ = rebuild_search_index(&conn);
     let schema_version: i64 = conn
         .query_row(
@@ -478,53 +501,84 @@ pub fn restore_db<P: AsRef<Path>, Q: AsRef<Path>>(
             |r| r.get(0),
         )
         .unwrap_or(0);
+    let migrated_steps = (schema_version - probe.schema_version).max(0);
+
+    let src_display = src.to_string_lossy().to_string();
+    let _ = set_db_metadata(&conn, "last_restored_at", &now_utc());
+    let _ = set_db_metadata(&conn, "last_restored_from", &src_display);
+    let summary = if migrated_steps > 0 {
+        format!(
+            "Restored backup '{}' and forward-migrated schema v{} -> v{} ({} step(s))",
+            src.file_name().and_then(|n| n.to_str()).unwrap_or(&src_display),
+            probe.schema_version,
+            schema_version,
+            migrated_steps
+        )
+    } else {
+        format!(
+            "Restored backup '{}' at schema v{}",
+            src.file_name().and_then(|n| n.to_str()).unwrap_or(&src_display),
+            schema_version
+        )
+    };
+    let _ = record_schema_changelog(
+        &conn,
+        schema_version,
+        "restore_db",
+        "global",
+        "restore_migrate",
+        &summary,
+        "",
+    );
 
     Ok(RestoreReport {
-        restored_from: src.to_string_lossy().to_string(),
+        restored_from: src_display,
         safety_backup_path,
+        from_schema_version: probe.schema_version,
         schema_version,
+        migrated_steps,
     })
 }
 
 /// Wipe ONLY a single Ask Tracker's asks, topic triage, updates, runs & cursors while keeping
-/// all other trackers, shared `oli_people`, Daily Briefings, and Yarvis config 100% intact.
-pub fn reset_tracker_data(conn: &Connection, tracker_slug: &str) -> Result<ResetOliReport> {
+/// all other trackers, shared `tracker_people`, Daily Briefings, and Yarvis config 100% intact.
+pub fn reset_tracker_data(conn: &Connection, tracker_slug: &str) -> Result<ResetTrackersReport> {
     let slug = tracker_slug.trim().to_lowercase();
     let asks_deleted: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_asks WHERE tracker_slug = ?1",
+            "SELECT COUNT(*) FROM tracker_asks WHERE tracker_slug = ?1",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
     let updates_deleted: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_updates WHERE tracker_slug = ?1",
+            "SELECT COUNT(*) FROM tracker_updates WHERE tracker_slug = ?1",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
     let runs_deleted: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM oli_runs WHERE tracker_slug = ?1",
+            "SELECT COUNT(*) FROM tracker_runs WHERE tracker_slug = ?1",
             params![slug],
             |r| r.get(0),
         )
         .unwrap_or(0);
 
     let tx = conn.unchecked_transaction()?;
-    tx.execute("DELETE FROM oli_asks WHERE tracker_slug = ?1", params![slug])?;
-    tx.execute("DELETE FROM oli_topic_triage WHERE tracker_slug = ?1", params![slug])?;
-    tx.execute("DELETE FROM oli_updates WHERE tracker_slug = ?1", params![slug])?;
-    tx.execute("DELETE FROM oli_runs WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM tracker_asks WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM tracker_topic_triage WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM tracker_updates WHERE tracker_slug = ?1", params![slug])?;
+    tx.execute("DELETE FROM tracker_runs WHERE tracker_slug = ?1", params![slug])?;
     tx.execute(
-        "DELETE FROM oli_meta WHERE key IN (?1, ?2)",
+        "DELETE FROM tracker_meta WHERE key IN (?1, ?2)",
         params![format!("cursors:{slug}"), format!("window:{slug}")],
     )?;
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
-    Ok(ResetOliReport {
+    Ok(ResetTrackersReport {
         asks_deleted,
         updates_deleted,
         people_deleted: 0,
@@ -534,26 +588,26 @@ pub fn reset_tracker_data(conn: &Connection, tracker_slug: &str) -> Result<Reset
 
 /// Wipe ALL Ask Tracker tables while keeping Daily Briefings, Watchlist, VIP Slack, Rules,
 /// Feedback, and Claude Instructions 100% intact. Rebuilds FTS5 cleanly.
-pub fn reset_oli_data(conn: &Connection) -> Result<ResetOliReport> {
+pub fn reset_all_trackers_data(conn: &Connection) -> Result<ResetTrackersReport> {
     let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
-    let asks_deleted = count("SELECT COUNT(*) FROM oli_asks");
-    let updates_deleted = count("SELECT COUNT(*) FROM oli_updates");
-    let people_deleted = count("SELECT COUNT(*) FROM oli_people");
-    let runs_deleted = count("SELECT COUNT(*) FROM oli_runs");
+    let asks_deleted = count("SELECT COUNT(*) FROM tracker_asks");
+    let updates_deleted = count("SELECT COUNT(*) FROM tracker_updates");
+    let people_deleted = count("SELECT COUNT(*) FROM tracker_people");
+    let runs_deleted = count("SELECT COUNT(*) FROM tracker_runs");
 
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(
-        "DELETE FROM oli_asks;
-         DELETE FROM oli_topic_triage;
-         DELETE FROM oli_updates;
-         DELETE FROM oli_people;
-         DELETE FROM oli_runs;
-         DELETE FROM oli_meta;",
+        "DELETE FROM tracker_asks;
+         DELETE FROM tracker_topic_triage;
+         DELETE FROM tracker_updates;
+         DELETE FROM tracker_people;
+         DELETE FROM tracker_runs;
+         DELETE FROM tracker_meta;",
     )?;
     rebuild_search_index(&tx)?;
     tx.commit()?;
 
-    Ok(ResetOliReport {
+    Ok(ResetTrackersReport {
         asks_deleted,
         updates_deleted,
         people_deleted,
@@ -570,9 +624,9 @@ pub fn get_db_domain_counts(conn: &Connection) -> DbDomainCounts {
         open_actions: count("SELECT COUNT(*) FROM action_items WHERE status = 'open'"),
         watchlist_items: count("SELECT COUNT(*) FROM tracked_topics WHERE active = 1"),
         vip_slack_channels: count("SELECT COUNT(*) FROM vip_slack_channels WHERE active = 1"),
-        oli_asks: count("SELECT COUNT(*) FROM oli_asks"),
-        oli_updates: count("SELECT COUNT(*) FROM oli_updates"),
-        oli_people: count("SELECT COUNT(*) FROM oli_people"),
+        tracker_asks: count("SELECT COUNT(*) FROM tracker_asks"),
+        tracker_updates: count("SELECT COUNT(*) FROM tracker_updates"),
+        tracker_people: count("SELECT COUNT(*) FROM tracker_people"),
         feedback_items: count("SELECT COUNT(*) FROM feedback_items"),
         claude_instructions: count("SELECT COUNT(*) FROM claude_instructions WHERE status != 'dismissed'"),
     }
@@ -733,10 +787,30 @@ mod tests {
         // Restore from backup and confirm the 3 briefing days are back!
         let restored = restore_db(&db_file, &bak.backup_path).unwrap();
         assert!(restored.safety_backup_path.is_some());
+        assert_eq!(restored.schema_version, crate::db::LATEST_SCHEMA_VERSION);
         let conn2 = open_and_migrate(&db_file).unwrap();
         let days_restored: i64 = conn2
             .query_row("SELECT COUNT(*) FROM briefing_days", [], |r| r.get(0))
             .unwrap();
         assert_eq!(days_restored, 3);
+        let log = crate::db::list_schema_changelog(&conn2, 10).unwrap();
+        assert!(log.iter().any(|e| e.event_kind == "restore_migrate"));
+
+        let listed = list_backups(&db_file).unwrap();
+        assert!(listed.iter().any(|b| b.schema_version == Some(crate::db::LATEST_SCHEMA_VERSION)));
+
+        // Guard: refuse restoring a backup from a newer schema version than this binary
+        let future_bak = dir.path().join("future-v999.db");
+        fs::copy(&bak.backup_path, &future_bak).unwrap();
+        {
+            let fc = Connection::open(&future_bak).unwrap();
+            fc.execute(
+                "INSERT INTO schema_migrations (version, name, applied_at) VALUES (999, '0999_future', '2099-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        }
+        let err = restore_db(&db_file, &future_bak).unwrap_err().to_string();
+        assert!(err.contains("newer schema v999"), "unexpected error: {err}");
     }
 }

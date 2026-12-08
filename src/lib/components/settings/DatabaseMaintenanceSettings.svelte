@@ -2,9 +2,12 @@
 	import { onMount } from 'svelte';
 	import {
 		AlertTriangle,
+		ChevronDown,
+		ChevronRight,
 		Database,
 		Download,
 		HardDrive,
+		History,
 		RotateCcw,
 		Target,
 		Trash2,
@@ -12,10 +15,14 @@
 	} from 'lucide-svelte';
 	import { getSettingsStore } from '$lib/stores/settings.svelte';
 	import * as v2Service from '$lib/services/dashboardV2';
-	import * as oliService from '$lib/services/oli';
+	import * as trackerService from '$lib/services/trackers';
 	import { isTauri } from '$lib/services/tauri';
 	import type { BackupEntryV2 } from '$lib/types/dashboardV2';
-	import type { AskTrackerRecord, DbDomainCounts } from '$lib/types/oli';
+	import type {
+		AskTrackerRecord,
+		DbDomainCounts,
+		DbMetadataAndChangelog
+	} from '$lib/types/trackers';
 
 	interface Props {
 		onMessage?: (msg: string) => void;
@@ -30,13 +37,14 @@
 	let configJsonPath = $state('~/.yarvis/config-backup.json');
 	let selectedTrackerSlug = $state('oli');
 	let trackers = $state<AskTrackerRecord[]>([]);
-	let oliJsonPath = $state('~/.yarvis/oli-backup.json');
-	let oliLegacyDir = $state('~/claude-chats/apps/oli-ask-tracker/state');
+	let trackerJsonPath = $state('~/.yarvis/oli-backup.json');
 	let backups = $state<BackupEntryV2[]>([]);
 	let counts = $state<DbDomainCounts | null>(null);
+	let dbMeta = $state<DbMetadataAndChangelog | null>(null);
+	let showChangelog = $state(false);
 	let busy = $state(false);
 	let confirmResetBriefings = $state(false);
-	let confirmResetOli = $state(false);
+	let confirmResetTracker = $state(false);
 	let confirmRestorePath = $state<string | null>(null);
 	let statusText = $state('');
 	let errorText = $state('');
@@ -55,14 +63,16 @@
 	async function refreshMeta() {
 		if (!isTauri()) return;
 		try {
-			const [b, c, t] = await Promise.all([
+			const [b, c, t, m] = await Promise.all([
 				v2Service.listBackups(dbPath),
-				oliService.getDbDomainCounts(dbPath),
-				oliService.listAskTrackers(dbPath, false)
+				trackerService.getDbDomainCounts(dbPath),
+				trackerService.listAskTrackers(dbPath, false),
+				trackerService.getDbMetadataAndChangelog(dbPath, 25)
 			]);
 			backups = b;
 			counts = c;
 			trackers = t;
+			dbMeta = m;
 		} catch (e) {
 			setError(String(e));
 		}
@@ -89,7 +99,7 @@
 			const rep = await v2Service.backupDb(dbPath, null);
 			await refreshMeta();
 			setStatus(
-				`Created WAL-safe full SQLite backup at ${rep.backup_path} (${fmtBytes(rep.size_bytes)}).`
+				`Created WAL-safe full SQLite backup at ${rep.backup_path} (${fmtBytes(rep.size_bytes)}, schema v${rep.schema_version ?? dbMeta?.latest_schema_version ?? '?'}).`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -104,8 +114,12 @@
 			const rep = await v2Service.restoreDb(dbPath, path);
 			confirmRestorePath = null;
 			await refreshMeta();
+			const migNote =
+				rep.migrated_steps && rep.migrated_steps > 0
+					? `forward-migrated v${rep.from_schema_version} → v${rep.schema_version}`
+					: `schema v${rep.schema_version}`;
 			setStatus(
-				`Restored full database from ${rep.restored_from} (schema v${rep.schema_version}, FTS5 rebuilt). Safety snapshot: ${rep.safety_backup_path ?? 'none'}.`
+				`Restored full database from ${rep.restored_from} (${migNote}, FTS5 rebuilt). Safety snapshot: ${rep.safety_backup_path ?? 'none'}.`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -143,10 +157,14 @@
 		}
 	}
 
-	async function handleExportOli() {
+	async function handleExportTracker() {
 		busy = true;
 		try {
-			const rep = await oliService.exportOliJsonFile(dbPath, oliJsonPath.trim(), selectedTrackerSlug);
+			const rep = await trackerService.exportTrackerJson(
+				dbPath,
+				trackerJsonPath.trim(),
+				selectedTrackerSlug
+			);
 			setStatus(
 				`Exported tracker "${rep.tracker_slug}" to ${rep.export_path} (${rep.asks_count} asks, ${rep.updates_count} updates, ${rep.people_count} people, ${rep.runs_count} runs).`
 			);
@@ -157,10 +175,14 @@
 		}
 	}
 
-	async function handleImportOli(source: string) {
+	async function handleImportTracker(source: string) {
 		busy = true;
 		try {
-			const rep = await oliService.importOliJsonDir(dbPath, source.trim(), selectedTrackerSlug);
+			const rep = await trackerService.importTrackerJson(
+				dbPath,
+				source.trim(),
+				selectedTrackerSlug
+			);
 			await refreshMeta();
 			setStatus(
 				`Imported tracker "${rep.tracker_slug}" from ${rep.source_dir}: ${rep.asks_imported} asks, ${rep.updates_imported} updates, ${rep.people_imported} people, ${rep.runs_imported} runs.`
@@ -179,7 +201,7 @@
 			confirmResetBriefings = false;
 			await refreshMeta();
 			setStatus(
-				`Reset daily briefing data (${rep.days_deleted} days, ${rep.actions_deleted} actions, ${rep.questions_deleted} questions cleared). Preserved Watchlist, VIP Slack, Oli Tracker, Feedback & Claude Instructions.`
+				`Reset daily briefing data (${rep.days_deleted} days, ${rep.actions_deleted} actions, ${rep.questions_deleted} questions cleared). Preserved Watchlist, VIP Slack, Ask Trackers, Feedback & Claude Instructions.`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -188,11 +210,11 @@
 		}
 	}
 
-	async function handleResetOli() {
+	async function handleResetTracker() {
 		busy = true;
 		try {
-			const rep = await oliService.resetOliData(dbPath, selectedTrackerSlug);
-			confirmResetOli = false;
+			const rep = await trackerService.resetTrackerData(dbPath, selectedTrackerSlug);
+			confirmResetTracker = false;
 			await refreshMeta();
 			setStatus(
 				`Reset tracker "${selectedTrackerSlug}" data (${rep.asks_deleted} asks, ${rep.updates_deleted} updates, ${rep.runs_deleted} runs cleared). Other trackers, Briefings & Yarvis config preserved.`
@@ -210,9 +232,19 @@
 	class="bg-base-200/40 rounded-lg p-5 flex flex-col gap-4 border border-base-content/5"
 >
 	<div class="flex items-center justify-between gap-2 flex-wrap">
-		<div class="flex items-center gap-2">
+		<div class="flex items-center gap-2 flex-wrap">
 			<Database class="w-4 h-4 text-primary" />
 			<h2 class="text-sm font-semibold text-base-content">Database &amp; Maintenance</h2>
+			{#if dbMeta}
+				<span class="badge badge-xs badge-primary badge-soft font-mono">
+					schema v{dbMeta.metadata.schema_version ?? dbMeta.latest_schema_version}
+				</span>
+				{#if dbMeta.metadata.app_version}
+					<span class="badge badge-xs badge-ghost font-mono">
+						app v{dbMeta.metadata.app_version}
+					</span>
+				{/if}
+			{/if}
 		</div>
 		<span class="text-[11px] font-mono text-base-content/50">{dbPath}</span>
 	</div>
@@ -222,7 +254,7 @@
 		<div class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2">
 			{#each [
 				['Briefing Days', counts.briefing_days],
-				['Tracker Asks', counts.oli_asks],
+				['Tracker Asks', counts.tracker_asks],
 				['Watchlist', counts.watchlist_items],
 				['VIP Slack', counts.vip_slack_channels],
 				['Feedback', counts.feedback_items],
@@ -233,6 +265,52 @@
 					<span class="text-sm font-mono font-semibold text-base-content">{val}</span>
 				</div>
 			{/each}
+		</div>
+	{/if}
+
+	<!-- Schema metadata & collapsible changelog -->
+	{#if dbMeta}
+		<div class="rounded-lg bg-base-100/50 border border-base-content/10 p-3 flex flex-col gap-2">
+			<div class="flex items-center justify-between gap-2 flex-wrap text-xs">
+				<button
+					type="button"
+					class="flex items-center gap-1.5 font-semibold text-base-content/85 hover:text-primary cursor-pointer"
+					onclick={() => (showChangelog = !showChangelog)}
+				>
+					{#if showChangelog}
+						<ChevronDown class="w-3.5 h-3.5" />
+					{:else}
+						<ChevronRight class="w-3.5 h-3.5" />
+					{/if}
+					<History class="w-3.5 h-3.5 text-secondary" />
+					<span>Schema Metadata &amp; Migration Changelog ({dbMeta.changelog.length})</span>
+				</button>
+				<div class="flex items-center gap-2 text-[11px] font-mono text-base-content/55 flex-wrap">
+					<span>dashboard v{dbMeta.metadata['domain_version.dashboard'] ?? '?'}</span>
+					<span>· trackers v{dbMeta.metadata['domain_version.trackers'] ?? '?'}</span>
+					<span>· feedback v{dbMeta.metadata['domain_version.feedback'] ?? '?'}</span>
+				</div>
+			</div>
+
+			{#if showChangelog}
+				<div class="flex flex-col gap-1.5 pt-2 border-t border-base-content/10 max-h-48 overflow-y-auto text-[11px]">
+					{#each dbMeta.changelog as entry (entry.id)}
+						<div class="rounded bg-base-200/55 px-2.5 py-1.5 flex items-start justify-between gap-2">
+							<div class="min-w-0">
+								<div class="flex items-center gap-1.5 flex-wrap font-mono">
+									<span class="badge badge-xs badge-primary badge-soft">v{entry.schema_version}</span>
+									<span class="badge badge-xs badge-ghost">{entry.event_kind}</span>
+									<span class="text-base-content/55">{entry.domain} · app {entry.app_version}</span>
+								</div>
+								<div class="text-base-content/80 mt-0.5">{entry.summary}</div>
+							</div>
+							<span class="font-mono text-[10px] text-base-content/45 shrink-0">
+								{entry.applied_at.slice(0, 16).replace('T', ' ')}Z
+							</span>
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	{/if}
 
@@ -253,10 +331,10 @@
 			<div>
 				<div class="text-xs font-semibold text-base-content flex items-center gap-1.5">
 					<HardDrive class="w-3.5 h-3.5 text-info" />
-					<span>Full Database Backup &amp; Clean Restore (VACUUM INTO)</span>
+					<span>Full Database Backup &amp; Forward-Migrating Restore (VACUUM INTO)</span>
 				</div>
 				<p class="text-[11px] text-base-content/55 mt-0.5">
-					Atomically backs up everything — Briefings, Oli Tracker, Watchlist, VIP Slack, Feedback &amp; Claude Instructions. Restore automatically snapshots the live DB first and rebuilds FTS5 search.
+					Atomically backs up everything — Briefings, Ask Trackers, Watchlist, VIP Slack, Feedback &amp; Claude Instructions. Restore automatically snapshots the live DB first, runs any pending forward migrations, and rebuilds FTS5 search.
 				</p>
 			</div>
 			<button
@@ -273,11 +351,29 @@
 		{#if backups.length > 0}
 			<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
 				{#each backups as b (b.path)}
+					{@const latestV = dbMeta?.latest_schema_version ?? 14}
+					{@const tooNew = b.schema_version != null && b.schema_version > latestV}
+					{@const willMigrate = b.schema_version != null && b.schema_version < latestV}
 					<div class="rounded-md bg-base-200/60 border border-base-content/10 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
 						<div class="min-w-0">
-							<div class="font-mono text-base-content/90 truncate">{b.filename}</div>
+							<div class="flex items-center gap-1.5 flex-wrap">
+								<span class="font-mono text-base-content/90 truncate">{b.filename}</span>
+								{#if b.schema_version != null}
+									<span
+										class="badge badge-xs font-mono {tooNew
+											? 'badge-error'
+											: willMigrate
+												? 'badge-warning badge-soft'
+												: 'badge-ghost'}"
+									>
+										v{b.schema_version}{b.app_version ? ` · ${b.app_version}` : ''}
+									</span>
+								{/if}
+							</div>
 							<div class="text-[10px] font-mono text-base-content/45">
 								{b.modified_at} · {fmtBytes(b.size_bytes)}
+								{#if willMigrate}· auto-migrates to v{latestV}{/if}
+								{#if tooNew}· requires newer Yarvis{/if}
 							</div>
 						</div>
 						{#if confirmRestorePath === b.path}
@@ -285,7 +381,7 @@
 								<button
 									type="button"
 									class="btn btn-xs btn-warning"
-									disabled={busy}
+									disabled={busy || tooNew}
 									onclick={() => void handleRestore(b.path)}
 								>
 									Confirm Restore
@@ -302,7 +398,7 @@
 							<button
 								type="button"
 								class="btn btn-xs btn-ghost border border-base-content/10 gap-1 shrink-0"
-								disabled={busy}
+								disabled={busy || tooNew}
 								onclick={() => (confirmRestorePath = b.path)}
 							>
 								<RotateCcw class="w-3 h-3" />
@@ -359,7 +455,7 @@
 				<select
 					class="select select-xs select-bordered font-mono"
 					bind:value={selectedTrackerSlug}
-					onchange={() => (oliJsonPath = `~/.yarvis/${selectedTrackerSlug}-backup.json`)}
+					onchange={() => (trackerJsonPath = `~/.yarvis/${selectedTrackerSlug}-backup.json`)}
 				>
 					{#each trackers as tr (tr.slug)}
 						<option value={tr.slug}>{tr.display_name} ({tr.ask_count})</option>
@@ -374,13 +470,13 @@
 			<input
 				type="text"
 				class="input input-xs input-bordered font-mono flex-1 min-w-[220px]"
-				bind:value={oliJsonPath}
+				bind:value={trackerJsonPath}
 			/>
 			<button
 				type="button"
 				class="btn btn-xs btn-outline gap-1"
 				disabled={busy}
-				onclick={() => void handleExportOli()}
+				onclick={() => void handleExportTracker()}
 			>
 				<Download class="w-3 h-3" />
 				<span>Export</span>
@@ -389,26 +485,10 @@
 				type="button"
 				class="btn btn-xs btn-outline gap-1"
 				disabled={busy}
-				onclick={() => void handleImportOli(oliJsonPath)}
+				onclick={() => void handleImportTracker(trackerJsonPath)}
 			>
 				<Upload class="w-3 h-3" />
 				<span>Import</span>
-			</button>
-		</div>
-		<div class="flex items-center gap-2 flex-wrap">
-			<input
-				type="text"
-				class="input input-xs input-bordered font-mono flex-1 min-w-[220px] text-base-content/65"
-				bind:value={oliLegacyDir}
-			/>
-			<button
-				type="button"
-				class="btn btn-xs btn-ghost border border-base-content/10 gap-1"
-				disabled={busy}
-				onclick={() => void handleImportOli(oliLegacyDir)}
-			>
-				<Upload class="w-3 h-3" />
-				<span>Import Legacy state/</span>
 			</button>
 		</div>
 	</div>
@@ -418,10 +498,10 @@
 		<div>
 			<div class="text-xs font-semibold text-error flex items-center gap-1.5">
 				<AlertTriangle class="w-3.5 h-3.5" />
-				<span>Reset Daily Briefing Data (Keep Config &amp; Oli Tracker)</span>
+				<span>Reset Daily Briefing Data (Keep Config &amp; Ask Trackers)</span>
 			</div>
 			<p class="text-[11px] text-base-content/60 mt-0.5">
-				Deletes daily briefings, events, emails, Slack, intel, topic updates, actions &amp; questions. Preserves Watchlist, VIP Slack, Rules, Oli Tracker, Feedback Backlog &amp; Claude Instructions.
+				Deletes daily briefings, events, emails, Slack, intel, topic updates, actions &amp; questions. Preserves Watchlist, VIP Slack, Rules, Ask Trackers, Feedback Backlog &amp; Claude Instructions.
 			</p>
 		</div>
 		{#if confirmResetBriefings}
@@ -466,20 +546,20 @@
 				Deletes asks, triage flags/notes, updates &amp; refresh runs for <strong>{selectedTrackerSlug}</strong> only. Preserves all other trackers, shared People directory, Daily Briefings, Watchlist &amp; Config.
 			</p>
 		</div>
-		{#if confirmResetOli}
+		{#if confirmResetTracker}
 			<div class="flex items-center gap-1.5 shrink-0">
 				<button
 					type="button"
 					class="btn btn-xs btn-error"
 					disabled={busy}
-					onclick={() => void handleResetOli()}
+					onclick={() => void handleResetTracker()}
 				>
 					Confirm Reset ({selectedTrackerSlug})
 				</button>
 				<button
 					type="button"
 					class="btn btn-xs btn-ghost"
-					onclick={() => (confirmResetOli = false)}
+					onclick={() => (confirmResetTracker = false)}
 				>
 					Cancel
 				</button>
@@ -489,7 +569,7 @@
 				type="button"
 				class="btn btn-xs btn-outline btn-error gap-1 shrink-0"
 				disabled={busy}
-				onclick={() => (confirmResetOli = true)}
+				onclick={() => (confirmResetTracker = true)}
 			>
 				<Trash2 class="w-3 h-3" />
 				<span>Reset {selectedTrackerSlug}</span>

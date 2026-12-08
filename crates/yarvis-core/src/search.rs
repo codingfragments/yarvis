@@ -206,25 +206,25 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
         [],
     )?;
 
-    // Oli Ask Tracker items (if table exists)
-    let has_oli: i64 = conn
+    // Executive Ask Tracker items (if table exists)
+    let has_trackers: i64 = conn
         .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'oli_asks'",
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'tracker_asks'",
             [],
             |r| r.get(0),
         )
         .unwrap_or(0);
-    if has_oli > 0 {
+    if has_trackers > 0 {
         conn.execute(
             "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
              SELECT
-                'oli_ask',
-                o.seq_id,
-                o.ask_date,
-                CASE WHEN o.topic != '' THEN o.topic || ' — ' || o.subject ELSE o.subject END,
-                TRIM(o.summary || ' ' || o.quote || ' ' || COALESCE(o.company, '') || ' ' || o.owner || ' ' || o.triage_note),
-                'tracker:' || o.tracker_slug || ' ' || o.state || ' ' || o.owner_group || ' ' || o.theme
-             FROM oli_asks o",
+                'tracker_ask',
+                t.seq_id,
+                t.ask_date,
+                CASE WHEN t.topic != '' THEN t.topic || ' — ' || t.subject ELSE t.subject END,
+                TRIM(t.summary || ' ' || t.quote || ' ' || COALESCE(t.company, '') || ' ' || t.owner || ' ' || t.triage_note),
+                'tracker:' || t.tracker_slug || ' ' || t.state || ' ' || t.owner_group || ' ' || t.theme
+             FROM tracker_asks t",
             [],
         )?;
     }
@@ -471,11 +471,11 @@ fn resolve_hit_metadata(
             };
             Ok(("research".into(), sub, None, doc))
         }
-        "oli_ask" => {
+        "tracker_ask" => {
             let row: Option<(String, String, String, String, Option<String>)> = conn
                 .query_row(
-                    "SELECT o.tracker_slug, o.state, o.owner, o.owner_group, o.url
-                     FROM oli_asks o WHERE o.seq_id = ?1",
+                    "SELECT t.tracker_slug, t.state, t.owner, t.owner_group, t.url
+                     FROM tracker_asks t WHERE t.seq_id = ?1",
                     params![entity_id],
                     |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
                 )
