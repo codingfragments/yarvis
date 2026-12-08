@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.17.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. per-item `pending_instructions[]`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.18.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. per-item `pending_instructions[]` and `formatting_guidelines`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.17, `yarvis mcp`)
+# daily-dashboard Skill (v2.18, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -25,7 +25,7 @@ Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite
 | `tz={IANA_TZ}` | detected local TZ, else `user_profile.timezone` | Timezone override when traveling. |
 
 Announce startup concisely:
-> Running daily-dashboard v2.17. Run type: [morning | update]. Date: [YYYY-MM-DD]
+> Running daily-dashboard v2.18. Run type: [morning | update]. Date: [YYYY-MM-DD]
 
 ---
 
@@ -40,8 +40,9 @@ Announce startup concisely:
 ## Phase 0 & Phase 1: Single-Call Bootstrap + Instant Local Calendar Sync + Start Run
 
 1. Call **`get_run_bootstrap(date, tz, force_run_type?)`** as your FIRST startup read.
-   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile`.
+   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), **`formatting_guidelines`** (binding Yarvis UI/Markdown rules for sidebar vs card vs `.md` surfaces), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile`.
    - Hard stop: if `get_run_bootstrap` fails or returns 0 watchlist items and 0 VIP channels, stop and report it (`finish_briefing_run` with `status: "failed"`).
+   - **Formatting contract (Mandatory on every run):** Treat `bootstrap.formatting_guidelines` as active session memory rules for all writes (full reference: `yarvis://docs/formatting-guidelines`). Pass `bootstrap.formatting_guidelines` verbatim into every subagent prompt so every writer formats for Yarvis's 380px Right Rail (`prior_recap` as reverse-chronological bold-dated bullets, bold lead-ins on `talking_points`/`bullets`, max 2-col tables in sidebar fields, no `#`/`##` headings in sidebar fields).
 2. Call `start_briefing_run(date, run_type, summary)` and keep `run_id`.
 3. **Honor `bootstrap.pending_instructions[]` (Closed Review Loop):**
    - Pass every matching instruction to the responsible subagent (or handle directly in the Main Agent) so every user-requested addition, correction, or recurring preference is applied on this run.
@@ -71,9 +72,10 @@ Spawn in parallel right after `sync_calendar_gws` completes:
      - Gather the **last 7 days** of: (a) DMs/group DMs and shared internal Slack channels (`#corpdev-backroom`, `#corpdev-eng-backroom`, `#corpdev-sec-pod`, active deal channels) involving that person, (b) recent Gmail threads exchanged with or CC'ing that person, (c) the latest **Corp Dev sync / weekly / bi-weekly artifact** (`search_briefings("corpdev")` + `#corpdev-org-all` / `#corpdev-backroom` / linked doc), and (d) shared open actions and active deals/projects.
      - Synthesize fresh, grounded `objective`, 7-day `prior_recap`, and 3 to 5 concrete `talking_points` directly onto the 1:1 event.
   3. **Write a rich in-event summary directly onto every substantive calendar event** in 1 call via `upsert_calendar_events_batch(events, auto_detect_conflicts: false)`:
-     - `objective`: crisp 1 to 2 sentence summary of what the meeting is about and why it is happening now (grounded in invite notes + email + Slack).
-     - `prior_recap`: concrete meeting history and background (past chats on this topic, `#corpdev-backroom` / deal-channel mentions, intro email context, prior tensions or open dependencies, with dates/sources).
-     - `talking_points`: 3 to 5 specific questions, decisions, or points Stefan should bring into the room.
+     - `objective`: crisp 2 to 3 sentence summary of what the meeting is about and why it is happening now (**bold** the #1 goal, decision, or blocker; grounded in invite notes + email + Slack).
+     - `prior_recap`: concrete meeting history and background formatted per `bootstrap.formatting_guidelines` — **never a single prose wall**; use reverse-chronological Markdown bullets starting with a **bold date** (`- **Dec 8** — takeaway *[Gmail]*`), optional 2-col table for 3+ metrics/open loops, and inline `[links](url)` when helpful.
+     - `talking_points`: 3 to 5 specific questions, decisions, or points Stefan should bring into the room, each starting with a **bold 2–4 word lead-in** (no leading `-`).
+     - *(To verify or inspect any event's stored `objective`, `prior_recap`, `talking_points`, deep briefs, or updates, call `get_event_detail(event_id)` — `get_day_state` only returns compact previews.)*
   3. **Deep Briefs & Managed Quick Briefs (`upsert_deep_brief`):**
      - For every meeting in `sync_calendar_gws.brief_matches.matched_events[]`, link its real evergreen `company-brief/` / `people-brief/` `doc_ids` via `upsert_deep_brief(subject_type, subject_name, summary, doc_ids, event_id)` grounded in `top_excerpt` (or `read_local_document`).
      - For **every** external company or candidate in `unmatched_external_events[]`, call **`upsert_deep_brief(..., date, event_id, summary, quick_brief_markdown)`** with a **grounded** 1-page quick brief incorporating **internal Slack/Gmail intro, deck & `#corpdev-backroom` history FIRST**, plus public web info (marking only genuinely unfound facts as `[unverified]`). `yarvis mcp` atomically writes `~/.yarvis/docs/briefs/<date>-<type>-<slug>.md` (`ownership: managed`), indexes it in FTS5, and attaches it straight to Yarvis's Event Inspector!
