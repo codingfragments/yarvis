@@ -12,7 +12,10 @@ const VALID_ACTION_STATUS: &[&str] = &["open", "done", "dismissed"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UpsertActionItemInput {
+    #[serde(default)]
+    pub id: Option<i64>,
     pub external_key: Option<String>,
+    #[serde(default)]
     pub title: String,
     pub details: Option<String>,
     pub source: Option<String>,
@@ -77,6 +80,7 @@ pub struct UpsertQuestionInput {
 fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItemPreview> {
     Ok(ActionItemPreview {
         id: r.get(0)?,
+        external_key: r.get(13)?,
         title: r.get(1)?,
         details: r.get(2)?,
         source: r.get(3)?,
@@ -110,7 +114,7 @@ fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuestionPreview> {
 pub fn get_action_by_id(conn: &Connection, action_id: i64) -> Result<Option<ActionItemPreview>> {
     let item = conn
         .query_row(
-            "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label
+            "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label, external_key
              FROM action_items WHERE id = ?1",
             params![action_id],
             row_to_action,
@@ -151,21 +155,23 @@ pub fn upsert_action_item(
     input: &UpsertActionItemInput,
 ) -> Result<ActionItemPreview> {
     let title = input.title.trim();
-    if title.is_empty() {
+    if title.is_empty() && input.id.is_none() {
         return Err(CoreError::Message("Action item title cannot be empty".into()));
     }
-    let urgency = input
-        .urgency
-        .as_deref()
-        .unwrap_or("normal")
-        .trim()
-        .to_lowercase();
-    if !VALID_URGENCY.contains(&urgency.as_str()) {
-        return Err(CoreError::Message(format!(
-            "Invalid urgency '{urgency}': expected one of {}",
-            VALID_URGENCY.join(", ")
-        )));
-    }
+    let explicit_urgency = match input.urgency.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => {
+            let u = raw.to_lowercase();
+            if !VALID_URGENCY.contains(&u.as_str()) {
+                return Err(CoreError::Message(format!(
+                    "Invalid urgency '{u}': expected one of {}",
+                    VALID_URGENCY.join(", ")
+                )));
+            }
+            Some(u)
+        }
+        None => None,
+    };
+    let urgency = explicit_urgency.clone().unwrap_or_else(|| "normal".to_string());
     let due_date = match &input.due_date {
         Some(d) if !d.trim().is_empty() => Some(validate_date(d)?),
         _ => None,
@@ -174,12 +180,8 @@ pub fn upsert_action_item(
         Some(d) if !d.trim().is_empty() => validate_date(d)?,
         _ => today_utc_date(),
     };
-    let source = input
-        .source
-        .as_deref()
-        .unwrap_or("briefing")
-        .trim()
-        .to_string();
+    let explicit_source = clean_opt_str(input.source.as_deref());
+    let source = explicit_source.clone().unwrap_or_else(|| "briefing".to_string());
     let ext_key = input
         .external_key
         .as_deref()
@@ -191,7 +193,41 @@ pub fn upsert_action_item(
     let now = now_utc();
 
     let tx = conn.unchecked_transaction()?;
-    let id: i64 = if let Some(key) = ext_key {
+    let id: i64 = if let Some(target_id) = input.id {
+        let updated = tx.execute(
+            "UPDATE action_items SET
+                external_key = COALESCE(?1, external_key),
+                title = CASE WHEN ?2 = '' THEN title ELSE ?2 END,
+                details = COALESCE(?3, details),
+                source = COALESCE(?4, source),
+                source_url = COALESCE(?5, source_url),
+                source_label = COALESCE(?6, source_label),
+                urgency = COALESCE(?7, urgency),
+                due_date = COALESCE(?8, due_date),
+                event_id = COALESCE(?9, event_id),
+                updated_at = ?10
+             WHERE id = ?11",
+            params![
+                ext_key,
+                title,
+                input.details,
+                explicit_source,
+                source_url,
+                source_label,
+                explicit_urgency,
+                due_date,
+                input.event_id,
+                now,
+                target_id
+            ],
+        )?;
+        if updated == 0 {
+            return Err(CoreError::Message(format!(
+                "Action item id={target_id} not found"
+            )));
+        }
+        target_id
+    } else if let Some(key) = ext_key {
         tx.execute(
             "INSERT INTO action_items (
                 external_key, title, details, source, source_url, source_label, urgency, status, due_date, event_id, first_seen_date, updated_at
@@ -250,6 +286,11 @@ pub fn upsert_action_item(
         attach_tag_specs(&tx, "action_item", id, specs)?;
     }
 
+    let (fts_date, fts_title, fts_body): (String, String, String) = tx.query_row(
+        "SELECT first_seen_date, title, COALESCE(details, '') FROM action_items WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
     tx.execute(
         "DELETE FROM search_fts WHERE entity_type = 'action_item' AND entity_id = ?1",
         params![id],
@@ -257,7 +298,7 @@ pub fn upsert_action_item(
     tx.execute(
         "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
          VALUES ('action_item', ?1, ?2, ?3, ?4, '')",
-        params![id, first_seen, title, input.details.as_deref().unwrap_or("")],
+        params![id, fts_date, fts_title, fts_body],
     )?;
 
     tx.commit()?;
@@ -341,7 +382,7 @@ pub fn create_manual_action(
 
 pub fn list_open_actions(conn: &Connection) -> Result<Vec<ActionItemPreview>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label
+        "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label, external_key
          FROM action_items
          WHERE status = 'open'
          ORDER BY
@@ -674,6 +715,7 @@ mod tests {
         let created = upsert_action_item(
             &conn,
             &UpsertActionItemInput {
+                id: None,
                 external_key: Some("act-001".into()),
                 title: "Send KMS doc to Acme".into(),
                 details: Some("Include rotation SLA".into()),
@@ -707,6 +749,7 @@ mod tests {
         let rerun = upsert_action_item(
             &conn,
             &UpsertActionItemInput {
+                id: None,
                 external_key: Some("act-001".into()),
                 title: "Send KMS doc to Acme (updated)".into(),
                 details: None,
@@ -730,6 +773,31 @@ mod tests {
             Some("https://mail.google.com/mail/u/0/#all/19abc1234567890"),
             "rerun with None source_url must preserve existing link"
         );
+        assert_eq!(rerun.external_key.as_deref(), Some("act-001"));
+
+        // In-place update by id (without repeating title) attaches new link without creating duplicates
+        let patched = upsert_action_item(
+            &conn,
+            &UpsertActionItemInput {
+                id: Some(created.id),
+                external_key: None,
+                title: String::new(),
+                details: None,
+                source: None,
+                source_url: Some("https://dd.enterprise.slack.com/archives/C01/p1234567890123456".into()),
+                source_label: Some("#corpdev".into()),
+                urgency: None,
+                due_date: None,
+                event_id: None,
+                first_seen_date: None,
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(patched.id, created.id);
+        assert_eq!(patched.title, "Send KMS doc to Acme (updated)");
+        assert_eq!(patched.status, "done");
+        assert_eq!(patched.source_label.as_deref(), Some("#corpdev"));
         assert!(list_open_actions(&conn).unwrap().is_empty());
     }
 

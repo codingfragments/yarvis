@@ -445,11 +445,11 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_action_item",
-            "description": "Create or update a durable cross-day action item keyed by external_key. Never overwrites user done/dismissed status or Things dedup key.",
+            "description": "Create or update a durable cross-day action item by id or external_key. When updating an existing task in place (e.g. adding source_url/source_label), pass its id (or external_key) and only the fields to change. Never overwrites user done/dismissed status or Things dedup key.",
             "inputSchema": {
                 "type": "object",
-                "required": ["title"],
                 "properties": {
+                    "id": { "type": "integer", "description": "Optional existing action_items.id to update in place (title optional when id is provided)." },
                     "external_key": { "type": "string", "description": "Stable idempotency key across runs." },
                     "title": { "type": "string" },
                     "details": { "type": "string" },
@@ -1028,7 +1028,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_actions_batch",
-            "description": "Batch-upsert multiple durable action items in one call and return a compact receipt { written, ids, errors }.",
+            "description": "Batch-upsert multiple durable action items in one call (create by title/external_key, or update existing rows in place by id or external_key) and return a compact receipt { written, ids, errors }.",
             "inputSchema": {
                 "type": "object",
                 "required": ["items"],
@@ -1037,8 +1037,8 @@ fn tools_list() -> Value {
                         "type": "array",
                         "items": {
                             "type": "object",
-                            "required": ["title"],
                             "properties": {
+                                "id": { "type": "integer", "description": "Optional existing action_items.id to update in place (e.g. backfilling source_url/source_label)." },
                                 "external_key": { "type": "string", "description": "Stable idempotency slug (recommended)" },
                                 "title": { "type": "string" },
                                 "details": { "type": "string" },

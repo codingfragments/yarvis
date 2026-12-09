@@ -335,7 +335,7 @@ pub fn get_day_overview_with_docs_dir(
     // Open action items (durable across days, filtered by tag groups)
     let (act_filter, act_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 2);
     let act_sql = format!(
-        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label, ai.external_key
          FROM action_items ai
          WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY
@@ -353,6 +353,7 @@ pub fn get_day_overview_with_docs_dir(
         .query_map(act_params.as_slice(), |r| {
             Ok(ActionItemPreview {
                 id: r.get(0)?,
+                external_key: r.get(13)?,
                 title: r.get(1)?,
                 details: r.get(2)?,
                 source: r.get(3)?,
@@ -379,7 +380,7 @@ pub fn get_day_overview_with_docs_dir(
 
     // Recently completed action items (for optional "Show done" toggle in the Actions rail)
     let done_sql = format!(
-        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label, ai.external_key
          FROM action_items ai
          WHERE ai.status = 'done' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY COALESCE(ai.completed_at, ai.updated_at) DESC, ai.id DESC
@@ -390,6 +391,7 @@ pub fn get_day_overview_with_docs_dir(
         .query_map(act_params.as_slice(), |r| {
             Ok(ActionItemPreview {
                 id: r.get(0)?,
+                external_key: r.get(13)?,
                 title: r.get(1)?,
                 details: r.get(2)?,
                 source: r.get(3)?,
