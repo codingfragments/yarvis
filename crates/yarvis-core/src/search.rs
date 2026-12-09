@@ -364,19 +364,15 @@ fn resolve_hit_metadata(
             Ok(("summary".into(), sub, None, Some(entity_id)))
         }
         "action_item" => {
-            let status: Option<String> = conn
+            let row: Option<(String, Option<String>)> = conn
                 .query_row(
-                    "SELECT status FROM action_items WHERE id = ?1",
+                    "SELECT status, source_url FROM action_items WHERE id = ?1",
                     params![entity_id],
-                    |r| r.get(0),
+                    |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .optional()?;
-            Ok((
-                "summary".into(),
-                format!("Action · {}", status.unwrap_or_else(|| "open".into())),
-                None,
-                None,
-            ))
+            let (st, url) = row.unwrap_or_else(|| ("open".into(), None));
+            Ok(("summary".into(), format!("Action · {st}"), url, None))
         }
         "question" => {
             let status: Option<String> = conn

@@ -521,7 +521,10 @@
 		const label = trackerMap.get(ask.tracker_slug)?.display_name.replace(/ Tracker$/i, '') ?? ask.tracker_slug;
 		await v2Service.createAction(dbPath, {
 			title: `[${label}] ${ask.topic || ask.subject}`,
-			details: `${ask.summary}${ask.url ? `\n${ask.url}` : ''}`,
+			details: ask.summary,
+			source: 'tracker',
+			source_url: ask.url || `/trackers/${ask.tracker_slug}`,
+			source_label: ask.url ? `${label} (${sourceLabel(ask.source)})` : `${label} Tracker`,
 			urgency: ask.interest === 'high' ? 'high' : 'normal',
 			due_date: null
 		});

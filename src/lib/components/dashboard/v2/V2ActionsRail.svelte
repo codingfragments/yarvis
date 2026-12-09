@@ -4,6 +4,7 @@
 		Calendar,
 		Check,
 		CheckSquare,
+		ExternalLink,
 		Plus,
 		Send,
 		Square,
@@ -13,6 +14,7 @@
 		ActionItemPreviewV2,
 		CreateManualActionInputV2
 	} from '$lib/types/dashboardV2';
+	import { openActionSource, resolveActionSource } from '$lib/dashboard/actionSource';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
@@ -214,6 +216,7 @@
 			{@const inThings = Boolean(action.things_dedup_key)}
 			{@const isSending = sendingId === action.id}
 			{@const isFound = highlightedItem?.entityType === 'action_item' && highlightedItem?.entityId === action.id}
+			{@const srcLink = resolveActionSource(action)}
 			<div
 				data-v2-item="action_item-{action.id}"
 				class="group rounded-lg border px-3 py-2.5 flex flex-col gap-1.5 transition-all {isFound
@@ -260,6 +263,17 @@
 					</div>
 
 					<div class="flex items-center gap-1 shrink-0">
+						{#if srcLink}
+							<button
+								type="button"
+								class="btn btn-ghost btn-xs h-5 min-h-0 px-1.5 text-[11px] font-mono text-primary/85 hover:text-primary gap-1"
+								onclick={() => void openActionSource(srcLink)}
+								title="Open source ({srcLink.url})"
+							>
+								<ExternalLink class="w-3 h-3" />
+								<span>{srcLink.label}</span>
+							</button>
+						{/if}
 						{#if action.event_id !== null}
 							<button
 								type="button"

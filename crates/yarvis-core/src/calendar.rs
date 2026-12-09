@@ -432,7 +432,7 @@ fn fetch_related_actions(
     tag_ids: &[i64],
 ) -> Result<Vec<ActionItemPreview>> {
     let mut sql = String::from(
-        "SELECT DISTINCT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+        "SELECT DISTINCT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label
          FROM action_items ai
          WHERE ai.status != 'dismissed'
            AND ai.first_seen_date <= ?1
@@ -481,6 +481,8 @@ fn fetch_related_actions(
                 event_id: r.get(8)?,
                 things_dedup_key: r.get(9)?,
                 first_seen_date: r.get(10)?,
+                source_url: r.get(11)?,
+                source_label: r.get(12)?,
                 tags: Vec::new(),
             })
         })?

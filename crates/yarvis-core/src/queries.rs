@@ -335,7 +335,7 @@ pub fn get_day_overview_with_docs_dir(
     // Open action items (durable across days, filtered by tag groups)
     let (act_filter, act_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 2);
     let act_sql = format!(
-        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label
          FROM action_items ai
          WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY
@@ -363,6 +363,8 @@ pub fn get_day_overview_with_docs_dir(
                 event_id: r.get(8)?,
                 things_dedup_key: r.get(9)?,
                 first_seen_date: r.get(10)?,
+                source_url: r.get(11)?,
+                source_label: r.get(12)?,
                 tags: Vec::new(),
             })
         })?
@@ -377,7 +379,7 @@ pub fn get_day_overview_with_docs_dir(
 
     // Recently completed action items (for optional "Show done" toggle in the Actions rail)
     let done_sql = format!(
-        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+        "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status, ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date, ai.source_url, ai.source_label
          FROM action_items ai
          WHERE ai.status = 'done' AND ai.first_seen_date <= ?1 {act_filter}
          ORDER BY COALESCE(ai.completed_at, ai.updated_at) DESC, ai.id DESC
@@ -398,6 +400,8 @@ pub fn get_day_overview_with_docs_dir(
                 event_id: r.get(8)?,
                 things_dedup_key: r.get(9)?,
                 first_seen_date: r.get(10)?,
+                source_url: r.get(11)?,
+                source_label: r.get(12)?,
                 tags: Vec::new(),
             })
         })?
@@ -793,6 +797,8 @@ pub struct RelatedActionItem {
     pub title: String,
     pub details: Option<String>,
     pub source: String,
+    pub source_url: Option<String>,
+    pub source_label: Option<String>,
     pub urgency: String,
     pub status: String,
     pub due_date: Option<String>,
@@ -1127,7 +1133,7 @@ pub fn get_related_context(
     // 5. Related Actions (open + recent completed)
     let act_tags = entity_tag_map("action_item")?;
     let mut act_stmt = conn.prepare(
-        "SELECT id, title, details, source, urgency, status, due_date, things_dedup_key
+        "SELECT id, title, details, source, urgency, status, due_date, things_dedup_key, source_url, source_label
          FROM action_items
          WHERE status != 'dismissed'
          ORDER BY CASE status WHEN 'open' THEN 0 ELSE 1 END, id DESC
@@ -1144,6 +1150,8 @@ pub fn get_related_context(
                 r.get::<_, String>(5)?,
                 r.get::<_, Option<String>>(6)?,
                 r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
+                r.get::<_, Option<String>>(9)?,
             ))
         })?
         .flatten()
@@ -1160,6 +1168,8 @@ pub fn get_related_context(
                 title: row.1,
                 details: row.2,
                 source: row.3,
+                source_url: row.8,
+                source_label: row.9,
                 urgency: row.4,
                 status: row.5,
                 due_date: row.6,

@@ -2,6 +2,7 @@
 	import {
 		Check,
 		CheckSquare,
+		ExternalLink,
 		HelpCircle,
 		Plus,
 		Send,
@@ -13,6 +14,7 @@
 		CreateManualActionInputV2,
 		QuestionPreviewV2
 	} from '$lib/types/dashboardV2';
+	import { openActionSource, resolveActionSource } from '$lib/dashboard/actionSource';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
@@ -54,6 +56,7 @@
 	let qScope = $state<'all_days' | 'today'>('all_days');
 
 	let newTitle = $state('');
+	let newSourceUrl = $state('');
 	let newUrgency = $state<'low' | 'normal' | 'high' | 'critical'>('normal');
 	let newDue = $state('');
 	let creating = $state(false);
@@ -99,11 +102,13 @@
 		try {
 			await onCreateAction({
 				title,
+				source_url: newSourceUrl.trim() || null,
 				urgency: newUrgency,
 				due_date: newDue.trim() || null,
 				tag_ids: selectedTagIds.length > 0 ? [...selectedTagIds] : undefined
 			});
 			newTitle = '';
+			newSourceUrl = '';
 			newDue = '';
 			newUrgency = 'normal';
 		} finally {
@@ -194,6 +199,12 @@
 					class="input input-xs input-bordered text-xs font-mono"
 					bind:value={newDue}
 				/>
+				<input
+					type="url"
+					class="input input-xs input-bordered text-xs font-mono flex-1 min-w-[180px]"
+					placeholder="Optional source link (Slack, Gmail, Doc…)"
+					bind:value={newSourceUrl}
+				/>
 				{#if hasActiveFilters}
 					<span class="text-[11px] text-primary">Auto-tagged with active filters</span>
 				{/if}
@@ -213,6 +224,7 @@
 			<div class="flex flex-col gap-2">
 				{#each visibleTodos as act (act.id)}
 					{@const isDone = act.status === 'done'}
+					{@const srcLink = resolveActionSource(act)}
 					<article
 						class="rounded-xl bg-base-200/50 border border-base-content/10 px-3.5 py-2.5 flex items-start gap-2.5 transition-all"
 					>
@@ -238,6 +250,17 @@
 									</span>
 								</div>
 								<div class="flex items-center gap-1 shrink-0">
+									{#if srcLink}
+										<button
+											type="button"
+											class="btn btn-xs btn-ghost text-primary/85 hover:text-primary gap-1"
+											onclick={() => void openActionSource(srcLink)}
+											title="Open source ({srcLink.url})"
+										>
+											<ExternalLink class="w-3 h-3" />
+											<span class="text-[11px] font-mono">{srcLink.label}</span>
+										</button>
+									{/if}
 									{#if !isDone}
 										<button
 											type="button"

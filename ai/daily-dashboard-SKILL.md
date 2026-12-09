@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.18.0
+version: 2.19.0
 description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. per-item `pending_instructions[]` and `formatting_guidelines`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.18, `yarvis mcp`)
+# daily-dashboard Skill (v2.19, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -103,14 +103,14 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 
 ### 2. Email
 - Primary path: `fetch_gmail_delta_gws(since, max_threads: 25)` returns pre-filtered, reply-safe, quote-stripped latest messages with direct Gmail links (`link_url`) and accurate `received_at`.
-- Classify every kept thread into `act_today` or `fyi`, preserve `received_at` verbatim so future reply checks stay accurate, and commit in 1 call via `upsert_email_items_batch` (plus follow-up commitments via `upsert_actions_batch`).
+- Classify every kept thread into `act_today` or `fyi`, preserve `received_at` verbatim so future reply checks stay accurate, and commit in 1 call via `upsert_email_items_batch` (plus follow-up commitments via `upsert_actions_batch`, always passing the thread's `link_url` as `source_url` and `"Gmail"` or sender context as `source_label`).
 - Fallback path (only if `fetch_gmail_delta_gws` fails): Gmail `search_threads` -> `filter_candidates(kind: "email", ...)` -> `get_thread` (with `search_messages` -> `get_message` fallback on oversized threads).
 
 ### 3. Slack
 - Use cached `resolved_channel_id`s first (zero redundant `slack_search_channels` calls!). Persist any newly resolved IDs via `cache_slack_channels`.
 - Tier 1 (100% direct read, morning and update): all active watchlist channels, all `critical`/`high` VIP channels, and DMs/group DMs (`is:dm`, `is:mpim`, plus high-priority attendees and active deals).
 - Tier 2 (`normal` thematic channels, morning runs): read in parallel batches; 0-message channels count as verified quiet.
-- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include required `external_ts`, `author`, `summary`, `posted_at` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm` (always pass the real Slack DM permalink as `link_url` when available!), follow-ups via `upsert_actions_batch`, and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
+- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include required `external_ts`, `author`, `summary`, `posted_at` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm` (always pass the real Slack DM permalink as `link_url` when available!), follow-ups via `upsert_actions_batch` (always pass the originating Slack message/channel permalink as `source_url` and `#channel` or `Slack DM` as `source_label`, or doc URL + label for doc tasks!), and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
 
 ### 4. Watchlist Topics & Daily Intel
 - Process **EVERY** topic in `bootstrap.due_topics[]` (do not skip due `weekly` topics like `code-review` or `corpdev-weekly`!). Deal topics (4a) MUST check BOTH Slack and Gmail (plus Granola if connected). Never call Calendar `search_events`.

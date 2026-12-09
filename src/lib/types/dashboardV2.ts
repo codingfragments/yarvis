@@ -107,6 +107,9 @@ export interface FilterPresetRecordV2 {
 export interface CreateManualActionInputV2 {
 	title: string;
 	details?: string | null;
+	source?: string | null;
+	source_url?: string | null;
+	source_label?: string | null;
 	urgency?: 'low' | 'normal' | 'high' | 'critical' | string | null;
 	due_date?: string | null;
 	event_id?: number | null;
@@ -224,6 +227,8 @@ export interface ActionItemPreviewV2 {
 	title: string;
 	details: string | null;
 	source: string;
+	source_url?: string | null;
+	source_label?: string | null;
 	urgency: string;
 	status: 'open' | 'done' | 'dismissed' | string;
 	due_date: string | null;
@@ -698,6 +703,8 @@ export interface RelatedActionItemV2 {
 	title: string;
 	details: string | null;
 	source: string;
+	source_url?: string | null;
+	source_label?: string | null;
 	urgency: string;
 	status: string;
 	due_date: string | null;
