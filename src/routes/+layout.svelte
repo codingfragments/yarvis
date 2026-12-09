@@ -115,6 +115,15 @@
 	});
 </script>
 
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && renderError) {
+			e.preventDefault();
+			renderError = null;
+		}
+	}}
+/>
+
 {#if isTrayWindow}
 	<div data-theme={resolvedTheme} class="h-screen w-screen overflow-hidden bg-base-100 text-base-content">
 		{@render children()}

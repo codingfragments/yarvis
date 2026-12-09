@@ -85,6 +85,15 @@
 	</button>
 </SettingsSection>
 
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && resetConfirm) {
+			e.preventDefault();
+			resetConfirm = null;
+		}
+	}}
+/>
+
 {#if resetConfirm}
 	<div class="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm">
 		<div class="bg-base-100 rounded-xl border border-base-content/10 p-6 max-w-sm w-full mx-4 shadow-xl">

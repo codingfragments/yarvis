@@ -1,6 +1,34 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeGridPos {
+    pub row: usize,
+    pub col: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeShortcut {
+    pub id: String,
+    pub label: String,
+    #[serde(default)]
+    pub description: String,
+    pub target: String,
+    #[serde(default = "default_shortcut_icon")]
+    pub icon: String,
+    #[serde(default = "default_shortcut_accent")]
+    pub accent: String,
+}
+
+fn default_shortcut_icon() -> String {
+    "link".to_string()
+}
+
+fn default_shortcut_accent() -> String {
+    "#8aadf4".to_string()
+}
 
 fn data_dir() -> PathBuf {
     dirs::home_dir()
@@ -63,6 +91,10 @@ pub struct Settings {
     pub calendar_sync_enabled: bool,
     #[serde(default = "default_calendar_sync_interval")]
     pub calendar_sync_interval_minutes: u32,
+    #[serde(default)]
+    pub home_grid_layout: HashMap<String, HomeGridPos>,
+    #[serde(default)]
+    pub home_shortcuts: Vec<HomeShortcut>,
 }
 
 fn default_daily_dir() -> String {
@@ -151,6 +183,8 @@ impl Default for Settings {
             hide_to_tray_on_close: true,
             calendar_sync_enabled: true,
             calendar_sync_interval_minutes: default_calendar_sync_interval(),
+            home_grid_layout: HashMap::new(),
+            home_shortcuts: Vec::new(),
         }
     }
 }

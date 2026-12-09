@@ -1,3 +1,17 @@
+export interface HomeGridPos {
+	row: number;
+	col: number;
+}
+
+export interface HomeShortcut {
+	id: string;
+	label: string;
+	description: string;
+	target: string;
+	icon: string;
+	accent: string;
+}
+
 export interface Settings {
 	theme: 'dark' | 'light' | 'auto';
 	accent_color: string;
@@ -25,6 +39,8 @@ export interface Settings {
 	hide_to_tray_on_close: boolean;
 	calendar_sync_enabled: boolean;
 	calendar_sync_interval_minutes: number;
+	home_grid_layout?: Record<string, HomeGridPos>;
+	home_shortcuts?: HomeShortcut[];
 }
 
 export * from './dashboardV2';
@@ -407,4 +423,7 @@ export interface AppTileConfig {
 	accent: string;
 	available: boolean;
 	description: string;
+	external?: boolean;
+	isShortcut?: boolean;
+	iconKey?: string;
 }

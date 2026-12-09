@@ -234,6 +234,12 @@
 
 	function handleKeydown(e: KeyboardEvent) {
 		if (!open) return;
+		if (e.key === 'Escape' && searchOpen) {
+			e.preventDefault();
+			e.stopPropagation();
+			closeSearch();
+			return;
+		}
 		if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
 			e.preventDefault();
 			e.stopPropagation();

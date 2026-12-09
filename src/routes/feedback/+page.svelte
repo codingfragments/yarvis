@@ -495,6 +495,15 @@
 	</div>
 </div>
 
+<svelte:window
+	onkeydown={(e) => {
+		if (e.key === 'Escape' && lightboxUrl) {
+			e.preventDefault();
+			lightboxUrl = null;
+		}
+	}}
+/>
+
 <!-- Screenshot Lightbox -->
 {#if lightboxUrl}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-6">

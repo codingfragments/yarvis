@@ -38,13 +38,15 @@
 		children
 	}: Props = $props();
 
-	function handleKey(e: KeyboardEvent) {
+	function handleWindowKey(e: KeyboardEvent) {
+		if (!open) return;
+		onKeydown?.(e);
+		if (e.defaultPrevented) return;
 		if (e.key === 'Escape') {
 			e.preventDefault();
+			e.stopPropagation();
 			onClose();
-			return;
 		}
-		onKeydown?.(e);
 	}
 
 	function handleBackdropClick(e: MouseEvent) {
@@ -73,12 +75,14 @@
 	);
 </script>
 
+<svelte:window onkeydown={handleWindowKey} />
+
 {#if open}
 	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<!-- svelte-ignore a11y_click_events_have_key_events -->
 	<div
 		class="fixed inset-0 z-50 flex justify-center bg-black/40 backdrop-blur-sm p-4 {placementClass}"
 		onclick={handleBackdropClick}
-		onkeydown={handleKey}
 		role="dialog"
 		tabindex="-1"
 		aria-modal="true"
