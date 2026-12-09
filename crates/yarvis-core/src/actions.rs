@@ -16,6 +16,10 @@ pub struct UpsertActionItemInput {
     pub title: String,
     pub details: Option<String>,
     pub source: Option<String>,
+    #[serde(default, alias = "source_link", alias = "url", alias = "link_url")]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
     pub urgency: Option<String>,
     pub due_date: Option<String>,
     pub event_id: Option<i64>,
@@ -27,11 +31,38 @@ pub struct UpsertActionItemInput {
 pub struct CreateManualActionInput {
     pub title: String,
     pub details: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default, alias = "source_link", alias = "url", alias = "link_url")]
+    pub source_url: Option<String>,
+    #[serde(default)]
+    pub source_label: Option<String>,
     pub urgency: Option<String>,
     pub due_date: Option<String>,
     pub event_id: Option<i64>,
     pub first_seen_date: Option<String>,
     pub tag_ids: Option<Vec<i64>>,
+}
+
+fn extract_first_url(text: Option<&str>) -> Option<String> {
+    let raw = text?;
+    for token in raw.split_whitespace() {
+        let cleaned = token.trim_matches(|c: char| matches!(c, '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';'));
+        if cleaned.starts_with("https://")
+            || cleaned.starts_with("http://")
+            || cleaned.starts_with("obsidian://")
+            || cleaned.starts_with("slack://")
+        {
+            return Some(cleaned.to_string());
+        }
+    }
+    None
+}
+
+fn clean_opt_str(val: Option<&str>) -> Option<String> {
+    val.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +80,8 @@ fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItemPreview> {
         title: r.get(1)?,
         details: r.get(2)?,
         source: r.get(3)?,
+        source_url: r.get(11)?,
+        source_label: r.get(12)?,
         urgency: r.get(4)?,
         status: r.get(5)?,
         due_date: r.get(6)?,
@@ -77,7 +110,7 @@ fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuestionPreview> {
 pub fn get_action_by_id(conn: &Connection, action_id: i64) -> Result<Option<ActionItemPreview>> {
     let item = conn
         .query_row(
-            "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date
+            "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label
              FROM action_items WHERE id = ?1",
             params![action_id],
             row_to_action,
@@ -152,18 +185,23 @@ pub fn upsert_action_item(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let source_url = clean_opt_str(input.source_url.as_deref())
+        .or_else(|| extract_first_url(input.details.as_deref()));
+    let source_label = clean_opt_str(input.source_label.as_deref());
     let now = now_utc();
 
     let tx = conn.unchecked_transaction()?;
     let id: i64 = if let Some(key) = ext_key {
         tx.execute(
             "INSERT INTO action_items (
-                external_key, title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, 'open', ?6, ?7, ?8, ?9)
+                external_key, title, details, source, source_url, source_label, urgency, status, due_date, event_id, first_seen_date, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'open', ?8, ?9, ?10, ?11)
              ON CONFLICT(external_key) DO UPDATE SET
                 title = excluded.title,
                 details = COALESCE(excluded.details, action_items.details),
                 source = excluded.source,
+                source_url = COALESCE(excluded.source_url, action_items.source_url),
+                source_label = COALESCE(excluded.source_label, action_items.source_label),
                 urgency = excluded.urgency,
                 due_date = COALESCE(excluded.due_date, action_items.due_date),
                 event_id = COALESCE(excluded.event_id, action_items.event_id),
@@ -173,6 +211,8 @@ pub fn upsert_action_item(
                 title,
                 input.details,
                 source,
+                source_url,
+                source_label,
                 urgency,
                 due_date,
                 input.event_id,
@@ -188,12 +228,14 @@ pub fn upsert_action_item(
     } else {
         tx.execute(
             "INSERT INTO action_items (
-                title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
-             ) VALUES (?1, ?2, ?3, ?4, 'open', ?5, ?6, ?7, ?8)",
+                title, details, source, source_url, source_label, urgency, status, due_date, event_id, first_seen_date, updated_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10)",
             params![
                 title,
                 input.details,
                 source,
+                source_url,
+                source_label,
                 urgency,
                 due_date,
                 input.event_id,
@@ -252,16 +294,23 @@ pub fn create_manual_action(
         Some(d) if !d.trim().is_empty() => validate_date(d)?,
         _ => today_utc_date(),
     };
+    let source = clean_opt_str(input.source.as_deref()).unwrap_or_else(|| "manual".to_string());
+    let source_url = clean_opt_str(input.source_url.as_deref())
+        .or_else(|| extract_first_url(input.details.as_deref()));
+    let source_label = clean_opt_str(input.source_label.as_deref());
     let now = now_utc();
 
     let tx = conn.unchecked_transaction()?;
     tx.execute(
         "INSERT INTO action_items (
-            title, details, source, urgency, status, due_date, event_id, first_seen_date, updated_at
-         ) VALUES (?1, ?2, 'manual', ?3, 'open', ?4, ?5, ?6, ?7)",
+            title, details, source, source_url, source_label, urgency, status, due_date, event_id, first_seen_date, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'open', ?7, ?8, ?9, ?10)",
         params![
             title,
             input.details.as_deref().map(str::trim).filter(|s| !s.is_empty()),
+            source,
+            source_url,
+            source_label,
             urgency,
             due_date,
             input.event_id,
@@ -292,7 +341,7 @@ pub fn create_manual_action(
 
 pub fn list_open_actions(conn: &Connection) -> Result<Vec<ActionItemPreview>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date
+        "SELECT id, title, details, source, urgency, status, due_date, completed_at, event_id, things_dedup_key, first_seen_date, source_url, source_label
          FROM action_items
          WHERE status = 'open'
          ORDER BY
@@ -629,6 +678,8 @@ mod tests {
                 title: "Send KMS doc to Acme".into(),
                 details: Some("Include rotation SLA".into()),
                 source: Some("email".into()),
+                source_url: Some("https://mail.google.com/mail/u/0/#all/19abc1234567890".into()),
+                source_label: Some("Gmail".into()),
                 urgency: Some("high".into()),
                 due_date: Some("2026-12-01".into()),
                 event_id: None,
@@ -639,6 +690,11 @@ mod tests {
         .unwrap();
         assert_eq!(created.status, "open");
         assert_eq!(created.tags.len(), 1);
+        assert_eq!(
+            created.source_url.as_deref(),
+            Some("https://mail.google.com/mail/u/0/#all/19abc1234567890")
+        );
+        assert_eq!(created.source_label.as_deref(), Some("Gmail"));
 
         let sent = set_action_things_key(&conn, created.id, "yarvis-v2-act-001").unwrap();
         assert_eq!(sent.things_dedup_key.as_deref(), Some("yarvis-v2-act-001"));
@@ -655,6 +711,8 @@ mod tests {
                 title: "Send KMS doc to Acme (updated)".into(),
                 details: None,
                 source: Some("email".into()),
+                source_url: None,
+                source_label: None,
                 urgency: Some("critical".into()),
                 due_date: None,
                 event_id: None,
@@ -667,6 +725,11 @@ mod tests {
         assert_eq!(rerun.status, "done");
         assert!(rerun.completed_at.is_some());
         assert_eq!(rerun.things_dedup_key.as_deref(), Some("yarvis-v2-act-001"));
+        assert_eq!(
+            rerun.source_url.as_deref(),
+            Some("https://mail.google.com/mail/u/0/#all/19abc1234567890"),
+            "rerun with None source_url must preserve existing link"
+        );
         assert!(list_open_actions(&conn).unwrap().is_empty());
     }
 

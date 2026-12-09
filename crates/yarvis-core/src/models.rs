@@ -230,6 +230,8 @@ pub struct ActionItemPreview {
     pub title: String,
     pub details: Option<String>,
     pub source: String,
+    pub source_url: Option<String>,
+    pub source_label: Option<String>,
     pub urgency: String,
     pub status: String,
     pub due_date: Option<String>,

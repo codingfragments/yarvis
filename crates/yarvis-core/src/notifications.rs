@@ -315,6 +315,9 @@ mod tests {
             &CreateManualActionInput {
                 title: "Pre-existing critical task".into(),
                 details: None,
+                source: None,
+                source_url: None,
+                source_label: None,
                 urgency: Some("critical".into()),
                 due_date: None,
                 event_id: None,
@@ -338,6 +341,9 @@ mod tests {
             &CreateManualActionInput {
                 title: "Sign off urgent legal redline".into(),
                 details: None,
+                source: None,
+                source_url: None,
+                source_label: None,
                 urgency: Some("critical".into()),
                 due_date: None,
                 event_id: None,

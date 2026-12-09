@@ -157,7 +157,8 @@ pub fn get_period_summary(
     let (act_filter, act_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 3);
     let done_sql = format!(
         "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status,
-                ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+                ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date,
+                ai.source_url, ai.source_label
          FROM action_items ai
          WHERE ai.status = 'done'
            AND SUBSTR(COALESCE(ai.completed_at, ai.updated_at), 1, 10) >= ?1
@@ -186,6 +187,8 @@ pub fn get_period_summary(
                 event_id: r.get(8)?,
                 things_dedup_key: r.get(9)?,
                 first_seen_date: r.get(10)?,
+                source_url: r.get(11)?,
+                source_label: r.get(12)?,
                 tags: Vec::new(),
             })
         })?
@@ -202,7 +205,8 @@ pub fn get_period_summary(
     let (open_filter, open_binds) = build_tag_filter_sql("action_item", "ai.id", &tag_groups, 2);
     let open_sql = format!(
         "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status,
-                ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date
+                ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date,
+                ai.source_url, ai.source_label
          FROM action_items ai
          WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {open_filter}
          ORDER BY
@@ -230,6 +234,8 @@ pub fn get_period_summary(
                 event_id: r.get(8)?,
                 things_dedup_key: r.get(9)?,
                 first_seen_date: r.get(10)?,
+                source_url: r.get(11)?,
+                source_label: r.get(12)?,
                 tags: Vec::new(),
             })
         })?

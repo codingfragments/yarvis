@@ -13,6 +13,7 @@
 	} from 'lucide-svelte';
 	import { formatUtcTime } from '$lib/dashboard/timezone';
 	import { openUrl } from '$lib/services/tauri';
+	import { openActionSource, resolveActionSource } from '$lib/dashboard/actionSource';
 	import type {
 		CreateManualActionInputV2,
 		EmailPreviewV2,
@@ -74,6 +75,9 @@
 			await onCreateAction({
 				title,
 				details: `From email: ${email.subject} (${email.sender})`,
+				source: 'email',
+				source_url: email.link_url || null,
+				source_label: 'Gmail',
 				urgency: newActionUrgency,
 				due_date: newActionDue.trim() || null,
 				tag_ids: email.tags.map((t) => t.id)
@@ -204,6 +208,7 @@
 		{#if related && related.related_actions.length > 0}
 			<div class="flex flex-col gap-1.5">
 				{#each related.related_actions as act (act.id)}
+					{@const srcLink = resolveActionSource(act)}
 					<div class="rounded-lg bg-base-200/50 border border-base-content/10 px-2.5 py-2 flex items-start gap-2">
 						<button
 							type="button"
@@ -221,8 +226,21 @@
 							{/if}
 						</button>
 						<div class="min-w-0 flex-1">
-							<div class="text-xs font-medium {act.status === 'done' ? 'line-through text-base-content/45' : 'text-base-content/90'}">
-								{act.title}
+							<div class="flex items-start justify-between gap-2">
+								<div class="text-xs font-medium {act.status === 'done' ? 'line-through text-base-content/45' : 'text-base-content/90'}">
+									{act.title}
+								</div>
+								{#if srcLink}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost h-5 min-h-5 px-1 text-[10px] font-mono text-primary/85 hover:text-primary gap-0.5 shrink-0"
+										onclick={() => void openActionSource(srcLink)}
+										title="Open source ({srcLink.url})"
+									>
+										<ExternalLink class="w-2.5 h-2.5" />
+										<span>{srcLink.label}</span>
+									</button>
+								{/if}
 							</div>
 							<div class="text-[11px] font-mono text-base-content/45">
 								{act.source}{act.due_date ? ` · due ${act.due_date}` : ''} · {act.match_reason}

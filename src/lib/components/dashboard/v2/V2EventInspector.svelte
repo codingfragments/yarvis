@@ -26,6 +26,7 @@
 		CalendarEventDetailV2,
 		CreateManualActionInputV2
 	} from '$lib/types/dashboardV2';
+	import { openActionSource, resolveActionSource } from '$lib/dashboard/actionSource';
 	import V2TagPills from './V2TagPills.svelte';
 	import V2ClaudeInstructionBox from './V2ClaudeInstructionBox.svelte';
 	import V2Markdown from './V2Markdown.svelte';
@@ -508,25 +509,41 @@
 						<div class="text-[11px] font-semibold text-base-content/50">Actions</div>
 						{#each detail.related_actions as act (act.id)}
 							{@const isDone = act.status === 'done'}
-							<button
-								type="button"
-								class="text-left rounded-lg bg-base-200/50 border border-base-content/10 hover:border-base-content/20 px-2.5 py-2 flex items-start gap-2 cursor-pointer transition-colors {isDone
+							{@const srcLink = resolveActionSource(act)}
+							<div
+								class="rounded-lg bg-base-200/50 border border-base-content/10 hover:border-base-content/20 px-2.5 py-2 flex items-start gap-2 transition-colors {isDone
 									? 'opacity-55'
 									: ''}"
-								onclick={() => onToggleActionDone(act.id, act.status)}
-								title={isDone ? 'Mark open' : 'Mark done'}
 							>
-								{#if isDone}
-									<SquareCheck class="w-3.5 h-3.5 text-success shrink-0 mt-0.5" />
-								{:else}
-									<Square class="w-3.5 h-3.5 text-base-content/45 shrink-0 mt-0.5" />
-								{/if}
+								<button
+									type="button"
+									class="mt-0.5 text-base-content/45 hover:text-success cursor-pointer shrink-0"
+									onclick={() => onToggleActionDone(act.id, act.status)}
+									title={isDone ? 'Mark open' : 'Mark done'}
+								>
+									{#if isDone}
+										<SquareCheck class="w-3.5 h-3.5 text-success" />
+									{:else}
+										<Square class="w-3.5 h-3.5" />
+									{/if}
+								</button>
 								<span
-									class="text-xs text-base-content/85 leading-snug {isDone ? 'line-through' : ''}"
+									class="flex-1 text-xs text-base-content/85 leading-snug {isDone ? 'line-through' : ''}"
 								>
 									{act.title}
 								</span>
-							</button>
+								{#if srcLink}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost h-5 min-h-5 px-1 text-[10px] font-mono text-primary/85 hover:text-primary gap-0.5 shrink-0"
+										onclick={() => void openActionSource(srcLink)}
+										title="Open source ({srcLink.url})"
+									>
+										<ExternalLink class="w-2.5 h-2.5" />
+										<span>{srcLink.label}</span>
+									</button>
+								{/if}
+							</div>
 						{/each}
 					{/if}
 

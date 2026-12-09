@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_BASELINE_VERSION: i64 = 14;
-pub const DOMAIN_VERSION_DASHBOARD: &str = "2";
+pub const DOMAIN_VERSION_DASHBOARD: &str = "3";
 pub const DOMAIN_VERSION_TRACKERS: &str = "2";
 pub const DOMAIN_VERSION_FEEDBACK: &str = "1";
 
@@ -122,9 +122,16 @@ pub const MIGRATIONS: &[MigrationSpec] = &[
         summary: "v1.0.0 baseline: generalize tracker_* tables/columns, add db_metadata and schema_changelog",
         sql: include_str!("../migrations/0014_generalize_trackers_and_metadata.sql"),
     },
+    MigrationSpec {
+        version: 15,
+        name: "0015_action_source_links",
+        domain: "dashboard",
+        summary: "Add optional source_url and source_label columns on action_items for direct task source links",
+        sql: include_str!("../migrations/0015_action_source_links.sql"),
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 14;
+pub const LATEST_SCHEMA_VERSION: i64 = 15;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SchemaChangelogEntry {
@@ -556,16 +563,18 @@ mod tests {
         let meta = get_db_metadata(&conn).unwrap();
         assert_eq!(
             meta.get("schema_version").map(String::as_str),
-            Some("14")
+            Some("15")
         );
         assert_eq!(
             meta.get("domain_version.trackers").map(String::as_str),
             Some(DOMAIN_VERSION_TRACKERS)
         );
         let log = list_schema_changelog(&conn, 10).unwrap();
-        assert_eq!(log.len(), 1);
-        assert_eq!(log[0].schema_version, 14);
-        assert_eq!(log[0].event_kind, "baseline");
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[0].schema_version, 15);
+        assert_eq!(log[0].event_kind, "migrate");
+        assert_eq!(log[1].schema_version, 14);
+        assert_eq!(log[1].event_kind, "baseline");
 
         let status = db_status(&conn, &db_path).unwrap();
         assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);
