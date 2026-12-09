@@ -47,10 +47,18 @@
 	let layout = $state<Record<string, HomeGridPos>>({});
 	let shortcuts = $state<HomeShortcut[]>([]);
 
-	// Drag-and-drop & click-to-move state
-	let draggingId = $state<string | null>(null);
+	// Pointer-event drag-and-drop (reliable in macOS Tauri WKWebView!) + click-to-move fallback
+	let pointerDrag = $state<{
+		tile: AppTileConfig;
+		startX: number;
+		startY: number;
+		curX: number;
+		curY: number;
+		active: boolean;
+	} | null>(null);
+	let suppressNextClick = $state(false);
 	let selectedMoveId = $state<string | null>(null);
-	let hoverCell = $state<string | null>(null);
+	let hoverCell = $state<HomeGridPos | null>(null);
 
 	// Add / Edit Shortcut modal state
 	let shortcutModalOpen = $state(false);
@@ -300,37 +308,85 @@
 		await persistGrid(next, shortcuts);
 	}
 
-	function handleDragStart(e: DragEvent, tileId: string) {
-		if (!editMode) return;
-		draggingId = tileId;
-		selectedMoveId = null;
-		if (e.dataTransfer) {
-			e.dataTransfer.effectAllowed = 'move';
-			e.dataTransfer.setData('text/plain', tileId);
+	function findGridCellUnderPoint(x: number, y: number): HomeGridPos | null {
+		if (typeof document === 'undefined') return null;
+		const els = document.elementsFromPoint(x, y);
+		for (const el of els) {
+			const cell = (el as HTMLElement).closest?.('[data-grid-cell]') as HTMLElement | null;
+			if (cell) {
+				const r = Number(cell.dataset.gridRow);
+				const c = Number(cell.dataset.gridCol);
+				if (Number.isInteger(r) && Number.isInteger(c)) {
+					return { row: r, col: c };
+				}
+			}
 		}
+		return null;
 	}
 
-	function handleDragOver(e: DragEvent, row: number, col: number) {
-		if (!editMode || !draggingId) return;
-		e.preventDefault();
-		if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-		hoverCell = cellKey(row, col);
-	}
+	function startPointerDrag(e: PointerEvent, tile: AppTileConfig) {
+		if (!editMode || e.button !== 0) return;
+		const targetEl = e.target as HTMLElement | null;
+		if (targetEl?.closest('[data-no-drag="true"]')) return;
 
-	function handleDrop(e: DragEvent, row: number, col: number) {
-		if (!editMode) return;
-		e.preventDefault();
-		const tileId = draggingId || e.dataTransfer?.getData('text/plain') || null;
-		draggingId = null;
-		hoverCell = null;
-		if (tileId) {
-			void placeTileAt(tileId, row, col);
-		}
-	}
+		const dragState = {
+			tile,
+			startX: e.clientX,
+			startY: e.clientY,
+			curX: e.clientX,
+			curY: e.clientY,
+			active: false
+		};
+		pointerDrag = dragState;
 
-	function handleDragEnd() {
-		draggingId = null;
-		hoverCell = null;
+		const prevCursor = document.body.style.cursor;
+		const prevSelect = document.body.style.userSelect;
+
+		const onMove = (ev: PointerEvent) => {
+			if (!pointerDrag) return;
+			const dx = ev.clientX - pointerDrag.startX;
+			const dy = ev.clientY - pointerDrag.startY;
+			if (!pointerDrag.active && Math.hypot(dx, dy) > 6) {
+				pointerDrag = { ...pointerDrag, active: true, curX: ev.clientX, curY: ev.clientY };
+				selectedMoveId = null;
+				document.body.style.cursor = 'grabbing';
+				document.body.style.userSelect = 'none';
+			} else if (pointerDrag.active) {
+				pointerDrag = { ...pointerDrag, curX: ev.clientX, curY: ev.clientY };
+			}
+			if (pointerDrag.active) {
+				hoverCell = findGridCellUnderPoint(ev.clientX, ev.clientY);
+			}
+		};
+
+		const onUp = (ev: PointerEvent) => {
+			window.removeEventListener('pointermove', onMove);
+			window.removeEventListener('pointerup', onUp);
+			window.removeEventListener('pointercancel', onUp);
+			document.body.style.cursor = prevCursor;
+			document.body.style.userSelect = prevSelect;
+
+			const finished = pointerDrag;
+			pointerDrag = null;
+			const dropTarget = finished?.active
+				? findGridCellUnderPoint(ev.clientX, ev.clientY) ?? hoverCell
+				: null;
+			hoverCell = null;
+
+			if (finished?.active) {
+				suppressNextClick = true;
+				setTimeout(() => {
+					suppressNextClick = false;
+				}, 0);
+				if (dropTarget) {
+					void placeTileAt(finished.tile.id, dropTarget.row, dropTarget.col);
+				}
+			}
+		};
+
+		window.addEventListener('pointermove', onMove);
+		window.addEventListener('pointerup', onUp);
+		window.addEventListener('pointercancel', onUp);
 	}
 
 	function handleCellClick(row: number, col: number, occupant: AppTileConfig | undefined) {
@@ -528,34 +584,35 @@
 				{#each Array.from({ length: COLS }) as __, col (`${row}:${col}`)}
 					{@const key = cellKey(row, col)}
 					{@const tile = resolvedGrid.occupied.get(key)}
-					{@const isDropHover = editMode && hoverCell === key}
+					{@const isDropHover =
+						editMode &&
+						Boolean(pointerDrag?.active) &&
+						hoverCell?.row === row &&
+						hoverCell?.col === col}
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<!-- svelte-ignore a11y_click_events_have_key_events -->
 					<div
+						data-grid-cell="true"
+						data-grid-row={row}
+						data-grid-col={col}
 						class="min-h-[124px] rounded-xl transition-all {isDropHover
-							? 'ring-2 ring-primary bg-primary/10'
+							? 'ring-2 ring-primary bg-primary/15 scale-[1.02]'
 							: ''}"
-						ondragover={(e) => handleDragOver(e, row, col)}
-						ondragleave={() => {
-							if (hoverCell === key) hoverCell = null;
-						}}
-						ondrop={(e) => handleDrop(e, row, col)}
 						onclick={() => {
+							if (suppressNextClick) return;
 							if (!tile) handleCellClick(row, col, undefined);
 						}}
 					>
 						{#if tile}
-							<div
-								class="h-full"
-								draggable={editMode}
-								ondragstart={(e) => handleDragStart(e, tile.id)}
-								ondragend={handleDragEnd}
-							>
+							<div class="h-full">
 								<AppTile
 									{tile}
 									{editMode}
 									selectedForMove={selectedMoveId === tile.id}
+									isDragging={Boolean(pointerDrag?.active && pointerDrag.tile.id === tile.id)}
+									onStartPointerDrag={(e) => startPointerDrag(e, tile)}
 									onSelectForMove={() => {
+										if (suppressNextClick) return;
 										if (selectedMoveId && selectedMoveId !== tile.id) {
 											const idToMove = selectedMoveId;
 											selectedMoveId = null;
@@ -592,6 +649,27 @@
 		</div>
 	{/if}
 </div>
+
+<!-- Floating 60fps Drag Ghost (Pointer Events, works natively in macOS Tauri WKWebView) -->
+{#if pointerDrag?.active}
+	<div
+		class="fixed z-50 pointer-events-none w-44 rounded-xl bg-base-100/95 border-2 border-primary shadow-2xl p-3 flex flex-col items-center justify-center gap-1.5 -translate-x-1/2 -translate-y-1/2 opacity-95"
+		style:left="{pointerDrag.curX}px"
+		style:top="{pointerDrag.curY}px"
+	>
+		<span class="w-2.5 h-2.5 rounded-full" style:background={pointerDrag.tile.accent}></span>
+		<span class="text-xs font-semibold text-base-content truncate max-w-full">
+			{pointerDrag.tile.label}
+		</span>
+		<span class="text-[10px] font-mono text-base-content/55">
+			{#if hoverCell}
+				Row {hoverCell.row + 1}, Col {hoverCell.col + 1}
+			{:else}
+				Drop on any grid cell
+			{/if}
+		</span>
+	</div>
+{/if}
 
 <!-- Add / Edit Custom Shortcut Modal (closes with Esc via Overlay!) -->
 <Overlay
