@@ -28,7 +28,9 @@ const DEFAULT_SETTINGS: Settings = {
 	notify_conflicts: true,
 	hide_to_tray_on_close: true,
 	calendar_sync_enabled: true,
-	calendar_sync_interval_minutes: 15
+	calendar_sync_interval_minutes: 15,
+	home_grid_layout: {},
+	home_shortcuts: []
 };
 
 let settings = $state<Settings>({ ...DEFAULT_SETTINGS });
