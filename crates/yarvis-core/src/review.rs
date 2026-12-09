@@ -158,7 +158,7 @@ pub fn get_period_summary(
     let done_sql = format!(
         "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status,
                 ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date,
-                ai.source_url, ai.source_label
+                ai.source_url, ai.source_label, ai.external_key
          FROM action_items ai
          WHERE ai.status = 'done'
            AND SUBSTR(COALESCE(ai.completed_at, ai.updated_at), 1, 10) >= ?1
@@ -177,6 +177,7 @@ pub fn get_period_summary(
         .query_map(done_params.as_slice(), |r| {
             Ok(ActionItemPreview {
                 id: r.get(0)?,
+                external_key: r.get(13)?,
                 title: r.get(1)?,
                 details: r.get(2)?,
                 source: r.get(3)?,
@@ -206,7 +207,7 @@ pub fn get_period_summary(
     let open_sql = format!(
         "SELECT ai.id, ai.title, ai.details, ai.source, ai.urgency, ai.status,
                 ai.due_date, ai.completed_at, ai.event_id, ai.things_dedup_key, ai.first_seen_date,
-                ai.source_url, ai.source_label
+                ai.source_url, ai.source_label, ai.external_key
          FROM action_items ai
          WHERE ai.status = 'open' AND ai.first_seen_date <= ?1 {open_filter}
          ORDER BY
@@ -224,6 +225,7 @@ pub fn get_period_summary(
         .query_map(open_params.as_slice(), |r| {
             Ok(ActionItemPreview {
                 id: r.get(0)?,
+                external_key: r.get(13)?,
                 title: r.get(1)?,
                 details: r.get(2)?,
                 source: r.get(3)?,

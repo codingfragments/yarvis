@@ -227,6 +227,7 @@ pub struct CalendarEventDetail {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActionItemPreview {
     pub id: i64,
+    pub external_key: Option<String>,
     pub title: String,
     pub details: Option<String>,
     pub source: String,

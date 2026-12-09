@@ -224,6 +224,7 @@ export interface CalendarEventDetailV2 {
 
 export interface ActionItemPreviewV2 {
 	id: number;
+	external_key?: string | null;
 	title: string;
 	details: string | null;
 	source: string;
