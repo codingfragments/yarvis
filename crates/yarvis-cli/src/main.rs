@@ -5,6 +5,11 @@ use yarvis_core::actions::{
     answer_question, delete_question, list_answered_questions, list_open_actions,
     mark_question_processed, purge_old_questions, set_action_status,
 };
+use yarvis_core::activity_log::{
+    default_activity_log_path_for_db, new_event_id, new_session_id, now_utc_millis,
+    prune_activity_log, query_activity_log, record_event_for_db, ActivityLogEvent, ActivityLogQuery,
+    PruneLogOptions,
+};
 use yarvis_core::calendar::{add_event_update, AddEventUpdateInput};
 use yarvis_core::config::{
     export_config_json, get_harness_config, import_briefing_config_yaml, import_config_json,
@@ -23,8 +28,9 @@ use yarvis_core::instructions::{
 };
 use yarvis_core::sync::{check_delta_gws, fetch_gmail_delta_gws, sync_calendar_gws};
 use yarvis_core::maintenance::{
-    backup_db, list_backups, prune_broken_docs, purge_old_data, reset_all_trackers_data,
-    reset_briefing_data, reset_tracker_data, restore_db, vacuum_db, PurgeOptions,
+    backup_db_with_options, list_backups, prune_broken_docs, purge_old_data,
+    reset_all_trackers_data, reset_briefing_data, reset_tracker_data, restore_db,
+    run_backup_maintenance, vacuum_db, BackupRetentionPolicy, PurgeOptions,
 };
 use yarvis_core::trackers::{
     export_tracker_json_file, get_tracker_recheck, get_tracker_status, import_tracker_from_path,
@@ -168,6 +174,11 @@ enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Inspect and prune the app-level JSONL update / MCP activity log
+    Log {
+        #[command(subcommand)]
+        action: LogAction,
+    },
     /// Run the stdio MCP server for agent harnesses
     Mcp {
         /// Optional managed Markdown docs directory (defaults to ~/.yarvis/docs)
@@ -259,10 +270,13 @@ enum DbAction {
         #[arg(long)]
         json: bool,
     },
-    /// Create an online WAL-safe SQLite backup (defaults to ~/.yarvis/backups/yarvis-<ts>.db)
+    /// Create an online WAL-safe SQLite backup (defaults to gzip-compressed ~/.yarvis/backups/yarvis-<ts>.db.gz)
     Backup {
         /// Optional destination path
         path: Option<String>,
+        /// Write an uncompressed .db file instead of .db.gz
+        #[arg(long)]
+        no_compress: bool,
         #[arg(long)]
         json: bool,
     },
@@ -271,13 +285,75 @@ enum DbAction {
         #[arg(long)]
         json: bool,
     },
-    /// Restore SQLite from a backup file (takes an automatic pre-restore safety snapshot first)
+    /// Compress kept backups (.db -> .db.gz) and prune older backups using daily/weekly/monthly retention
+    BackupsPrune {
+        /// Keep newest backup per day for this many distinct days
+        #[arg(long, default_value_t = 7)]
+        keep_daily: usize,
+        /// Keep newest backup per ISO week for this many distinct weeks
+        #[arg(long, default_value_t = 4)]
+        keep_weekly: usize,
+        /// Keep newest backup per month for this many distinct months
+        #[arg(long, default_value_t = 6)]
+        keep_monthly: usize,
+        /// Skip gzip-compressing kept uncompressed .db backups
+        #[arg(long)]
+        no_compress: bool,
+        /// Preview what would be compressed/deleted without modifying files
+        #[arg(long)]
+        dry_run: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Restore SQLite from a backup file (.db or .db.gz; takes an automatic pre-restore safety snapshot first)
     Restore {
-        /// Path to backup .db file
+        /// Path to backup .db or .db.gz file
         path: String,
         /// Required safety confirmation flag
         #[arg(long)]
         yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum LogAction {
+    /// Show recent entries from ~/.yarvis/logs/update-log.jsonl
+    Tail {
+        /// Maximum entries to return
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        /// Filter by source: mcp | calendar_sync | wal_watcher | cli | app
+        #[arg(long)]
+        source: Option<String>,
+        /// Filter by category: write | read | sync | system | protocol
+        #[arg(long)]
+        category: Option<String>,
+        /// Show only error entries
+        #[arg(long)]
+        errors_only: bool,
+        /// Include low-level MCP protocol calls (initialize, tools/list, ping)
+        #[arg(long)]
+        include_protocol: bool,
+        /// Free-text search across name, summary, session, args, error
+        #[arg(long)]
+        search: Option<String>,
+        /// Output JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Prune old entries or clear ~/.yarvis/logs/update-log.jsonl
+    Prune {
+        /// Delete entries older than N days
+        #[arg(long)]
+        older_than_days: Option<u32>,
+        /// Keep only the newest N entries
+        #[arg(long)]
+        keep_last: Option<usize>,
+        /// Clear the entire log file
+        #[arg(long)]
+        clear: bool,
         #[arg(long)]
         json: bool,
     },
@@ -1515,14 +1591,49 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     );
                 }
             }
-            DbAction::Backup { path, json } => {
+            DbAction::Backup {
+                path,
+                no_compress,
+                json,
+            } => {
                 let conn = open_and_migrate(&db_path)?;
                 let target = path.map(|p| expand_tilde(&p));
-                let rep = backup_db(&conn, &db_path, target.as_deref())?;
+                let rep = backup_db_with_options(&conn, &db_path, target.as_deref(), !no_compress)?;
+                record_event_for_db(
+                    &db_path,
+                    &ActivityLogEvent {
+                        id: new_event_id(),
+                        ts: now_utc_millis(),
+                        session_id: new_session_id("cli"),
+                        source: "cli".into(),
+                        client: Some("yarvis-cli".into()),
+                        kind: "maintenance".into(),
+                        name: "db_backup".into(),
+                        category: "system".into(),
+                        status: "ok".into(),
+                        duration_ms: None,
+                        summary: Some(format!(
+                            "Backup created: {} ({} bytes{})",
+                            rep.backup_path,
+                            rep.size_bytes,
+                            if rep.compressed { ", gzip" } else { "" }
+                        )),
+                        args: Some(serde_json::json!({
+                            "compressed": rep.compressed,
+                            "schema_version": rep.schema_version
+                        })),
+                        error: None,
+                    },
+                );
                 if json {
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 } else {
-                    println!("Backed up to {} ({} bytes)", rep.backup_path, rep.size_bytes);
+                    println!(
+                        "Backed up to {} ({} bytes{})",
+                        rep.backup_path,
+                        rep.size_bytes,
+                        if rep.compressed { ", gzip" } else { "" }
+                    );
                 }
             }
             DbAction::Backups { json } => {
@@ -1533,7 +1644,82 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     println!("No backups found.");
                 } else {
                     for b in &items {
-                        println!("{}  {:>9} B  {}", b.modified_at, b.size_bytes, b.path);
+                        let flags = match (b.compressed, b.locked) {
+                            (true, true) => "[gz,LOCKED]",
+                            (true, false) => "[gz]       ",
+                            (false, true) => "[LOCKED]   ",
+                            (false, false) => "[raw]      ",
+                        };
+                        println!(
+                            "{}  {:>9} B  {}  {}",
+                            b.modified_at, b.size_bytes, flags, b.path
+                        );
+                    }
+                }
+            }
+            DbAction::BackupsPrune {
+                keep_daily,
+                keep_weekly,
+                keep_monthly,
+                no_compress,
+                dry_run,
+                json,
+            } => {
+                let policy = BackupRetentionPolicy {
+                    keep_daily,
+                    keep_weekly,
+                    keep_monthly,
+                    compress_kept: !no_compress,
+                };
+                let rep = run_backup_maintenance(&db_path, &policy, dry_run)?;
+                if !dry_run {
+                    record_event_for_db(
+                        &db_path,
+                        &ActivityLogEvent {
+                            id: new_event_id(),
+                            ts: now_utc_millis(),
+                            session_id: new_session_id("cli"),
+                            source: "cli".into(),
+                            client: Some("yarvis-cli".into()),
+                            kind: "maintenance".into(),
+                            name: "db_backups_prune".into(),
+                            category: "system".into(),
+                            status: "ok".into(),
+                            duration_ms: None,
+                            summary: Some(format!(
+                                "Pruned backups: compressed {}, deleted {}, kept {} ({} bytes saved)",
+                                rep.compressed_count,
+                                rep.deleted_count,
+                                rep.kept_count,
+                                rep.bytes_saved
+                            )),
+                            args: Some(serde_json::to_value(&policy).unwrap_or_default()),
+                            error: None,
+                        },
+                    );
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&rep)?);
+                } else {
+                    let prefix = if dry_run { "[DRY RUN] " } else { "" };
+                    println!(
+                        "{}Backups: {} -> {} kept ({} compressed, {} deleted, {} locked; {} bytes saved)",
+                        prefix,
+                        rep.total_before,
+                        rep.kept_count,
+                        rep.compressed_count,
+                        rep.deleted_count,
+                        rep.locked_count,
+                        rep.bytes_saved
+                    );
+                    for item in &rep.items {
+                        println!(
+                            "  [{:<8}] {:>9} B  {}  ({})",
+                            item.action,
+                            item.size_bytes,
+                            item.filename,
+                            item.reasons.join(", ")
+                        );
                     }
                 }
             }
@@ -1542,6 +1728,31 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                     return Err("Refusing to overwrite live DB without --yes".into());
                 }
                 let rep = restore_db(&db_path, &path)?;
+                record_event_for_db(
+                    &db_path,
+                    &ActivityLogEvent {
+                        id: new_event_id(),
+                        ts: now_utc_millis(),
+                        session_id: new_session_id("cli"),
+                        source: "cli".into(),
+                        client: Some("yarvis-cli".into()),
+                        kind: "maintenance".into(),
+                        name: "db_restore".into(),
+                        category: "system".into(),
+                        status: "ok".into(),
+                        duration_ms: None,
+                        summary: Some(format!(
+                            "Restored DB from {} (schema v{})",
+                            rep.restored_from, rep.schema_version
+                        )),
+                        args: Some(serde_json::json!({
+                            "restored_from": rep.restored_from,
+                            "schema_version": rep.schema_version,
+                            "migrated_steps": rep.migrated_steps
+                        })),
+                        error: None,
+                    },
+                );
                 if json {
                     println!("{}", serde_json::to_string_pretty(&rep)?);
                 } else {
@@ -1554,6 +1765,87 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
         },
+        Commands::Log { action } => {
+            let log_path = default_activity_log_path_for_db(&db_path);
+            match action {
+                LogAction::Tail {
+                    limit,
+                    source,
+                    category,
+                    errors_only,
+                    include_protocol,
+                    search,
+                    json,
+                } => {
+                    let res = query_activity_log(
+                        &log_path,
+                        &ActivityLogQuery {
+                            source,
+                            category,
+                            status: if errors_only { Some("error".into()) } else { None },
+                            session_id: None,
+                            search,
+                            hide_protocol: !include_protocol,
+                            limit: Some(limit),
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&res)?);
+                    } else if res.entries.is_empty() {
+                        println!("No matching log entries in {}", res.stats.log_path);
+                    } else {
+                        for e in res.entries.iter().rev() {
+                            let dur = e
+                                .duration_ms
+                                .map(|ms| format!(" {ms}ms"))
+                                .unwrap_or_default();
+                            let detail = e
+                                .error
+                                .as_deref()
+                                .or(e.summary.as_deref())
+                                .unwrap_or("");
+                            println!(
+                                "{} [{:<13}] [{:<6}] [{:<5}] {}{}  {}",
+                                e.ts, e.source, e.category, e.status, e.name, dur, detail
+                            );
+                        }
+                    }
+                }
+                LogAction::Prune {
+                    older_than_days,
+                    keep_last,
+                    clear,
+                    json,
+                } => {
+                    if !clear && older_than_days.is_none() && keep_last.is_none() {
+                        return Err(
+                            "Specify --older-than-days <N>, --keep-last <N>, or --clear".into(),
+                        );
+                    }
+                    let rep = prune_activity_log(
+                        &log_path,
+                        &PruneLogOptions {
+                            older_than_days,
+                            keep_last_entries: keep_last,
+                            clear_all: clear,
+                        },
+                    )?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&rep)?);
+                    } else {
+                        println!(
+                            "Pruned {}: removed {} entries ({} -> {} remaining, {} -> {} bytes)",
+                            rep.log_path,
+                            rep.entries_removed,
+                            rep.entries_before,
+                            rep.entries_after,
+                            rep.bytes_before,
+                            rep.bytes_after
+                        );
+                    }
+                }
+            }
+        }
         Commands::Feedback { action } => {
             let conn = open_and_migrate(&db_path)?;
             match action {
