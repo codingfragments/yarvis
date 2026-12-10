@@ -633,13 +633,122 @@ export interface BackupEntryV2 {
 	modified_at: string;
 	schema_version?: number | null;
 	app_version?: string | null;
+	compressed: boolean;
+	locked: boolean;
 }
 
 export interface BackupReportV2 {
 	backup_path: string;
 	size_bytes: number;
+	uncompressed_size_bytes?: number | null;
+	compressed: boolean;
 	created_at: string;
 	schema_version?: number;
+}
+
+export interface BackupPlanItemV2 {
+	filename: string;
+	path: string;
+	size_bytes: number;
+	modified_at: string;
+	compressed: boolean;
+	locked: boolean;
+	action: 'keep' | 'compress' | 'delete' | string;
+	reasons: string[];
+}
+
+export interface BackupMaintenanceReportV2 {
+	dry_run: boolean;
+	total_before: number;
+	kept_count: number;
+	compressed_count: number;
+	deleted_count: number;
+	locked_count: number;
+	bytes_before: number;
+	bytes_after: number;
+	bytes_saved: number;
+	items: BackupPlanItemV2[];
+}
+
+export interface CompressBackupReportV2 {
+	source_path: string;
+	compressed_path: string;
+	size_before_bytes: number;
+	size_after_bytes: number;
+	bytes_saved: number;
+}
+
+export interface ActivityLogEvent {
+	id: string;
+	ts: string;
+	session_id: string;
+	source: 'mcp' | 'calendar_sync' | 'wal_watcher' | 'cli' | 'app' | string;
+	client?: string | null;
+	kind: string;
+	name: string;
+	category: 'write' | 'read' | 'sync' | 'system' | 'protocol' | string;
+	status: 'ok' | 'error' | string;
+	duration_ms?: number | null;
+	summary?: string | null;
+	args?: unknown;
+	error?: string | null;
+}
+
+export interface ActivityLogQuery {
+	source?: string | null;
+	category?: string | null;
+	status?: string | null;
+	session_id?: string | null;
+	search?: string | null;
+	hide_protocol?: boolean;
+	limit?: number;
+}
+
+export interface ActivityLogSession {
+	session_id: string;
+	source: string;
+	client?: string | null;
+	started_at: string;
+	last_event_at: string;
+	event_count: number;
+	write_count: number;
+	read_count: number;
+	error_count: number;
+	total_duration_ms: number;
+	events: ActivityLogEvent[];
+}
+
+export interface ActivityLogStats {
+	log_path: string;
+	exists: boolean;
+	size_bytes: number;
+	total_entries: number;
+	total_sessions: number;
+	error_entries: number;
+	oldest_ts?: string | null;
+	newest_ts?: string | null;
+}
+
+export interface ActivityLogResponse {
+	stats: ActivityLogStats;
+	matched_entries: number;
+	entries: ActivityLogEvent[];
+	sessions: ActivityLogSession[];
+}
+
+export interface PruneLogOptions {
+	older_than_days?: number | null;
+	keep_last_entries?: number | null;
+	clear_all?: boolean;
+}
+
+export interface PruneLogReport {
+	log_path: string;
+	entries_before: number;
+	entries_after: number;
+	entries_removed: number;
+	bytes_before: number;
+	bytes_after: number;
 }
 
 export interface RestoreReportV2 {

@@ -41,6 +41,11 @@ export interface Settings {
 	calendar_sync_interval_minutes: number;
 	home_grid_layout?: Record<string, HomeGridPos>;
 	home_shortcuts?: HomeShortcut[];
+	backup_compress_new: boolean;
+	backup_keep_daily: number;
+	backup_keep_weekly: number;
+	backup_keep_monthly: number;
+	update_log_enabled: boolean;
 }
 
 export * from './dashboardV2';
