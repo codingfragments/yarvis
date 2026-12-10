@@ -2,7 +2,12 @@
 
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use yarvis_core::activity_log::{
+    append_event, new_event_id, new_session_id, now_utc_millis, record_event_for_db,
+    sanitize_json_value, ActivityLogEvent,
+};
 use yarvis_core::actions::{
     list_answered_questions, list_open_actions, mark_question_processed, upsert_action_item,
     upsert_question, UpsertActionItemInput, UpsertQuestionInput,
@@ -220,10 +225,218 @@ Tracked Topics are configured by the user in Yarvis (`/dashboard/topics`) and st
    - **External topics (`doc_ownership == "external"`):** `yarvis mcp` links and indexes the configured external path (`resolved_doc_path`) and **will not overwrite** external vault files.
 "#;
 
+/// Tracks session identity and optional explicit log destination across an MCP connection.
+#[derive(Debug, Clone)]
+pub struct McpSessionContext {
+    pub session_id: String,
+    pub client: Option<String>,
+    /// When `Some`, always appends directly to this file (used by tests / custom log paths).
+    /// When `None`, logs to `<db_dir>/logs/update-log.jsonl` when `update_log_enabled` is true.
+    pub log_path: Option<PathBuf>,
+}
+
+impl McpSessionContext {
+    pub fn new() -> Self {
+        Self {
+            session_id: new_session_id("mcp"),
+            client: None,
+            log_path: None,
+        }
+    }
+}
+
+impl Default for McpSessionContext {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn classify_mcp_tool_category(tool_name: &str) -> &'static str {
+    if tool_name.starts_with("sync_") || tool_name.starts_with("fetch_") {
+        return "sync";
+    }
+    if tool_name.starts_with("upsert_")
+        || tool_name.starts_with("add_")
+        || tool_name.starts_with("attach_")
+        || tool_name.starts_with("create_")
+        || tool_name.starts_with("delete_")
+        || tool_name.starts_with("mark_")
+        || tool_name.starts_with("start_")
+        || tool_name.starts_with("finish_")
+        || tool_name.starts_with("set_")
+        || tool_name.starts_with("merge_")
+        || tool_name.starts_with("update_")
+        || tool_name.starts_with("register_")
+        || tool_name.starts_with("cache_")
+        || tool_name.starts_with("detect_")
+    {
+        return "write";
+    }
+    "read"
+}
+
+fn summarize_mcp_args(tool_name: &str, args: &Value) -> Option<String> {
+    let obj = args.as_object()?;
+    let mut parts: Vec<String> = Vec::new();
+    for key in [
+        "date",
+        "tracker_slug",
+        "slug",
+        "title",
+        "channel_name",
+        "subject_name",
+        "query",
+        "run_type",
+        "status",
+    ] {
+        if let Some(v) = obj.get(key).and_then(Value::as_str) {
+            let trimmed = v.trim();
+            if !trimmed.is_empty() {
+                let short: String = trimmed.chars().take(60).collect();
+                parts.push(format!("{key}={short}"));
+            }
+        }
+    }
+    for arr_key in ["events", "updates", "items", "people", "channels", "candidates"] {
+        if let Some(arr) = obj.get(arr_key).and_then(Value::as_array) {
+            parts.push(format!("{arr_key}={}", arr.len()));
+        }
+    }
+    if parts.is_empty() {
+        Some(tool_name.to_string())
+    } else {
+        Some(parts.join(" · "))
+    }
+}
+
+/// Dispatch one JSON-RPC MCP request while capturing session metadata and appending a JSONL
+/// activity log event.
+pub fn handle_request_logged(
+    req: &Value,
+    db_path: &Path,
+    managed_docs_dir: &Path,
+    ctx: &mut McpSessionContext,
+) -> Option<Value> {
+    let method = req.get("method").and_then(Value::as_str).unwrap_or("");
+    if method == "initialize" {
+        if let Some(ci) = req.pointer("/params/clientInfo") {
+            let name = ci.get("name").and_then(Value::as_str).unwrap_or("").trim();
+            let ver = ci.get("version").and_then(Value::as_str).unwrap_or("").trim();
+            if !name.is_empty() {
+                ctx.client = Some(if ver.is_empty() {
+                    name.to_string()
+                } else {
+                    format!("{name} {ver}")
+                });
+            }
+        }
+    }
+
+    let started = Instant::now();
+    let resp = handle_request_with_docs(req, db_path, managed_docs_dir);
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    // Only log actual requests (with an id) or non-trivial notifications
+    if req.get("id").is_none() {
+        return resp;
+    }
+
+    let (kind, name, category, args, summary) = match method {
+        "tools/call" => {
+            let tool_name = req
+                .pointer("/params/name")
+                .and_then(Value::as_str)
+                .unwrap_or("unknown");
+            let raw_args = req
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let cat = classify_mcp_tool_category(tool_name);
+            let summary = summarize_mcp_args(tool_name, &raw_args);
+            let sanitized = sanitize_json_value(&raw_args, 280, 16);
+            (
+                "tool_call".to_string(),
+                tool_name.to_string(),
+                cat.to_string(),
+                Some(sanitized),
+                summary,
+            )
+        }
+        "resources/read" => {
+            let uri = req
+                .pointer("/params/uri")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (
+                "resource_read".to_string(),
+                uri.to_string(),
+                "read".to_string(),
+                Some(json!({ "uri": uri })),
+                Some(format!("Read {uri}")),
+            )
+        }
+        "initialize" => (
+            "session_start".to_string(),
+            "initialize".to_string(),
+            "protocol".to_string(),
+            req.pointer("/params/clientInfo")
+                .map(|v| sanitize_json_value(v, 120, 8)),
+            ctx.client
+                .as_ref()
+                .map(|c| format!("MCP session started ({c})"))
+                .or_else(|| Some("MCP session started".to_string())),
+        ),
+        other => (
+            "protocol".to_string(),
+            other.to_string(),
+            "protocol".to_string(),
+            None,
+            Some(other.to_string()),
+        ),
+    };
+
+    let (status, error) = match resp.as_ref().and_then(|r| r.get("error")) {
+        Some(err_obj) => {
+            let msg = err_obj
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("Unknown MCP error")
+                .to_string();
+            ("error".to_string(), Some(msg))
+        }
+        None => ("ok".to_string(), None),
+    };
+
+    let event = ActivityLogEvent {
+        id: new_event_id(),
+        ts: now_utc_millis(),
+        session_id: ctx.session_id.clone(),
+        source: "mcp".to_string(),
+        client: ctx.client.clone(),
+        kind,
+        name,
+        category,
+        status,
+        duration_ms: Some(duration_ms),
+        summary,
+        args,
+        error,
+    };
+
+    if let Some(ref lp) = ctx.log_path {
+        let _ = append_event(lp, &event);
+    } else {
+        record_event_for_db(db_path, &event);
+    }
+
+    resp
+}
+
 /// Run a line-delimited JSON-RPC 2.0 MCP server over stdin/stdout.
 pub fn run_stdio_server(db_path: &Path, managed_docs_dir: Option<&Path>) -> io::Result<()> {
     let default_docs = default_managed_docs_dir();
     let docs_dir = managed_docs_dir.unwrap_or(&default_docs);
+    let mut ctx = McpSessionContext::new();
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
@@ -248,7 +461,7 @@ pub fn run_stdio_server(db_path: &Path, managed_docs_dir: Option<&Path>) -> io::
             }
         };
 
-        if let Some(resp) = handle_request_with_docs(&req, db_path, docs_dir) {
+        if let Some(resp) = handle_request_logged(&req, db_path, docs_dir, &mut ctx) {
             writeln!(out, "{resp}")?;
             out.flush()?;
         }
@@ -3326,5 +3539,75 @@ mod tests {
         let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
         let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
         let _ = std::fs::remove_dir_all(&docs_dir);
+    }
+
+    #[test]
+    fn mcp_logged_session_records_calls_and_errors_in_jsonl() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("logged.db");
+        let docs_dir = dir.path().join("docs");
+        let log_path = dir.path().join("logs/update-log.jsonl");
+
+        let mut ctx = McpSessionContext {
+            session_id: "mcp-test-session-1".into(),
+            client: None,
+            log_path: Some(log_path.clone()),
+        };
+
+        let init = handle_request_logged(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "clientInfo": { "name": "claude-code", "version": "1.0" } }
+            }),
+            &db_path,
+            &docs_dir,
+            &mut ctx,
+        )
+        .unwrap();
+        assert!(init.get("result").is_some());
+        assert_eq!(ctx.client.as_deref(), Some("claude-code 1.0"));
+
+        let status = handle_request_logged(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "get_db_status", "arguments": {} }
+            }),
+            &db_path,
+            &docs_dir,
+            &mut ctx,
+        )
+        .unwrap();
+        assert!(status.get("result").is_some());
+
+        let bad = handle_request_logged(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": { "name": "nonexistent_tool", "arguments": {} }
+            }),
+            &db_path,
+            &docs_dir,
+            &mut ctx,
+        )
+        .unwrap();
+        assert!(bad.get("error").is_some());
+
+        let res = yarvis_core::activity_log::query_activity_log(
+            &log_path,
+            &yarvis_core::activity_log::ActivityLogQuery::default(),
+        )
+        .unwrap();
+        assert_eq!(res.stats.total_entries, 3);
+        assert_eq!(res.stats.total_sessions, 1);
+        assert_eq!(res.stats.error_entries, 1);
+        assert_eq!(res.sessions[0].client.as_deref(), Some("claude-code 1.0"));
+        assert_eq!(res.sessions[0].events[0].category, "protocol");
+        assert_eq!(res.sessions[0].events[1].category, "read");
+        assert_eq!(res.sessions[0].events[2].status, "error");
     }
 }

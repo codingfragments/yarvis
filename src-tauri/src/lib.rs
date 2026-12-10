@@ -4,9 +4,17 @@ mod tray;
 mod watcher;
 
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use tauri::{LogicalSize, Manager, RunEvent, WindowEvent};
+use yarvis_core::activity_log::new_session_id;
 use yarvis_core::db::{default_db_path, expand_tilde, open_and_migrate};
 use yarvis_core::notifications::baseline_existing_notifications;
+
+static APP_SESSION_ID: OnceLock<String> = OnceLock::new();
+
+pub fn app_session_id() -> &'static str {
+    APP_SESSION_ID.get_or_init(|| new_session_id("app")).as_str()
+}
 
 pub fn run() {
     let app = tauri::Builder::default()
@@ -129,7 +137,12 @@ pub fn run() {
             commands::dashboard_v2::dashboard_v2_reset_data,
             commands::dashboard_v2::dashboard_v2_backup_db,
             commands::dashboard_v2::dashboard_v2_list_backups,
+            commands::dashboard_v2::dashboard_v2_compress_backup,
+            commands::dashboard_v2::dashboard_v2_delete_backup,
+            commands::dashboard_v2::dashboard_v2_backup_maintenance,
             commands::dashboard_v2::dashboard_v2_restore_db,
+            commands::dashboard_v2::activity_log_query,
+            commands::dashboard_v2::activity_log_prune,
             commands::dashboard_v2::dashboard_v2_export_config,
             commands::dashboard_v2::dashboard_v2_import_config,
             commands::dashboard_v2::dashboard_v2_watch,

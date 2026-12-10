@@ -2,10 +2,14 @@ import { invoke, isTauri } from './tauri';
 import type { ThingsAddResult } from './things';
 import type {
 	ActionItemPreviewV2,
+	ActivityLogQuery,
+	ActivityLogResponse,
 	BackupEntryV2,
+	BackupMaintenanceReportV2,
 	BackupReportV2,
 	CalendarEventDetailV2,
 	ClaudeInstructionV2,
+	CompressBackupReportV2,
 	ConfigExportReportV2,
 	ConfigImportReportV2,
 	ConflictRecordV2,
@@ -19,6 +23,8 @@ import type {
 	HarnessConfigV2,
 	HarnessRulesInputV2,
 	PeriodSummaryV2,
+	PruneLogOptions,
+	PruneLogReport,
 	QuestionPreviewV2,
 	RelatedContextV2,
 	ResetDataReportV2,
@@ -491,11 +497,13 @@ export async function resetBriefingData(dbPath: string): Promise<ResetDataReport
 
 export async function backupDb(
 	dbPath: string,
-	targetPath?: string | null
+	targetPath?: string | null,
+	compress?: boolean | null
 ): Promise<BackupReportV2> {
 	return invoke<BackupReportV2>('dashboard_v2_backup_db', {
 		dbPath,
-		targetPath: targetPath ?? null
+		targetPath: targetPath ?? null,
+		compress: compress ?? null
 	});
 }
 
@@ -503,8 +511,65 @@ export async function listBackups(dbPath: string): Promise<BackupEntryV2[]> {
 	return invoke<BackupEntryV2[]>('dashboard_v2_list_backups', { dbPath });
 }
 
+export async function compressBackup(
+	dbPath: string,
+	backupPath: string
+): Promise<CompressBackupReportV2> {
+	return invoke<CompressBackupReportV2>('dashboard_v2_compress_backup', {
+		dbPath,
+		backupPath
+	});
+}
+
+export async function deleteBackup(dbPath: string, backupPath: string): Promise<number> {
+	return invoke<number>('dashboard_v2_delete_backup', {
+		dbPath,
+		backupPath
+	});
+}
+
+export async function runBackupMaintenance(
+	dbPath: string,
+	opts: {
+		keepDaily: number;
+		keepWeekly: number;
+		keepMonthly: number;
+		compressKept: boolean;
+		dryRun: boolean;
+	}
+): Promise<BackupMaintenanceReportV2> {
+	return invoke<BackupMaintenanceReportV2>('dashboard_v2_backup_maintenance', {
+		dbPath,
+		keepDaily: opts.keepDaily,
+		keepWeekly: opts.keepWeekly,
+		keepMonthly: opts.keepMonthly,
+		compressKept: opts.compressKept,
+		dryRun: opts.dryRun
+	});
+}
+
 export async function restoreDb(dbPath: string, backupPath: string): Promise<RestoreReportV2> {
 	return invoke<RestoreReportV2>('dashboard_v2_restore_db', { dbPath, backupPath });
+}
+
+export async function queryActivityLog(
+	dbPath: string,
+	query?: ActivityLogQuery
+): Promise<ActivityLogResponse> {
+	return invoke<ActivityLogResponse>('activity_log_query', {
+		dbPath,
+		query: query ?? null
+	});
+}
+
+export async function pruneActivityLog(
+	dbPath: string,
+	opts: PruneLogOptions
+): Promise<PruneLogReport> {
+	return invoke<PruneLogReport>('activity_log_prune', {
+		dbPath,
+		opts
+	});
 }
 
 export async function exportConfigJson(

@@ -1,9 +1,13 @@
+use crate::app_session_id;
 use crate::commands::settings::get_settings;
 use serde::Serialize;
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
+use yarvis_core::activity_log::{
+    new_event_id, now_utc_millis, record_event_for_db, ActivityLogEvent,
+};
 use yarvis_core::db::{default_db_path, default_managed_docs_dir, expand_tilde, open_and_migrate};
 use yarvis_core::sync::sync_calendar_gws;
 use yarvis_core::time::now_utc;
@@ -61,9 +65,61 @@ pub fn run_calendar_sync_once(
     // Determine today in local OS timezone (falls back to UTC inside sync_calendar_gws if needed)
     let local_today = chrono::Local::now().format("%Y-%m-%d").to_string();
 
+    let started = Instant::now();
     let result = open_and_migrate(&db_path)
         .and_then(|conn| sync_calendar_gws(&conn, &docs_dir, Some(&local_today), effective_tz.as_deref()))
         .map_err(|e| e.to_string());
+    let duration_ms = started.elapsed().as_millis() as u64;
+
+    match &result {
+        Ok(rep) => {
+            record_event_for_db(
+                &db_path,
+                &ActivityLogEvent {
+                    id: new_event_id(),
+                    ts: now_utc_millis(),
+                    session_id: app_session_id().to_string(),
+                    source: "calendar_sync".into(),
+                    client: Some("Yarvis.app".into()),
+                    kind: "sync".into(),
+                    name: "sync_calendar_gws".into(),
+                    category: "sync".into(),
+                    status: "ok".into(),
+                    duration_ms: Some(duration_ms),
+                    summary: Some(format!(
+                        "Synced {} events ({} conflicts)",
+                        rep.events_synced, rep.conflicts_detected
+                    )),
+                    args: Some(serde_json::json!({
+                        "date": local_today,
+                        "events_synced": rep.events_synced,
+                        "conflicts_detected": rep.conflicts_detected
+                    })),
+                    error: None,
+                },
+            );
+        }
+        Err(err) => {
+            record_event_for_db(
+                &db_path,
+                &ActivityLogEvent {
+                    id: new_event_id(),
+                    ts: now_utc_millis(),
+                    session_id: app_session_id().to_string(),
+                    source: "calendar_sync".into(),
+                    client: Some("Yarvis.app".into()),
+                    kind: "sync".into(),
+                    name: "sync_calendar_gws".into(),
+                    category: "sync".into(),
+                    status: "error".into(),
+                    duration_ms: Some(duration_ms),
+                    summary: Some("Background Google Calendar sync failed".into()),
+                    args: Some(serde_json::json!({ "date": local_today })),
+                    error: Some(err.clone()),
+                },
+            );
+        }
+    }
 
     let snapshot = {
         let mut guard = state.0.lock().map_err(|e| e.to_string())?;

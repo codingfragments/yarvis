@@ -95,6 +95,16 @@ pub struct Settings {
     pub home_grid_layout: HashMap<String, HomeGridPos>,
     #[serde(default)]
     pub home_shortcuts: Vec<HomeShortcut>,
+    #[serde(default = "default_true")]
+    pub backup_compress_new: bool,
+    #[serde(default = "default_backup_keep_daily")]
+    pub backup_keep_daily: u32,
+    #[serde(default = "default_backup_keep_weekly")]
+    pub backup_keep_weekly: u32,
+    #[serde(default = "default_backup_keep_monthly")]
+    pub backup_keep_monthly: u32,
+    #[serde(default = "default_true")]
+    pub update_log_enabled: bool,
 }
 
 fn default_daily_dir() -> String {
@@ -149,6 +159,18 @@ fn default_calendar_sync_interval() -> u32 {
     15
 }
 
+fn default_backup_keep_daily() -> u32 {
+    7
+}
+
+fn default_backup_keep_weekly() -> u32 {
+    4
+}
+
+fn default_backup_keep_monthly() -> u32 {
+    6
+}
+
 impl Default for Settings {
     fn default() -> Self {
         let python_path = which_python().unwrap_or_else(|| "python3".to_string());
@@ -185,6 +207,11 @@ impl Default for Settings {
             calendar_sync_interval_minutes: default_calendar_sync_interval(),
             home_grid_layout: HashMap::new(),
             home_shortcuts: Vec::new(),
+            backup_compress_new: true,
+            backup_keep_daily: default_backup_keep_daily(),
+            backup_keep_weekly: default_backup_keep_weekly(),
+            backup_keep_monthly: default_backup_keep_monthly(),
+            update_log_enabled: true,
         }
     }
 }

@@ -1,10 +1,18 @@
+use crate::app_session_id;
+use crate::commands::settings::get_settings;
 use crate::watcher::DbWatcherState;
 use std::path::PathBuf;
 use std::process::Command;
+use std::time::Instant;
 use tauri::{AppHandle, State};
 use yarvis_core::actions::{
     answer_question, create_manual_action, delete_question, list_all_questions,
     purge_old_questions, set_action_status, set_action_things_key, CreateManualActionInput,
+};
+use yarvis_core::activity_log::{
+    default_activity_log_path_for_db, new_event_id, now_utc_millis, prune_activity_log,
+    query_activity_log, record_event_for_db, ActivityLogEvent, ActivityLogQuery,
+    ActivityLogResponse, PruneLogOptions, PruneLogReport,
 };
 use yarvis_core::calendar::{get_event_detail, set_conflict_resolved};
 use yarvis_core::config::{
@@ -22,8 +30,9 @@ use yarvis_core::instructions::{
     ClaudeInstruction, CreateInstructionInput,
 };
 use yarvis_core::maintenance::{
-    backup_db, list_backups, reset_briefing_data, restore_db, BackupEntry, BackupReport,
-    ResetDataReport, RestoreReport,
+    backup_db_with_options, compress_backup, delete_backup, list_backups, reset_briefing_data,
+    restore_db, run_backup_maintenance, BackupEntry, BackupMaintenanceReport, BackupReport,
+    BackupRetentionPolicy, CompressBackupReport, ResetDataReport, RestoreReport,
 };
 use yarvis_core::models::{
     ActionItemPreview, CalendarEventDetail, ConflictRecord, DayOverviewResponse, DbStatus,
@@ -571,23 +580,83 @@ pub fn dashboard_v2_delete_tag(db_path: String, tag_id: i64) -> Result<(), Strin
 #[tauri::command]
 pub fn dashboard_v2_reset_data(db_path: String) -> Result<ResetDataReport, String> {
     let path = resolve_db(&db_path);
+    let started = Instant::now();
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
-    reset_briefing_data(&conn).map_err(|e| e.to_string())
+    let rep = reset_briefing_data(&conn).map_err(|e| e.to_string())?;
+    record_event_for_db(
+        &path,
+        &ActivityLogEvent {
+            id: new_event_id(),
+            ts: now_utc_millis(),
+            session_id: app_session_id().to_string(),
+            source: "app".into(),
+            client: Some("Yarvis.app".into()),
+            kind: "maintenance".into(),
+            name: "reset_briefing_data".into(),
+            category: "system".into(),
+            status: "ok".into(),
+            duration_ms: Some(started.elapsed().as_millis() as u64),
+            summary: Some(format!(
+                "Reset briefing data ({} days, {} actions, {} questions cleared)",
+                rep.days_deleted, rep.actions_deleted, rep.questions_deleted
+            )),
+            args: None,
+            error: None,
+        },
+    );
+    Ok(rep)
 }
 
 #[tauri::command]
 pub fn dashboard_v2_backup_db(
     db_path: String,
     target_path: Option<String>,
+    compress: Option<bool>,
 ) -> Result<BackupReport, String> {
     let path = resolve_db(&db_path);
+    let started = Instant::now();
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     let target = target_path
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(expand_tilde);
-    backup_db(&conn, &path, target.as_deref()).map_err(|e| e.to_string())
+    let want_compress = compress.unwrap_or_else(|| {
+        get_settings()
+            .map(|s| s.backup_compress_new)
+            .unwrap_or(true)
+    });
+    let rep = backup_db_with_options(&conn, &path, target.as_deref(), want_compress)
+        .map_err(|e| e.to_string())?;
+    record_event_for_db(
+        &path,
+        &ActivityLogEvent {
+            id: new_event_id(),
+            ts: now_utc_millis(),
+            session_id: app_session_id().to_string(),
+            source: "app".into(),
+            client: Some("Yarvis.app".into()),
+            kind: "maintenance".into(),
+            name: "backup_db".into(),
+            category: "system".into(),
+            status: "ok".into(),
+            duration_ms: Some(started.elapsed().as_millis() as u64),
+            summary: Some(format!(
+                "Created {} backup ({} bytes, schema v{})",
+                if rep.compressed { "gzip" } else { "raw" },
+                rep.size_bytes,
+                rep.schema_version
+            )),
+            args: Some(serde_json::json!({
+                "backup_path": rep.backup_path,
+                "compressed": rep.compressed,
+                "size_bytes": rep.size_bytes,
+                "uncompressed_size_bytes": rep.uncompressed_size_bytes
+            })),
+            error: None,
+        },
+    );
+    Ok(rep)
 }
 
 #[tauri::command]
@@ -597,12 +666,164 @@ pub fn dashboard_v2_list_backups(db_path: String) -> Result<Vec<BackupEntry>, St
 }
 
 #[tauri::command]
+pub fn dashboard_v2_compress_backup(
+    db_path: String,
+    backup_path: String,
+) -> Result<CompressBackupReport, String> {
+    let path = resolve_db(&db_path);
+    let started = Instant::now();
+    let rep = compress_backup(&backup_path).map_err(|e| e.to_string())?;
+    record_event_for_db(
+        &path,
+        &ActivityLogEvent {
+            id: new_event_id(),
+            ts: now_utc_millis(),
+            session_id: app_session_id().to_string(),
+            source: "app".into(),
+            client: Some("Yarvis.app".into()),
+            kind: "maintenance".into(),
+            name: "compress_backup".into(),
+            category: "system".into(),
+            status: "ok".into(),
+            duration_ms: Some(started.elapsed().as_millis() as u64),
+            summary: Some(format!(
+                "Compressed backup ({} -> {} bytes, saved {} bytes)",
+                rep.size_before_bytes, rep.size_after_bytes, rep.bytes_saved
+            )),
+            args: Some(serde_json::json!({
+                "compressed_path": rep.compressed_path,
+                "bytes_saved": rep.bytes_saved
+            })),
+            error: None,
+        },
+    );
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn dashboard_v2_delete_backup(db_path: String, backup_path: String) -> Result<u64, String> {
+    let path = resolve_db(&db_path);
+    let freed = delete_backup(&path, &backup_path).map_err(|e| e.to_string())?;
+    record_event_for_db(
+        &path,
+        &ActivityLogEvent {
+            id: new_event_id(),
+            ts: now_utc_millis(),
+            session_id: app_session_id().to_string(),
+            source: "app".into(),
+            client: Some("Yarvis.app".into()),
+            kind: "maintenance".into(),
+            name: "delete_backup".into(),
+            category: "system".into(),
+            status: "ok".into(),
+            duration_ms: None,
+            summary: Some(format!("Deleted backup ({freed} bytes freed)")),
+            args: Some(serde_json::json!({ "backup_path": backup_path, "bytes_freed": freed })),
+            error: None,
+        },
+    );
+    Ok(freed)
+}
+
+#[tauri::command]
+pub fn dashboard_v2_backup_maintenance(
+    db_path: String,
+    keep_daily: usize,
+    keep_weekly: usize,
+    keep_monthly: usize,
+    compress_kept: bool,
+    dry_run: bool,
+) -> Result<BackupMaintenanceReport, String> {
+    let path = resolve_db(&db_path);
+    let started = Instant::now();
+    let policy = BackupRetentionPolicy {
+        keep_daily,
+        keep_weekly,
+        keep_monthly,
+        compress_kept,
+    };
+    let rep = run_backup_maintenance(&path, &policy, dry_run).map_err(|e| e.to_string())?;
+    if !dry_run {
+        record_event_for_db(
+            &path,
+            &ActivityLogEvent {
+                id: new_event_id(),
+                ts: now_utc_millis(),
+                session_id: app_session_id().to_string(),
+                source: "app".into(),
+                client: Some("Yarvis.app".into()),
+                kind: "maintenance".into(),
+                name: "backup_maintenance".into(),
+                category: "system".into(),
+                status: "ok".into(),
+                duration_ms: Some(started.elapsed().as_millis() as u64),
+                summary: Some(format!(
+                    "Backup maintenance: compressed {}, deleted {}, kept {} ({} bytes saved)",
+                    rep.compressed_count, rep.deleted_count, rep.kept_count, rep.bytes_saved
+                )),
+                args: Some(serde_json::to_value(&policy).unwrap_or_default()),
+                error: None,
+            },
+        );
+    }
+    Ok(rep)
+}
+
+#[tauri::command]
 pub fn dashboard_v2_restore_db(
     db_path: String,
     backup_path: String,
 ) -> Result<RestoreReport, String> {
     let path = resolve_db(&db_path);
-    restore_db(&path, &backup_path).map_err(|e| e.to_string())
+    let started = Instant::now();
+    let rep = restore_db(&path, &backup_path).map_err(|e| e.to_string())?;
+    record_event_for_db(
+        &path,
+        &ActivityLogEvent {
+            id: new_event_id(),
+            ts: now_utc_millis(),
+            session_id: app_session_id().to_string(),
+            source: "app".into(),
+            client: Some("Yarvis.app".into()),
+            kind: "maintenance".into(),
+            name: "restore_db".into(),
+            category: "system".into(),
+            status: "ok".into(),
+            duration_ms: Some(started.elapsed().as_millis() as u64),
+            summary: Some(format!(
+                "Restored DB from {} (schema v{})",
+                rep.restored_from, rep.schema_version
+            )),
+            args: Some(serde_json::json!({
+                "restored_from": rep.restored_from,
+                "safety_backup_path": rep.safety_backup_path,
+                "schema_version": rep.schema_version,
+                "migrated_steps": rep.migrated_steps
+            })),
+            error: None,
+        },
+    );
+    Ok(rep)
+}
+
+#[tauri::command]
+pub fn activity_log_query(
+    db_path: String,
+    query: Option<ActivityLogQuery>,
+) -> Result<ActivityLogResponse, String> {
+    let path = resolve_db(&db_path);
+    let log_path = default_activity_log_path_for_db(&path);
+    query_activity_log(&log_path, &query.unwrap_or_default()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn activity_log_prune(
+    db_path: String,
+    opts: PruneLogOptions,
+) -> Result<PruneLogReport, String> {
+    let path = resolve_db(&db_path);
+    let log_path = default_activity_log_path_for_db(&path);
+    prune_activity_log(&log_path, &opts).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

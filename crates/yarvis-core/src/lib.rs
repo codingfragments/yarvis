@@ -1,4 +1,5 @@
 pub mod actions;
+pub mod activity_log;
 pub mod bootstrap;
 pub mod calendar;
 pub mod config;

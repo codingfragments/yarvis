@@ -30,7 +30,12 @@ const DEFAULT_SETTINGS: Settings = {
 	calendar_sync_enabled: true,
 	calendar_sync_interval_minutes: 15,
 	home_grid_layout: {},
-	home_shortcuts: []
+	home_shortcuts: [],
+	backup_compress_new: true,
+	backup_keep_daily: 7,
+	backup_keep_weekly: 4,
+	backup_keep_monthly: 6,
+	update_log_enabled: true
 };
 
 let settings = $state<Settings>({ ...DEFAULT_SETTINGS });

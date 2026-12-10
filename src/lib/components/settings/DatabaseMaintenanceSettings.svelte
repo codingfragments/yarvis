@@ -2,13 +2,16 @@
 	import { onMount } from 'svelte';
 	import {
 		AlertTriangle,
+		Archive,
 		ChevronDown,
 		ChevronRight,
 		Database,
 		Download,
 		HardDrive,
 		History,
+		Lock,
 		RotateCcw,
+		Sparkles,
 		Target,
 		Trash2,
 		Upload
@@ -17,7 +20,7 @@
 	import * as v2Service from '$lib/services/dashboardV2';
 	import * as trackerService from '$lib/services/trackers';
 	import { isTauri } from '$lib/services/tauri';
-	import type { BackupEntryV2 } from '$lib/types/dashboardV2';
+	import type { BackupEntryV2, BackupMaintenanceReportV2 } from '$lib/types/dashboardV2';
 	import type {
 		AskTrackerRecord,
 		DbDomainCounts,
@@ -46,8 +49,16 @@
 	let confirmResetBriefings = $state(false);
 	let confirmResetTracker = $state(false);
 	let confirmRestorePath = $state<string | null>(null);
+	let confirmDeletePath = $state<string | null>(null);
+	let compressKeptInMaintenance = $state(true);
+	let maintenancePreview = $state<BackupMaintenanceReportV2 | null>(null);
 	let statusText = $state('');
 	let errorText = $state('');
+
+	const totalBackupBytes = $derived(backups.reduce((sum, b) => sum + b.size_bytes, 0));
+	const uncompressedUnlockedCount = $derived(
+		backups.filter((b) => !b.compressed && !b.locked).length
+	);
 
 	function setStatus(msg: string) {
 		errorText = '';
@@ -96,10 +107,92 @@
 	async function handleCreateBackup() {
 		busy = true;
 		try {
-			const rep = await v2Service.backupDb(dbPath, null);
+			const compress = settings.current.backup_compress_new ?? true;
+			const rep = await v2Service.backupDb(dbPath, null, compress);
+			maintenancePreview = null;
+			await refreshMeta();
+			const sizeDetail =
+				rep.compressed && rep.uncompressed_size_bytes
+					? `${fmtBytes(rep.size_bytes)} gzipped from ${fmtBytes(rep.uncompressed_size_bytes)}`
+					: fmtBytes(rep.size_bytes);
+			setStatus(
+				`Created WAL-safe ${rep.compressed ? 'compressed ' : ''}SQLite backup at ${rep.backup_path} (${sizeDetail}, schema v${rep.schema_version ?? dbMeta?.latest_schema_version ?? '?'}).`
+			);
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleCompressSingle(path: string) {
+		busy = true;
+		try {
+			const rep = await v2Service.compressBackup(dbPath, path);
+			maintenancePreview = null;
 			await refreshMeta();
 			setStatus(
-				`Created WAL-safe full SQLite backup at ${rep.backup_path} (${fmtBytes(rep.size_bytes)}, schema v${rep.schema_version ?? dbMeta?.latest_schema_version ?? '?'}).`
+				`Compressed backup to ${rep.compressed_path} (${fmtBytes(rep.size_before_bytes)} → ${fmtBytes(rep.size_after_bytes)}, saved ${fmtBytes(Math.max(0, rep.bytes_saved))}).`
+			);
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleDeleteSingle(path: string) {
+		busy = true;
+		try {
+			const freed = await v2Service.deleteBackup(dbPath, path);
+			confirmDeletePath = null;
+			maintenancePreview = null;
+			await refreshMeta();
+			setStatus(`Deleted backup (${fmtBytes(freed)} freed).`);
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	function retentionPolicy() {
+		return {
+			keepDaily: Math.max(0, Number(settings.current.backup_keep_daily ?? 7) || 0),
+			keepWeekly: Math.max(0, Number(settings.current.backup_keep_weekly ?? 4) || 0),
+			keepMonthly: Math.max(0, Number(settings.current.backup_keep_monthly ?? 6) || 0),
+			compressKept: compressKeptInMaintenance
+		};
+	}
+
+	async function handlePreviewMaintenance() {
+		busy = true;
+		try {
+			const rep = await v2Service.runBackupMaintenance(dbPath, {
+				...retentionPolicy(),
+				dryRun: true
+			});
+			maintenancePreview = rep;
+			errorText = '';
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			busy = false;
+		}
+	}
+
+	async function handleApplyMaintenance() {
+		busy = true;
+		try {
+			await settings.save();
+			const rep = await v2Service.runBackupMaintenance(dbPath, {
+				...retentionPolicy(),
+				dryRun: false
+			});
+			maintenancePreview = null;
+			await refreshMeta();
+			setStatus(
+				`Backup cleanup complete: compressed ${rep.compressed_count}, deleted ${rep.deleted_count}, kept ${rep.kept_count} (${fmtBytes(Math.max(0, rep.bytes_saved))} reclaimed).`
 			);
 		} catch (e) {
 			setError(String(e));
@@ -325,16 +418,21 @@
 		</div>
 	{/if}
 
-	<!-- 1. Full WAL-Safe SQLite Backup & Restore -->
-	<div class="rounded-lg bg-base-100/50 border border-base-content/10 p-3.5 flex flex-col gap-2.5">
+	<!-- 1. Full WAL-Safe SQLite Backup, Compression & Retention -->
+	<div class="rounded-lg bg-base-100/50 border border-base-content/10 p-3.5 flex flex-col gap-3">
 		<div class="flex items-center justify-between gap-2 flex-wrap">
 			<div>
-				<div class="text-xs font-semibold text-base-content flex items-center gap-1.5">
+				<div class="text-xs font-semibold text-base-content flex items-center gap-1.5 flex-wrap">
 					<HardDrive class="w-3.5 h-3.5 text-info" />
-					<span>Full Database Backup &amp; Forward-Migrating Restore (VACUUM INTO)</span>
+					<span>Full Database Backup, Compression &amp; Retention</span>
+					{#if backups.length > 0}
+						<span class="badge badge-xs badge-ghost font-mono">
+							{backups.length} files · {fmtBytes(totalBackupBytes)}
+						</span>
+					{/if}
 				</div>
 				<p class="text-[11px] text-base-content/55 mt-0.5">
-					Atomically backs up everything — Briefings, Ask Trackers, Watchlist, VIP Slack, Feedback &amp; Claude Instructions. Restore automatically snapshots the live DB first, runs any pending forward migrations, and rebuilds FTS5 search.
+					Atomically backs up everything via <code class="font-mono">VACUUM INTO</code> (gzip <code class="font-mono">.db.gz</code> saves ~68%). Restore accepts both <code class="font-mono">.db</code> and <code class="font-mono">.db.gz</code>, snapshots live data first, runs forward migrations, and rebuilds FTS5.
 				</p>
 			</div>
 			<button
@@ -348,16 +446,190 @@
 			</button>
 		</div>
 
+		<!-- Compression & GFS retention policy controls -->
+		<div class="rounded-md bg-base-200/45 border border-base-content/10 p-2.5 flex flex-col gap-2">
+			<div class="flex items-center justify-between gap-3 flex-wrap">
+				<label class="flex items-center gap-2 text-xs cursor-pointer">
+					<input
+						type="checkbox"
+						class="toggle toggle-xs toggle-primary"
+						checked={settings.current.backup_compress_new ?? true}
+						onchange={(e) => {
+							settings.update({ backup_compress_new: e.currentTarget.checked });
+							void settings.save();
+						}}
+					/>
+					<span class="text-base-content/85">Compress new backups (<code class="font-mono text-[11px]">.db.gz</code>)</span>
+				</label>
+				{#if uncompressedUnlockedCount > 0}
+					<span class="text-[11px] text-info font-mono">
+						{uncompressedUnlockedCount} uncompressed backup{uncompressedUnlockedCount === 1 ? '' : 's'}
+					</span>
+				{/if}
+			</div>
+
+			<div class="flex items-end justify-between gap-2 flex-wrap pt-1.5 border-t border-base-content/10">
+				<div class="flex items-end gap-2.5 flex-wrap">
+					<label class="flex flex-col gap-0.5">
+						<span class="text-[10px] uppercase tracking-wider text-base-content/50">Keep daily</span>
+						<input
+							type="number"
+							min="0"
+							max="365"
+							class="input input-xs input-bordered font-mono w-16"
+							value={settings.current.backup_keep_daily ?? 7}
+							onchange={(e) => {
+								const v = Math.max(0, Number(e.currentTarget.value) || 0);
+								settings.update({ backup_keep_daily: v });
+								maintenancePreview = null;
+							}}
+						/>
+					</label>
+					<label class="flex flex-col gap-0.5">
+						<span class="text-[10px] uppercase tracking-wider text-base-content/50">Keep weekly</span>
+						<input
+							type="number"
+							min="0"
+							max="104"
+							class="input input-xs input-bordered font-mono w-16"
+							value={settings.current.backup_keep_weekly ?? 4}
+							onchange={(e) => {
+								const v = Math.max(0, Number(e.currentTarget.value) || 0);
+								settings.update({ backup_keep_weekly: v });
+								maintenancePreview = null;
+							}}
+						/>
+					</label>
+					<label class="flex flex-col gap-0.5">
+						<span class="text-[10px] uppercase tracking-wider text-base-content/50">Keep monthly</span>
+						<input
+							type="number"
+							min="0"
+							max="60"
+							class="input input-xs input-bordered font-mono w-16"
+							value={settings.current.backup_keep_monthly ?? 6}
+							onchange={(e) => {
+								const v = Math.max(0, Number(e.currentTarget.value) || 0);
+								settings.update({ backup_keep_monthly: v });
+								maintenancePreview = null;
+							}}
+						/>
+					</label>
+					<label class="flex items-center gap-1.5 text-[11px] text-base-content/75 pb-1 cursor-pointer">
+						<input
+							type="checkbox"
+							class="checkbox checkbox-xs checkbox-primary"
+							bind:checked={compressKeptInMaintenance}
+							onchange={() => (maintenancePreview = null)}
+						/>
+						<span>Gzip kept <code class="font-mono">.db</code></span>
+					</label>
+				</div>
+
+				<button
+					type="button"
+					class="btn btn-xs btn-secondary btn-soft gap-1.5"
+					disabled={busy || backups.length === 0}
+					onclick={() => void handlePreviewMaintenance()}
+				>
+					<Sparkles class="w-3 h-3" />
+					<span>Compress &amp; Delete…</span>
+				</button>
+			</div>
+
+			{#if maintenancePreview}
+				<div class="rounded-md bg-base-100/80 border border-secondary/30 p-2.5 flex flex-col gap-2 mt-1">
+					<div class="flex items-center justify-between gap-2 flex-wrap">
+						<div class="text-xs font-medium text-base-content flex items-center gap-1.5 flex-wrap">
+							<span>Dry-Run Plan:</span>
+							<span class="badge badge-xs badge-info badge-soft font-mono">
+								{maintenancePreview.compressed_count} compress
+							</span>
+							<span class="badge badge-xs badge-error badge-soft font-mono">
+								{maintenancePreview.deleted_count} delete
+							</span>
+							<span class="badge badge-xs badge-ghost font-mono">
+								{maintenancePreview.kept_count} keep
+							</span>
+							{#if maintenancePreview.locked_count > 0}
+								<span class="badge badge-xs badge-warning badge-soft font-mono">
+									{maintenancePreview.locked_count} locked
+								</span>
+							{/if}
+							<span class="text-[11px] font-mono text-success">
+								~{fmtBytes(Math.max(0, maintenancePreview.bytes_saved))} saved
+							</span>
+						</div>
+						<div class="flex items-center gap-1.5">
+							<button
+								type="button"
+								class="btn btn-xs btn-warning gap-1"
+								disabled={busy || (maintenancePreview.compressed_count === 0 && maintenancePreview.deleted_count === 0)}
+								onclick={() => void handleApplyMaintenance()}
+							>
+								<Archive class="w-3 h-3" />
+								<span>Apply Compress &amp; Delete</span>
+							</button>
+							<button
+								type="button"
+								class="btn btn-xs btn-ghost"
+								onclick={() => (maintenancePreview = null)}
+							>
+								Cancel
+							</button>
+						</div>
+					</div>
+					{#if maintenancePreview.compressed_count === 0 && maintenancePreview.deleted_count === 0}
+						<p class="text-[11px] text-base-content/55">
+							Nothing to compress or delete under the current daily/weekly/monthly policy.
+						</p>
+					{:else}
+						<div class="flex flex-col gap-1 max-h-40 overflow-y-auto text-[11px]">
+							{#each maintenancePreview.items as item (item.path)}
+								<div class="flex items-center justify-between gap-2 px-2 py-1 rounded bg-base-200/50">
+									<div class="flex items-center gap-1.5 min-w-0">
+										<span
+											class="badge badge-xs font-mono shrink-0 {item.action === 'delete'
+												? 'badge-error'
+												: item.action === 'compress'
+													? 'badge-info'
+													: 'badge-ghost'}"
+										>
+											{item.action}
+										</span>
+										<span class="font-mono truncate text-base-content/85">{item.filename}</span>
+									</div>
+									<div class="flex items-center gap-1.5 shrink-0 font-mono text-[10px] text-base-content/50">
+										<span>{item.reasons.join(', ')}</span>
+										<span>· {fmtBytes(item.size_bytes)}</span>
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+			{/if}
+		</div>
+
 		{#if backups.length > 0}
-			<div class="flex flex-col gap-1.5 max-h-48 overflow-y-auto">
+			<div class="flex flex-col gap-1.5 max-h-60 overflow-y-auto">
 				{#each backups as b (b.path)}
-					{@const latestV = dbMeta?.latest_schema_version ?? 14}
+					{@const latestV = dbMeta?.latest_schema_version ?? 15}
 					{@const tooNew = b.schema_version != null && b.schema_version > latestV}
 					{@const willMigrate = b.schema_version != null && b.schema_version < latestV}
 					<div class="rounded-md bg-base-200/60 border border-base-content/10 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs">
 						<div class="min-w-0">
 							<div class="flex items-center gap-1.5 flex-wrap">
 								<span class="font-mono text-base-content/90 truncate">{b.filename}</span>
+								{#if b.compressed}
+									<span class="badge badge-xs badge-info badge-soft font-mono">gz</span>
+								{/if}
+								{#if b.locked}
+									<span class="badge badge-xs badge-warning badge-soft font-mono gap-0.5">
+										<Lock class="w-2.5 h-2.5" />
+										locked
+									</span>
+								{/if}
 								{#if b.schema_version != null}
 									<span
 										class="badge badge-xs font-mono {tooNew
@@ -376,8 +648,8 @@
 								{#if tooNew}· requires newer Yarvis{/if}
 							</div>
 						</div>
-						{#if confirmRestorePath === b.path}
-							<div class="flex items-center gap-1 shrink-0">
+						<div class="flex items-center gap-1 shrink-0">
+							{#if confirmRestorePath === b.path}
 								<button
 									type="button"
 									class="btn btn-xs btn-warning"
@@ -393,18 +665,63 @@
 								>
 									Cancel
 								</button>
-							</div>
-						{:else}
-							<button
-								type="button"
-								class="btn btn-xs btn-ghost border border-base-content/10 gap-1 shrink-0"
-								disabled={busy || tooNew}
-								onclick={() => (confirmRestorePath = b.path)}
-							>
-								<RotateCcw class="w-3 h-3" />
-								<span>Restore</span>
-							</button>
-						{/if}
+							{:else if confirmDeletePath === b.path}
+								<button
+									type="button"
+									class="btn btn-xs btn-error"
+									disabled={busy}
+									onclick={() => void handleDeleteSingle(b.path)}
+								>
+									Confirm Delete
+								</button>
+								<button
+									type="button"
+									class="btn btn-xs btn-ghost"
+									onclick={() => (confirmDeletePath = null)}
+								>
+									Cancel
+								</button>
+							{:else}
+								{#if !b.compressed && !b.locked}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost border border-base-content/10 gap-1"
+										title="Compress to .db.gz"
+										disabled={busy}
+										onclick={() => void handleCompressSingle(b.path)}
+									>
+										<Archive class="w-3 h-3" />
+										<span>Gzip</span>
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn btn-xs btn-ghost border border-base-content/10 gap-1"
+									disabled={busy || tooNew}
+									onclick={() => {
+										confirmDeletePath = null;
+										confirmRestorePath = b.path;
+									}}
+								>
+									<RotateCcw class="w-3 h-3" />
+									<span>Restore</span>
+								</button>
+								{#if !b.locked}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-error/75 hover:text-error px-1.5"
+										title="Delete backup"
+										disabled={busy}
+										onclick={() => {
+											confirmRestorePath = null;
+											confirmDeletePath = b.path;
+										}}
+									>
+										<Trash2 class="w-3 h-3" />
+									</button>
+								{/if}
+							{/if}
+						</div>
 					</div>
 				{/each}
 			</div>
