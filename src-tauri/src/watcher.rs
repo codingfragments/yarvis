@@ -1,3 +1,4 @@
+use crate::app_session_id;
 use crate::commands::settings::get_settings;
 use notify::{Config, Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use rusqlite::{Connection, OpenFlags};
@@ -11,6 +12,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
+use yarvis_core::activity_log::{
+    new_event_id, now_utc_millis, record_event_for_db, ActivityLogEvent,
+};
 use yarvis_core::db::open_and_migrate;
 use yarvis_core::notifications::{collect_and_mark_new_notifications, NotificationPrefs};
 use yarvis_core::time::now_utc;
@@ -259,6 +263,24 @@ impl DbWatcherState {
                     db_path: db_path_str.clone(),
                     detected_at: now_utc(),
                 };
+                record_event_for_db(
+                    &db_path_for_thread,
+                    &ActivityLogEvent {
+                        id: new_event_id(),
+                        ts: now_utc_millis(),
+                        session_id: app_session_id().to_string(),
+                        source: "wal_watcher".into(),
+                        client: Some("Yarvis.app".into()),
+                        kind: "db_change".into(),
+                        name: "sqlite_wal_commit".into(),
+                        category: "sync".into(),
+                        status: "ok".into(),
+                        duration_ms: None,
+                        summary: Some("External SQLite WAL write detected — refreshed UI".into()),
+                        args: Some(serde_json::json!({ "db_path": db_path_str })),
+                        error: None,
+                    },
+                );
                 let _ = app.emit("dashboard:updated", payload);
                 dispatch_new_notifications(&app, &db_path_for_thread);
                 // Re-sample after dispatch_new_notifications in case it wrote to notified_events
