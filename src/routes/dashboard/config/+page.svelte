@@ -124,13 +124,16 @@
 		email: '',
 		role: '',
 		company: '',
-		timezone: ''
+		timezone: '',
+		slack_user_id: ''
 	});
 	let schedule = $state<BriefingScheduleConfigV2>({
 		morning_generation_time: '07:00',
 		intraday_updates: true,
 		email_lookback_hours: 24,
 		slack_lookback_hours: 24,
+		vip_slack_lookback_days: 4,
+		slack_carryover_max_days: 14,
 		intelligence_lookback_days: 3
 	});
 	let personalKwText = $state('');
@@ -140,6 +143,25 @@
 	let newEmailPat = $state('');
 	let newEmailCat = $state('automated');
 	let intelCategories = $state<IntelSearchCategoryConfigV2[]>([]);
+
+	const effectiveVipSlackHours = $derived(
+		Math.max(
+			Math.min(30, Math.max(1, schedule.vip_slack_lookback_days || 4)) * 24,
+			Math.min(2160, Math.max(1, schedule.slack_lookback_hours || 24))
+		)
+	);
+	const effectiveCarryoverHours = $derived(
+		Math.max(
+			Math.min(90, Math.max(1, schedule.slack_carryover_max_days || 14)) * 24,
+			effectiveVipSlackHours
+		)
+	);
+	const vipExpanded = $derived(
+		effectiveVipSlackHours > Math.min(30, Math.max(1, schedule.vip_slack_lookback_days || 4)) * 24
+	);
+	const carryoverExpanded = $derived(
+		effectiveCarryoverHours > Math.min(90, Math.max(1, schedule.slack_carryover_max_days || 14)) * 24
+	);
 
 	function slugify(raw: string): string {
 		return raw
@@ -157,8 +179,12 @@
 	}
 
 	function syncRulesFromConfig(c: HarnessConfigV2) {
-		userProfile = { ...c.user_profile };
-		schedule = { ...c.briefing_schedule };
+		userProfile = { ...c.user_profile, slack_user_id: c.user_profile.slack_user_id ?? '' };
+		schedule = {
+			...c.briefing_schedule,
+			vip_slack_lookback_days: c.briefing_schedule.vip_slack_lookback_days ?? 4,
+			slack_carryover_max_days: c.briefing_schedule.slack_carryover_max_days ?? 14
+		};
 		personalKwText = c.calendar_classification.personal_block_keywords.join('\n');
 		extDomainsText = c.calendar_classification.external_indicator_domains.join('\n');
 		hiPriAttendeesText = c.calendar_classification.high_priority_attendees.join('\n');
@@ -1433,7 +1459,7 @@
 				<h2 class="text-xs uppercase tracking-wider font-semibold text-base-content/55">
 					User Profile &amp; Lookback Windows
 				</h2>
-				<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+				<div class="grid grid-cols-1 sm:grid-cols-4 gap-3">
 					<label class="flex flex-col gap-1">
 						<span class="text-xs text-base-content/75">Name</span>
 						<input type="text" class="input input-xs input-bordered" bind:value={userProfile.name} />
@@ -1445,6 +1471,15 @@
 					<label class="flex flex-col gap-1">
 						<span class="text-xs text-base-content/75">Role</span>
 						<input type="text" class="input input-xs input-bordered" bind:value={userProfile.role} />
+					</label>
+					<label class="flex flex-col gap-1">
+						<span class="text-xs text-base-content/75">Slack User ID</span>
+						<input
+							type="text"
+							class="input input-xs input-bordered font-mono"
+							placeholder="U01234567"
+							bind:value={userProfile.slack_user_id}
+						/>
 					</label>
 				</div>
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-base-content/10">
@@ -1503,6 +1538,77 @@
 								aria-label="Slack lookback hours"
 							/>
 							<span class="font-mono text-[11px] text-base-content/45">h</span>
+						</div>
+					</div>
+
+					<!-- VIP / Deal Slack rolling lookback -->
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-base-content/80">VIP / Deal Slack lookback</span>
+							<span class="font-mono text-[11px] text-primary">
+								{fmtHoursSpan(effectiveVipSlackHours)} · since {cutoffDateForHours(effectiveVipSlackHours)}{#if vipExpanded} (expanded to match Slack){/if}
+							</span>
+						</div>
+						<div class="flex items-center gap-2">
+							<input
+								type="range"
+								min="1"
+								max="14"
+								step="1"
+								class="range range-xs range-primary flex-1"
+								value={Math.min(14, Math.max(1, schedule.vip_slack_lookback_days))}
+								oninput={(e) => {
+									const v = Number(e.currentTarget.value);
+									schedule.vip_slack_lookback_days = v;
+									if (schedule.slack_carryover_max_days < v) {
+										schedule.slack_carryover_max_days = v;
+									}
+								}}
+							/>
+							<input
+								type="number"
+								min="1"
+								max="30"
+								class="input input-xs input-bordered font-mono w-20 text-xs"
+								bind:value={schedule.vip_slack_lookback_days}
+								onchange={() => {
+									if (schedule.slack_carryover_max_days < schedule.vip_slack_lookback_days) {
+										schedule.slack_carryover_max_days = schedule.vip_slack_lookback_days;
+									}
+								}}
+								aria-label="VIP Slack lookback days"
+							/>
+							<span class="font-mono text-[11px] text-base-content/45">d</span>
+						</div>
+					</div>
+
+					<!-- Unanswered & Saved Slack carryover cap -->
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between text-xs">
+							<span class="font-medium text-base-content/80">Slack unanswered / saved cap</span>
+							<span class="font-mono text-[11px] text-primary">
+								{fmtHoursSpan(effectiveCarryoverHours)} · since {cutoffDateForHours(effectiveCarryoverHours)}{#if carryoverExpanded} (expanded to match VIP/Slack){/if}
+							</span>
+						</div>
+						<div class="flex items-center gap-2">
+							<input
+								type="range"
+								min="3"
+								max="30"
+								step="1"
+								class="range range-xs range-primary flex-1"
+								value={Math.min(30, Math.max(3, schedule.slack_carryover_max_days))}
+								oninput={(e) => (schedule.slack_carryover_max_days = Number(e.currentTarget.value))}
+							/>
+							<input
+								type="number"
+								min="1"
+								max="90"
+								class="input input-xs input-bordered font-mono w-20 text-xs"
+								bind:value={schedule.slack_carryover_max_days}
+								aria-label="Slack carryover max days"
+							/>
+							<span class="font-mono text-[11px] text-base-content/45">d</span>
 						</div>
 					</div>
 

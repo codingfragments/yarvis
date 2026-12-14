@@ -174,11 +174,13 @@ pub fn collect_and_mark_new_notifications(
             });
         }
 
-        // Critical Slack DMs
+        // Critical Slack DMs (only fresh 'recent' unresolved DMs trigger push notifications)
         let mut stmt = conn.prepare(
             "SELECT sd.id, sd.sender, sd.summary
              FROM slack_dms sd
              WHERE sd.date >= ?1
+               AND sd.resolved_at IS NULL
+               AND sd.bucket = 'recent'
                AND sd.urgency = 'critical'
                AND NOT EXISTS (
                    SELECT 1 FROM notified_events ne
@@ -205,12 +207,14 @@ pub fn collect_and_mark_new_notifications(
             });
         }
 
-        // Critical / VIP Slack channel messages
+        // Critical / VIP Slack channel messages (only fresh 'recent' unresolved messages notify)
         let mut stmt = conn.prepare(
             "SELECT sm.id, sc.channel_name, sm.author, sm.summary
              FROM slack_messages sm
              JOIN slack_channels sc ON sc.id = sm.channel_id
              WHERE sc.date >= ?1
+               AND sm.resolved_at IS NULL
+               AND sm.bucket = 'recent'
                AND (
                    sm.urgency = 'critical'
                    OR sc.activity_level = 'urgent'
@@ -379,6 +383,7 @@ mod tests {
                 summary: "Call moved up 30 minutes".into(),
                 action_needed: None,
                 urgency: Some("critical".into()),
+                bucket: None,
                 link_url: None,
                 posted_at: now_utc(),
                 tags: None,

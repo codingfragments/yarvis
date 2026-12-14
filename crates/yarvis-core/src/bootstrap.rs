@@ -24,11 +24,33 @@ pub struct SlackChannelCacheInput {
 pub struct CompactLookbackWindows {
     pub email_since: String,
     pub slack_since: String,
+    pub vip_slack_since: String,
+    pub slack_carryover_since: String,
     pub intel_since: String,
     pub full_email_since: String,
     pub full_slack_since: String,
+    pub vip_slack_lookback_days: u32,
+    pub slack_carryover_max_days: u32,
+    pub effective_vip_slack_hours: u32,
+    pub effective_carryover_hours: u32,
     pub clamped: bool,
     pub clamp_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactOpenSlackCarryover {
+    /// "message" | "dm"
+    pub kind: String,
+    pub id: i64,
+    pub channel_name: Option<String>,
+    pub resolved_channel_id: Option<String>,
+    /// `external_ts` for channel messages, `external_id` for DMs
+    pub external_key: String,
+    pub sender_or_author: String,
+    /// "unanswered" | "saved"
+    pub bucket: String,
+    pub posted_at: String,
+    pub link_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -87,6 +109,9 @@ pub struct RunBootstrap {
     pub intel_search_categories: Vec<serde_json::Value>,
     pub vip_slack_channels: Vec<CompactVipChannel>,
     pub slack_channel_cache: HashMap<String, String>,
+    /// Currently open `unanswered` and `saved` Slack carryovers on today's dashboard
+    /// so incremental hourly update runs can reconcile items answered/unsaved in Slack.
+    pub open_slack_carryovers: Vec<CompactOpenSlackCarryover>,
     pub due_topics: Vec<CompactDueTopic>,
     pub quiet_not_due_topics: Vec<String>,
     pub valid_tags: Vec<String>,
@@ -182,6 +207,29 @@ pub fn load_slack_channel_cache(conn: &Connection) -> Result<HashMap<String, Str
     Ok(map)
 }
 
+/// Extract a Slack DM/MPIM conversation or user ID (`D...`, `G...`, `C...`, `U...`) from either
+/// canonical `external_id` (`dm:<conv_id>:<ts>`) or a Slack permalink (`.../archives/<conv_id>/...`).
+fn extract_dm_conversation_id(external_id: &str, link_url: Option<&str>) -> Option<String> {
+    let is_slack_id = |s: &str| {
+        s.len() >= 8
+            && matches!(s.as_bytes().first(), Some(b'D' | b'G' | b'C' | b'U'))
+            && s.bytes().all(|b| b.is_ascii_alphanumeric())
+    };
+    let parts: Vec<&str> = external_id.trim().split(':').collect();
+    if parts.len() >= 3 && matches!(parts[0], "dm" | "s") && is_slack_id(parts[1]) {
+        return Some(parts[1].to_string());
+    }
+    if let Some(url) = link_url {
+        if let Some(after) = url.split("/archives/").nth(1) {
+            let seg = after.split('/').next().unwrap_or("").trim();
+            if is_slack_id(seg) {
+                return Some(seg.to_string());
+            }
+        }
+    }
+    None
+}
+
 fn parse_utc_rfc3339(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(raw)
         .ok()
@@ -273,8 +321,20 @@ pub fn get_run_bootstrap(
     };
 
     let now = Utc::now();
-    let full_email_dt = now - Duration::hours(i64::from(cfg.briefing_schedule.email_lookback_hours.max(1)));
-    let full_slack_dt = now - Duration::hours(i64::from(cfg.briefing_schedule.slack_lookback_hours.max(1)));
+    let email_hours = cfg.briefing_schedule.email_lookback_hours.max(1);
+    let slack_hours = cfg.briefing_schedule.slack_lookback_hours.clamp(1, 2160);
+    let vip_slack_days = cfg.briefing_schedule.vip_slack_lookback_days.clamp(1, 30);
+    let carryover_max_days = cfg
+        .briefing_schedule
+        .slack_carryover_max_days
+        .clamp(vip_slack_days, 90);
+    let effective_vip_slack_hours = (vip_slack_days * 24).max(slack_hours);
+    let effective_carryover_hours = (carryover_max_days * 24).max(effective_vip_slack_hours);
+
+    let full_email_dt = now - Duration::hours(i64::from(email_hours));
+    let full_slack_dt = now - Duration::hours(i64::from(slack_hours));
+    let vip_slack_dt = now - Duration::hours(i64::from(effective_vip_slack_hours));
+    let slack_carryover_dt = now - Duration::hours(i64::from(effective_carryover_hours));
     let intel_dt = now - Duration::days(i64::from(cfg.briefing_schedule.intelligence_lookback_days.max(1)));
 
     // Latest completed/partial run (for update window) and latest completed morning run (for weekday clamp)
@@ -347,9 +407,15 @@ pub fn get_run_bootstrap(
     let lookback_windows = CompactLookbackWindows {
         email_since: email_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         slack_since: slack_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        vip_slack_since: vip_slack_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        slack_carryover_since: slack_carryover_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         intel_since: intel_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         full_email_since: full_email_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         full_slack_since: full_slack_dt.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        vip_slack_lookback_days: vip_slack_days,
+        slack_carryover_max_days: carryover_max_days,
+        effective_vip_slack_hours,
+        effective_carryover_hours,
         clamped,
         clamp_reason,
     };
@@ -471,13 +537,100 @@ pub fn get_run_bootstrap(
         )
         .unwrap_or(0);
 
+    // Open Slack carryovers on today's dashboard (`unanswered` / `saved`, unresolved)
+    // so incremental update runs can surgically re-check only open items.
+    let mut open_slack_carryovers: Vec<CompactOpenSlackCarryover> = Vec::new();
+    {
+        let mut stmt = conn.prepare(
+            "SELECT sm.id, sc.channel_name, sm.external_ts, sm.author, sm.bucket, sm.posted_at, COALESCE(sm.link_url, sc.link_url)
+             FROM slack_messages sm
+             JOIN slack_channels sc ON sc.id = sm.channel_id
+             WHERE sc.date = ?1
+               AND sm.bucket IN ('unanswered', 'saved')
+               AND sm.resolved_at IS NULL
+             ORDER BY sm.posted_at DESC, sm.id DESC",
+        )?;
+        for row in stmt
+            .query_map(params![today], |r| {
+                let ch_name: String = r.get(1)?;
+                let resolved_cid = slack_cache
+                    .get(&normalize_channel_name(&ch_name))
+                    .cloned()
+                    .or_else(|| {
+                        vip_slack_channels
+                            .iter()
+                            .find(|v| {
+                                normalize_channel_name(&v.matcher_value)
+                                    == normalize_channel_name(&ch_name)
+                            })
+                            .and_then(|v| v.resolved_channel_id.clone())
+                    });
+                Ok(CompactOpenSlackCarryover {
+                    kind: "message".to_string(),
+                    id: r.get(0)?,
+                    channel_name: Some(ch_name),
+                    resolved_channel_id: resolved_cid,
+                    external_key: r.get(2)?,
+                    sender_or_author: r.get(3)?,
+                    bucket: r.get(4)?,
+                    posted_at: r.get(5)?,
+                    link_url: r.get(6)?,
+                })
+            })?
+            .flatten()
+        {
+            open_slack_carryovers.push(row);
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, external_id, sender, bucket, posted_at, link_url
+             FROM slack_dms
+             WHERE date = ?1
+               AND bucket IN ('unanswered', 'saved')
+               AND resolved_at IS NULL
+             ORDER BY posted_at DESC, id DESC",
+        )?;
+        for row in stmt
+            .query_map(params![today], |r| {
+                let ext_id: String = r.get(1)?;
+                let link_url: Option<String> = r.get(5)?;
+                let resolved_cid = extract_dm_conversation_id(&ext_id, link_url.as_deref());
+                Ok(CompactOpenSlackCarryover {
+                    kind: "dm".to_string(),
+                    id: r.get(0)?,
+                    channel_name: None,
+                    resolved_channel_id: resolved_cid,
+                    external_key: ext_id,
+                    sender_or_author: r.get(2)?,
+                    bucket: r.get(3)?,
+                    posted_at: r.get(4)?,
+                    link_url,
+                })
+            })?
+            .flatten()
+        {
+            open_slack_carryovers.push(row);
+        }
+    }
+
     let high_vip = vip_slack_channels
         .iter()
         .filter(|v| v.priority == "critical" || v.priority == "high")
         .count();
     let norm_vip = vip_slack_channels.len().saturating_sub(high_vip);
+    let eff_vip_days_str = if effective_vip_slack_hours % 24 == 0 {
+        format!("{}d", effective_vip_slack_hours / 24)
+    } else {
+        format!("{}h", effective_vip_slack_hours)
+    };
+    let eff_carry_days_str = if effective_carryover_hours % 24 == 0 {
+        format!("{}d", effective_carryover_hours / 24)
+    } else {
+        format!("{}h", effective_carryover_hours)
+    };
     let config_fingerprint = format!(
-        "{} watchlist ({} deals, {} projects, {} topics; {} due now), {} VIP Slack ({} high, {} normal), lookbacks {}h email / {}h Slack / {}d intel",
+        "{} watchlist ({} deals, {} projects, {} topics; {} due now), {} VIP Slack ({} high, {} normal), lookbacks {}h email / {}h Slack ({} VIP, {} carryover) / {}d intel",
         cfg.watchlist.len(),
         deal_count,
         project_count,
@@ -486,8 +639,10 @@ pub fn get_run_bootstrap(
         vip_slack_channels.len(),
         high_vip,
         norm_vip,
-        cfg.briefing_schedule.email_lookback_hours,
-        cfg.briefing_schedule.slack_lookback_hours,
+        email_hours,
+        slack_hours,
+        eff_vip_days_str,
+        eff_carry_days_str,
         cfg.briefing_schedule.intelligence_lookback_days
     );
 
@@ -508,6 +663,7 @@ pub fn get_run_bootstrap(
             .collect(),
         vip_slack_channels,
         slack_channel_cache: slack_cache,
+        open_slack_carryovers,
         due_topics,
         quiet_not_due_topics,
         valid_tags,
@@ -860,5 +1016,769 @@ mod tests {
         assert_eq!(rep.keep[1].reason, "new_reply");
         assert_eq!(rep.keep[1].prev_at.as_deref(), Some("2026-12-07T08:40:00Z"));
         assert_eq!(rep.keep[2].reason, "unknown_timestamp");
+    }
+
+    #[test]
+    fn slack_carryover_buckets_bootstrap_reconciliation_and_notifications() {
+        use crate::notifications::{collect_and_mark_new_notifications, NotificationPrefs};
+        use crate::queries::get_day_overview;
+        use crate::search::search_fts;
+        use crate::streams::{
+            reconcile_slack_carryovers, upsert_slack_channel, upsert_slack_dm,
+            ReconcileSlackCarryoversInput, SlackMessageKeyInput, UpsertSlackChannelInput,
+            UpsertSlackDmInput, UpsertSlackMessageInput,
+        };
+        use crate::tags::{upsert_tag, UpsertTagInput};
+
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+        let deal_tag = upsert_tag(
+            &conn,
+            &UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "acme".into(),
+                label: "Acme".into(),
+                color: None,
+                pinned: None,
+                metadata_json: None,
+            },
+        )
+        .unwrap();
+        let today = today_utc_date();
+        let today_naive = NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap();
+        let days_ago = |d: i64, hm: &str| {
+            format!(
+                "{}T{}:00Z",
+                (today_naive - Duration::days(d)).format("%Y-%m-%d"),
+                hm
+            )
+        };
+        let date = today.as_str();
+
+        // 1. Seed a VIP channel with all 4 buckets (incl. same-day saved)
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: date.into(),
+                channel_name: "#deal-acme".into(),
+                activity_level: Some("busy".into()),
+                summary: Some("Acme diligence thread".into()),
+                message_count: None,
+                link_url: None,
+                tags: Some(vec!["deal:acme".into()]),
+                messages: Some(vec![
+                    UpsertSlackMessageInput {
+                        external_ts: "1700001.0001".into(),
+                        author: "Alice".into(),
+                        summary: "Fresh update today".into(),
+                        urgency: Some("critical".into()),
+                        bucket: Some("recent".into()),
+                        link_url: None,
+                        posted_at: days_ago(0, "08:00"),
+                        tags: None,
+                    },
+                    UpsertSlackMessageInput {
+                        external_ts: "1700001.0002".into(),
+                        author: "Bob".into(),
+                        summary: "Rolling FYI from 3 days ago".into(),
+                        urgency: Some("critical".into()),
+                        bucket: Some("rolling".into()),
+                        link_url: None,
+                        posted_at: days_ago(3, "14:00"),
+                        tags: None,
+                    },
+                    UpsertSlackMessageInput {
+                        external_ts: "1700001.0003".into(),
+                        author: "Carol".into(),
+                        summary: "Unanswered diligence question from 4 days ago".into(),
+                        urgency: Some("high".into()),
+                        bucket: Some("unanswered".into()),
+                        link_url: None,
+                        posted_at: days_ago(4, "11:00"),
+                        tags: None,
+                    },
+                    UpsertSlackMessageInput {
+                        external_ts: "1700001.0004".into(),
+                        author: "Dan".into(),
+                        summary: "Saved term sheet link from 5 days ago".into(),
+                        urgency: Some("normal".into()),
+                        bucket: Some("saved".into()),
+                        link_url: None,
+                        posted_at: days_ago(5, "16:00"),
+                        tags: None,
+                    },
+                    UpsertSlackMessageInput {
+                        external_ts: "1700001.0005".into(),
+                        author: "Eve".into(),
+                        summary: "Saved message posted today".into(),
+                        urgency: Some("normal".into()),
+                        bucket: Some("saved".into()),
+                        link_url: None,
+                        posted_at: days_ago(0, "09:00"),
+                        tags: None,
+                    },
+                ]),
+            },
+        )
+        .unwrap();
+
+        // Carryover-only channel with 1 older unanswered message
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: date.into(),
+                channel_name: "#quiet-deal".into(),
+                activity_level: Some("normal".into()),
+                summary: Some("Pending question".into()),
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700002.0001".into(),
+                    author: "Frank".into(),
+                    summary: "Did you review the memo?".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("unanswered".into()),
+                    link_url: None,
+                    posted_at: days_ago(3, "10:00"),
+                    tags: None,
+                }]),
+            },
+        )
+        .unwrap();
+
+        // DMs: older unanswered + today saved
+        upsert_slack_dm(
+            &conn,
+            &UpsertSlackDmInput {
+                date: date.into(),
+                external_id: "dm-old-unanswered".into(),
+                sender: "Grace".into(),
+                summary: "Can we sync on pricing?".into(),
+                action_needed: Some("Reply to Grace".into()),
+                urgency: Some("critical".into()),
+                bucket: Some("unanswered".into()),
+                link_url: None,
+                posted_at: days_ago(3, "15:00"),
+                tags: None,
+            },
+        )
+        .unwrap();
+        upsert_slack_dm(
+            &conn,
+            &UpsertSlackDmInput {
+                date: date.into(),
+                external_id: "dm-today-saved".into(),
+                sender: "Heidi".into(),
+                summary: "Deck link for afternoon call".into(),
+                action_needed: None,
+                urgency: Some("normal".into()),
+                bucket: Some("saved".into()),
+                link_url: None,
+                posted_at: days_ago(0, "09:15"),
+                tags: None,
+            },
+        )
+        .unwrap();
+
+        // Routine rolling re-upsert must NOT downgrade saved/unanswered buckets
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: date.into(),
+                channel_name: "#deal-acme".into(),
+                activity_level: Some("busy".into()),
+                summary: None,
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700001.0004".into(),
+                    author: "Dan".into(),
+                    summary: "Saved term sheet link from 5 days ago".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("rolling".into()),
+                    link_url: None,
+                    posted_at: days_ago(5, "16:00"),
+                    tags: None,
+                }]),
+            },
+        )
+        .unwrap();
+
+        // 2. Bootstrap exposes tiered windows + exactly 6 open carryovers (no recent/rolling)
+        let docs_dir = std::env::temp_dir();
+        let boot = get_run_bootstrap(&conn, &docs_dir, Some(date), Some("UTC"), None).unwrap();
+        assert!(boot.lookback_windows.vip_slack_since <= boot.lookback_windows.full_slack_since);
+        assert!(boot.lookback_windows.slack_carryover_since <= boot.lookback_windows.vip_slack_since);
+        assert_eq!(boot.open_slack_carryovers.len(), 6);
+        assert!(boot
+            .open_slack_carryovers
+            .iter()
+            .all(|c| c.bucket == "unanswered" || c.bucket == "saved"));
+
+        // Notifications only fire for 'recent' unresolved critical messages/DMs (not rolling/unanswered!)
+        let prefs = NotificationPrefs {
+            enabled: true,
+            notify_vip_messages: true,
+            notify_critical_actions: false,
+            notify_conflicts: false,
+        };
+        let alerts = collect_and_mark_new_notifications(&conn, &prefs).unwrap();
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].body.contains("Fresh update today"));
+
+        // 3. Hourly update reconciliation:
+        //    - Carol (4d ago) + Frank (3d ago) + Grace DM (3d ago) answered in Slack
+        //    - All saved items unsaved in Slack (empty active_saved snapshot)
+        let rep = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: date.into(),
+                tz: Some("UTC".into()),
+                resolved_messages: vec![
+                    SlackMessageKeyInput {
+                        channel_name: "deal-acme".into(), // without leading '#'
+                        external_ts: "1700001.0003".into(),
+                    },
+                    SlackMessageKeyInput {
+                        channel_name: "#quiet-deal".into(),
+                        external_ts: "1700002.0001".into(),
+                    },
+                ],
+                resolved_dm_external_ids: vec!["dm-old-unanswered".into()],
+                active_saved_messages: Some(vec![]),
+                active_saved_dm_external_ids: Some(vec![]),
+            },
+        )
+        .unwrap();
+        assert_eq!(rep.resolved_messages, 3); // Carol, Dan, Frank (all posted before date)
+        assert_eq!(rep.demoted_today_messages, 1); // Eve (posted today -> demoted to 'recent')
+        assert_eq!(rep.resolved_dms, 1); // Grace (posted before date)
+        assert_eq!(rep.demoted_today_dms, 1); // Heidi (posted today -> demoted to 'recent')
+        assert_eq!(rep.updated_channels, 2);
+
+        // Notifications MUST NOT fire for same-day items demoted to 'recent' after reconciliation!
+        let alerts_after = collect_and_mark_new_notifications(&conn, &prefs).unwrap();
+        assert!(alerts_after.is_empty());
+
+        // 4. Verify DayOverview + open_slack_carryovers + FTS
+        let ov = get_day_overview(&conn, Some(date), &[]).unwrap().unwrap();
+        let acme = ov
+            .slack_channels
+            .iter()
+            .find(|c| c.channel_name == "#deal-acme")
+            .unwrap();
+        assert_eq!(acme.message_count, 3); // Alice (recent), Bob (rolling), Eve (demoted to recent)
+        assert_eq!(acme.messages.len(), 3);
+        let eve = acme
+            .messages
+            .iter()
+            .find(|m| m.external_ts == "1700001.0005")
+            .unwrap();
+        assert_eq!(eve.bucket, "recent");
+
+        let quiet = ov
+            .slack_channels
+            .iter()
+            .find(|c| c.channel_name == "#quiet-deal")
+            .unwrap();
+        assert_eq!(quiet.message_count, 0);
+        assert_eq!(quiet.activity_level, "quiet");
+        assert!(quiet.messages.is_empty());
+
+        // Tag filter still matches #deal-acme via channel tag
+        let ov_tagged = get_day_overview(&conn, Some(date), &[deal_tag.id])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ov_tagged.slack_channels.len(), 1);
+        assert_eq!(ov_tagged.slack_channels[0].channel_name, "#deal-acme");
+
+        assert_eq!(ov.slack_dms.len(), 1);
+        assert_eq!(ov.slack_dms[0].sender, "Heidi");
+        assert_eq!(ov.slack_dms[0].bucket, "recent");
+
+        // Resolved items gone from FTS
+        let hits = search_fts(&conn, "diligence question", None, 10).unwrap();
+        assert!(hits.is_empty());
+
+        // Subsequent rolling sweep must NOT resurrect already-resolved Carol message
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: date.into(),
+                channel_name: "#deal-acme".into(),
+                activity_level: Some("busy".into()),
+                summary: None,
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700001.0003".into(),
+                    author: "Carol".into(),
+                    summary: "Unanswered diligence question from 4 days ago".into(),
+                    urgency: Some("high".into()),
+                    bucket: Some("rolling".into()),
+                    link_url: None,
+                    posted_at: days_ago(4, "11:00"),
+                    tags: None,
+                }]),
+            },
+        )
+        .unwrap();
+        let ov2 = get_day_overview(&conn, Some(date), &[]).unwrap().unwrap();
+        let acme2 = ov2
+            .slack_channels
+            .iter()
+            .find(|c| c.channel_name == "#deal-acme")
+            .unwrap();
+        assert!(!acme2
+            .messages
+            .iter()
+            .any(|m| m.external_ts == "1700001.0003"));
+
+        let boot_after = get_run_bootstrap(&conn, &docs_dir, Some(date), Some("UTC"), None).unwrap();
+        assert!(boot_after.open_slack_carryovers.is_empty());
+    }
+
+    #[test]
+    fn slack_reconcile_edge_cases_tz_saved_precedence_reopen_counts_tags_fts_and_wal() {
+        use crate::db::open_and_migrate;
+        use crate::notifications::{collect_and_mark_new_notifications, NotificationPrefs};
+        use crate::queries::{get_day_overview, get_related_context};
+        use crate::search::{rebuild_search_index, search_fts};
+        use crate::streams::{
+            reconcile_slack_carryovers, upsert_slack_channel, upsert_slack_dm,
+            ReconcileSlackCarryoversInput, SlackMessageKeyInput, UpsertSlackChannelInput,
+            UpsertSlackDmInput, UpsertSlackMessageInput,
+        };
+        use crate::tags::{list_tags, upsert_tag, UpsertTagInput};
+
+        let conn = open_memory_db().unwrap();
+        migrate(&conn).unwrap();
+
+        // 1. Timezone-aware reconciliation:
+        //    - Europe/Berlin (UTC+1): 2026-12-07T23:30:00Z is Dec 8 local -> DEMOTE (not resolve)
+        //    - America/Los_Angeles (UTC-8): 2026-12-08T05:30:00Z is Dec 7 local -> RESOLVE (not demote)
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-08".into(),
+                channel_name: "deal-tz".into(), // no leading '#' -> canonicalized to '#deal-tz'
+                activity_level: Some("busy".into()),
+                summary: Some("TZ test".into()),
+                message_count: Some(37), // explicit channel count with sparse highlights
+                link_url: None,
+                tags: None,
+                messages: Some(vec![
+                    UpsertSlackMessageInput {
+                        external_ts: "1700.berlin".into(),
+                        author: "Lukas".into(),
+                        summary: "Berlin late-night message".into(),
+                        urgency: Some("critical".into()),
+                        bucket: Some("unanswered".into()),
+                        link_url: None,
+                        posted_at: "2026-12-07T23:30:00Z".into(),
+                        tags: None,
+                    },
+                    UpsertSlackMessageInput {
+                        external_ts: "1700.la".into(),
+                        author: "Maya".into(),
+                        summary: "LA evening message".into(),
+                        urgency: Some("high".into()),
+                        bucket: Some("unanswered".into()),
+                        link_url: None,
+                        posted_at: "2026-12-08T05:30:00Z".into(),
+                        tags: None,
+                    },
+                ]),
+            },
+        )
+        .unwrap();
+
+        // Upserting with '#deal-tz' reuses the same channel row (no duplicate channel)
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-08".into(),
+                channel_name: "#deal-tz".into(),
+                activity_level: Some("busy".into()),
+                summary: None,
+                message_count: Some(37),
+                link_url: None,
+                tags: None,
+                messages: None,
+            },
+        )
+        .unwrap();
+        let ch_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM slack_channels WHERE date = '2026-12-08'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(ch_count, 1);
+
+        // Reconcile Berlin message in Europe/Berlin -> demoted (same local day)
+        let rep_berlin = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: "2026-12-08".into(),
+                tz: Some("Europe/Berlin".into()),
+                resolved_messages: vec![SlackMessageKeyInput {
+                    channel_name: "#deal-tz".into(),
+                    external_ts: "1700.berlin".into(),
+                }],
+                resolved_dm_external_ids: vec![],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep_berlin.demoted_today_messages, 1);
+        assert_eq!(rep_berlin.resolved_messages, 0);
+
+        // Reconcile LA message in America/Los_Angeles -> resolved (prior local day) & explicit count decremented 37 -> 36, stays busy!
+        let rep_la = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: "2026-12-08".into(),
+                tz: Some("America/Los_Angeles".into()),
+                resolved_messages: vec![SlackMessageKeyInput {
+                    channel_name: "#deal-tz".into(),
+                    external_ts: "1700.la".into(),
+                }],
+                resolved_dm_external_ids: vec![],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(rep_la.resolved_messages, 1);
+        assert_eq!(rep_la.demoted_today_messages, 0);
+
+        let ov = get_day_overview(&conn, Some("2026-12-08"), &[])
+            .unwrap()
+            .unwrap();
+        assert_eq!(ov.slack_channels[0].message_count, 36);
+        assert_eq!(ov.slack_channels[0].activity_level, "busy");
+
+        // 2. Omitted vs malformed vs conflicting saved snapshot + canonical DM conversation ID extraction + reopen
+        let tag_zen = upsert_tag(
+            &conn,
+            &UpsertTagInput {
+                namespace: "deal".into(),
+                slug: "zen".into(),
+                label: "Zen".into(),
+                color: None,
+                pinned: None,
+                metadata_json: None,
+            },
+        )
+        .unwrap();
+        let today = today_utc_date();
+        let today_naive = NaiveDate::parse_from_str(&today, "%Y-%m-%d").unwrap();
+        let old_ts = format!("{}T10:00:00Z", (today_naive - Duration::days(3)).format("%Y-%m-%d"));
+        let today_ts = format!("{}T09:00:00Z", today);
+
+        upsert_slack_dm(
+            &conn,
+            &UpsertSlackDmInput {
+                date: today.clone(),
+                external_id: "dm:D09998888:1700555.0001".into(),
+                sender: "Nora".into(),
+                summary: "Saved AND replied DM".into(),
+                action_needed: None,
+                urgency: Some("critical".into()),
+                bucket: Some("saved".into()),
+                link_url: None,
+                posted_at: old_ts.clone(),
+                tags: Some(vec!["deal:zen".into()]),
+            },
+        )
+        .unwrap();
+        upsert_slack_dm(
+            &conn,
+            &UpsertSlackDmInput {
+                date: today.clone(),
+                external_id: "dm:D09998888:1700555.0002".into(),
+                sender: "Owen".into(),
+                summary: "Today critical DM to be demoted".into(),
+                action_needed: None,
+                urgency: Some("critical".into()),
+                bucket: Some("unanswered".into()),
+                link_url: None,
+                posted_at: today_ts,
+                tags: None,
+            },
+        )
+        .unwrap();
+
+        // Canonical DM external_id auto-populates resolved_channel_id in bootstrap!
+        let docs_dir = std::env::temp_dir();
+        let boot = get_run_bootstrap(&conn, &docs_dir, Some(&today), Some("UTC"), None).unwrap();
+        let nora_co = boot
+            .open_slack_carryovers
+            .iter()
+            .find(|c| c.external_key == "dm:D09998888:1700555.0001")
+            .unwrap();
+        assert_eq!(nora_co.resolved_channel_id.as_deref(), Some("D09998888"));
+
+        // Malformed empty key in active_saved_dm_external_ids is REJECTED
+        let bad_snap = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: today.clone(),
+                tz: Some("UTC".into()),
+                resolved_messages: vec![],
+                resolved_dm_external_ids: vec![],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: Some(vec!["   ".into()]),
+            },
+        );
+        assert!(bad_snap.is_err());
+
+        // Confirmed active saved DM survives explicit resolved_dm_external_ids; omitted snapshot preserves saves
+        let rep_keep = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: today.clone(),
+                tz: Some("UTC".into()),
+                resolved_messages: vec![],
+                resolved_dm_external_ids: vec![
+                    "dm:D09998888:1700555.0001".into(), // saved -> must survive!
+                    "dm:D09998888:1700555.0002".into(), // today unanswered -> demoted + notified suppressed
+                ],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: Some(vec!["dm:D09998888:1700555.0001".into()]),
+            },
+        )
+        .unwrap();
+        assert_eq!(rep_keep.resolved_dms, 0);
+        assert_eq!(rep_keep.demoted_today_dms, 1);
+
+        // Demoted critical DM MUST NOT trigger a push notification!
+        let prefs = NotificationPrefs {
+            enabled: true,
+            notify_vip_messages: true,
+            notify_critical_actions: false,
+            notify_conflicts: false,
+        };
+        let alerts = collect_and_mark_new_notifications(&conn, &prefs).unwrap();
+        assert!(alerts.is_empty());
+
+        // Unsave Nora's DM -> resolves it, removes from tag day_item_count and FTS rebuild!
+        let rep_unsave = reconcile_slack_carryovers(
+            &conn,
+            &ReconcileSlackCarryoversInput {
+                date: today.clone(),
+                tz: Some("UTC".into()),
+                resolved_messages: vec![],
+                resolved_dm_external_ids: vec![],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: Some(vec![]),
+            },
+        )
+        .unwrap();
+        assert_eq!(rep_unsave.resolved_dms, 1);
+
+        let tags_after = list_tags(&conn, Some(&today), None, false).unwrap();
+        let zen_tag_row = tags_after.iter().find(|t| t.id == tag_zen.id).unwrap();
+        assert_eq!(zen_tag_row.day_item_count, 0);
+
+        rebuild_search_index(&conn).unwrap();
+        assert!(search_fts(&conn, "Saved AND replied DM", None, 10)
+            .unwrap()
+            .is_empty());
+
+        // Reopen resolved saved DM explicitly as 'unanswered' -> bucket becomes 'unanswered' (NOT stale 'saved')!
+        let reopened = upsert_slack_dm(
+            &conn,
+            &UpsertSlackDmInput {
+                date: today.clone(),
+                external_id: "dm:D09998888:1700555.0001".into(),
+                sender: "Nora".into(),
+                summary: "Saved AND replied DM".into(),
+                action_needed: None,
+                urgency: Some("high".into()),
+                bucket: Some("unanswered".into()),
+                link_url: None,
+                posted_at: old_ts,
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(reopened.bucket, "unanswered");
+        let ov_reopen = get_day_overview(&conn, Some(&today), &[]).unwrap().unwrap();
+        let nora_ov = ov_reopen
+            .slack_dms
+            .iter()
+            .find(|d| d.sender == "Nora")
+            .unwrap();
+        assert_eq!(nora_ov.bucket, "unanswered");
+
+        // 3. Related-context dedup happens AFTER relevance matching and excludes prior-day self copy
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-07".into(),
+                channel_name: "#deal-rel".into(),
+                activity_level: Some("normal".into()),
+                summary: Some("Rel".into()),
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700.self".into(),
+                    author: "Sam".into(),
+                    summary: "Carried message about zen".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("recent".into()),
+                    link_url: None,
+                    posted_at: "2026-12-07T08:00:00Z".into(),
+                    tags: Some(vec!["deal:zen".into()]),
+                }]),
+            },
+        )
+        .unwrap();
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-07".into(),
+                channel_name: "#eng-updates".into(),
+                activity_level: Some("normal".into()),
+                summary: Some("Eng".into()),
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700.other".into(),
+                    author: "Kim".into(),
+                    summary: "Yesterday tagged copy".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("recent".into()),
+                    link_url: None,
+                    posted_at: "2026-12-07T09:00:00Z".into(),
+                    tags: Some(vec!["deal:zen".into()]),
+                }]),
+            },
+        )
+        .unwrap();
+        let today_ch = upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-08".into(),
+                channel_name: "#deal-rel".into(),
+                activity_level: Some("normal".into()),
+                summary: Some("Rel".into()),
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700.self".into(),
+                    author: "Sam".into(),
+                    summary: "Carried message about zen".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("unanswered".into()),
+                    link_url: None,
+                    posted_at: "2026-12-07T08:00:00Z".into(),
+                    tags: Some(vec!["deal:zen".into()]),
+                }]),
+            },
+        )
+        .unwrap();
+        // Today's copy in #eng-updates has NO tag and no matching keyword — must NOT block yesterday's tagged copy!
+        upsert_slack_channel(
+            &conn,
+            &UpsertSlackChannelInput {
+                date: "2026-12-08".into(),
+                channel_name: "#eng-updates".into(),
+                activity_level: Some("normal".into()),
+                summary: Some("Eng".into()),
+                message_count: None,
+                link_url: None,
+                tags: None,
+                messages: Some(vec![UpsertSlackMessageInput {
+                    external_ts: "1700.other".into(),
+                    author: "Kim".into(),
+                    summary: "Today untagged copy".into(),
+                    urgency: Some("normal".into()),
+                    bucket: Some("rolling".into()),
+                    link_url: None,
+                    posted_at: "2026-12-07T09:00:00Z".into(),
+                    tags: None,
+                }]),
+            },
+        )
+        .unwrap();
+        let self_msg_id = today_ch
+            .messages
+            .iter()
+            .find(|m| m.external_ts == "1700.self")
+            .unwrap()
+            .id;
+        let rel = get_related_context(&conn, "slack_message", self_msg_id).unwrap();
+        // Yesterday's copy of 1700.self is excluded, while yesterday's tagged 1700.other IS included!
+        assert!(!rel
+            .related_slack_messages
+            .iter()
+            .any(|r| r.summary.contains("Carried message about zen")));
+        assert!(rel
+            .related_slack_messages
+            .iter()
+            .any(|r| r.summary.contains("Yesterday tagged copy")));
+
+        // 4. Two-connection WAL contention test (BEGIN IMMEDIATE prevents SQLITE_BUSY_SNAPSHOT)
+        let tmp_dir = tempfile::tempdir().unwrap();
+        let wal_db = tmp_dir.path().join("wal-reconcile.db");
+        let c1 = open_and_migrate(&wal_db).unwrap();
+        let c2 = open_and_migrate(&wal_db).unwrap();
+        upsert_slack_dm(
+            &c1,
+            &UpsertSlackDmInput {
+                date: "2026-12-08".into(),
+                external_id: "dm:D00011122:1700.1".into(),
+                sender: "Lee".into(),
+                summary: "WAL test".into(),
+                action_needed: None,
+                urgency: Some("normal".into()),
+                bucket: Some("unanswered".into()),
+                link_url: None,
+                posted_at: "2026-12-05T10:00:00Z".into(),
+                tags: None,
+            },
+        )
+        .unwrap();
+        // Concurrent write on c2 while c1 reconciles sequentially in WAL mode succeeds cleanly
+        upsert_slack_dm(
+            &c2,
+            &UpsertSlackDmInput {
+                date: "2026-12-08".into(),
+                external_id: "dm:D00011122:1700.2".into(),
+                sender: "Pat".into(),
+                summary: "Other writer".into(),
+                action_needed: None,
+                urgency: Some("normal".into()),
+                bucket: Some("recent".into()),
+                link_url: None,
+                posted_at: "2026-12-08T10:00:00Z".into(),
+                tags: None,
+            },
+        )
+        .unwrap();
+        let wal_rep = reconcile_slack_carryovers(
+            &c1,
+            &ReconcileSlackCarryoversInput {
+                date: "2026-12-08".into(),
+                tz: Some("UTC".into()),
+                resolved_messages: vec![],
+                resolved_dm_external_ids: vec!["dm:D00011122:1700.1".into()],
+                active_saved_messages: None,
+                active_saved_dm_external_ids: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(wal_rep.resolved_dms, 1);
     }
 }

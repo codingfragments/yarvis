@@ -164,6 +164,44 @@ async function fetchTopicDetail(topicId: number, silent = false) {
 }
 
 export function getDashboardV2Store() {
+	function reconcileInspectedSlack() {
+		const cur = inspectedSlack;
+		if (!cur) return;
+		if (!overview) {
+			inspectedSlack = null;
+			if (rightRailMode === 'slack') rightRailMode = 'actions';
+			return;
+		}
+		if (cur.kind === 'dm') {
+			const fresh = overview.slack_dms.find((d) => d.id === cur.dm.id);
+			if (fresh) {
+				inspectedSlack = { kind: 'dm', dm: fresh };
+			} else {
+				inspectedSlack = null;
+				if (rightRailMode === 'slack') rightRailMode = 'actions';
+			}
+			return;
+		}
+		if (cur.kind === 'channel') {
+			const fresh = overview.slack_channels.find((c) => c.id === cur.channel.id);
+			if (fresh) {
+				inspectedSlack = { kind: 'channel', channel: fresh };
+			} else {
+				inspectedSlack = null;
+				if (rightRailMode === 'slack') rightRailMode = 'actions';
+			}
+			return;
+		}
+		const freshCh = overview.slack_channels.find((c) => c.id === cur.channel.id);
+		const freshMsg = freshCh?.messages.find((m) => m.id === cur.message.id);
+		if (freshCh && freshMsg) {
+			inspectedSlack = { kind: 'message', channel: freshCh, message: freshMsg };
+		} else {
+			inspectedSlack = null;
+			if (rightRailMode === 'slack') rightRailMode = 'actions';
+		}
+	}
+
 	return {
 		get status() {
 			return status;
@@ -609,6 +647,7 @@ export function getDashboardV2Store() {
 				if (selectedTopicId !== null && rightRailMode === 'topic') {
 					void fetchTopicDetail(selectedTopicId, true);
 				}
+				reconcileInspectedSlack();
 			} catch (e) {
 				error = String(e);
 			} finally {
@@ -643,6 +682,7 @@ export function getDashboardV2Store() {
 				if (selectedTopicId !== null && rightRailMode === 'topic') {
 					await fetchTopicDetail(selectedTopicId, true);
 				}
+				reconcileInspectedSlack();
 			} catch (e) {
 				error = String(e);
 			}

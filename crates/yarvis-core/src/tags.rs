@@ -509,9 +509,9 @@ pub fn list_tags(
             UNION ALL
             SELECT 'slack_message', m.id FROM slack_messages m
                 JOIN slack_channels c ON c.id = m.channel_id
-                WHERE c.date = ?1
+                WHERE c.date = ?1 AND m.resolved_at IS NULL
             UNION ALL
-            SELECT 'slack_dm', id FROM slack_dms WHERE date = ?1
+            SELECT 'slack_dm', id FROM slack_dms WHERE date = ?1 AND resolved_at IS NULL
             UNION ALL
             SELECT 'intel_item', id FROM intel_items WHERE date = ?1
             UNION ALL

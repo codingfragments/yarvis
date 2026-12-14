@@ -12,7 +12,7 @@
 		Square,
 		UserRound
 	} from 'lucide-svelte';
-	import { formatUtcTime } from '$lib/dashboard/timezone';
+	import { formatUtcTime, formatUtcTimeWithAge } from '$lib/dashboard/timezone';
 	import { openUrl } from '$lib/services/tauri';
 	import { openActionSource, resolveActionSource } from '$lib/dashboard/actionSource';
 	import type {
@@ -31,6 +31,7 @@
 		error: string | null;
 		selectedTagIds: number[];
 		displayZone: string;
+		briefingDate?: string | null;
 		onToggleTag: (id: number) => void;
 		onInspectEvent: (eventId: number) => void;
 		onInspectTopic: (topicId: number) => void;
@@ -46,6 +47,7 @@
 		error,
 		selectedTagIds,
 		displayZone,
+		briefingDate = null,
 		onToggleTag,
 		onInspectEvent,
 		onInspectTopic,
@@ -178,15 +180,27 @@
 		</div>
 
 		{#if selection.kind === 'message'}
-			<div class="text-xs text-base-content/60 flex items-center gap-2">
+			<div class="text-xs text-base-content/60 flex items-center gap-2 flex-wrap">
 				<span class="font-medium text-base-content/85">{selection.message.author}</span>
+				{#if selection.message.bucket === 'unanswered'}
+					<span class="badge badge-xs badge-warning badge-soft font-mono">Unanswered</span>
+				{:else if selection.message.bucket === 'saved'}
+					<span class="badge badge-xs badge-secondary badge-soft font-mono">Saved</span>
+				{:else if selection.message.bucket === 'rolling'}
+					<span class="badge badge-xs badge-ghost font-mono text-base-content/55">Earlier</span>
+				{/if}
 				<span class="font-mono text-[11px] text-base-content/45">
-					· {formatUtcTime(selection.message.posted_at, displayZone)}
+					· {formatUtcTimeWithAge(selection.message.posted_at, displayZone, briefingDate)}
 				</span>
 			</div>
 		{:else if selection.kind === 'dm'}
-			<div class="text-[11px] font-mono text-base-content/45">
-				{formatUtcTime(selection.dm.posted_at, displayZone)} · urgency: {selection.dm.urgency}
+			<div class="text-[11px] font-mono text-base-content/45 flex items-center gap-2 flex-wrap">
+				<span>{formatUtcTimeWithAge(selection.dm.posted_at, displayZone, briefingDate)} · urgency: {selection.dm.urgency}</span>
+				{#if selection.dm.bucket === 'unanswered'}
+					<span class="badge badge-xs badge-warning badge-soft font-mono">Unanswered</span>
+				{:else if selection.dm.bucket === 'saved'}
+					<span class="badge badge-xs badge-secondary badge-soft font-mono">Saved</span>
+				{/if}
 			</div>
 		{:else}
 			<div class="text-[11px] font-mono text-base-content/45">
@@ -241,7 +255,7 @@
 								<span class="font-medium text-base-content/90">{m.author}</span>
 								<div class="flex items-center gap-1.5">
 									<span class="font-mono text-[11px] text-base-content/45">
-										{formatUtcTime(m.posted_at, displayZone)}
+										{formatUtcTimeWithAge(m.posted_at, displayZone, briefingDate)}
 									</span>
 									{#if mUrl}
 										<button

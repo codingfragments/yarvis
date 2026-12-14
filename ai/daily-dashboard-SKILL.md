@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.19.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. per-item `pending_instructions[]` and `formatting_guidelines`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.20.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. tiered Slack lookbacks, `open_slack_carryovers[]`, `pending_instructions[]`, and `formatting_guidelines`), 3-layer Slack sweep (recent + VIP rolling + unanswered/saved carryovers with hourly `reconcile_slack_carryovers`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.19, `yarvis mcp`)
+# daily-dashboard Skill (v2.20, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -25,7 +25,7 @@ Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite
 | `tz={IANA_TZ}` | detected local TZ, else `user_profile.timezone` | Timezone override when traveling. |
 
 Announce startup concisely:
-> Running daily-dashboard v2.18. Run type: [morning | update]. Date: [YYYY-MM-DD]
+> Running daily-dashboard v2.20. Run type: [morning | update]. Date: [YYYY-MM-DD]
 
 ---
 
@@ -40,7 +40,7 @@ Announce startup concisely:
 ## Phase 0 & Phase 1: Single-Call Bootstrap + Instant Local Calendar Sync + Start Run
 
 1. Call **`get_run_bootstrap(date, tz, force_run_type?)`** as your FIRST startup read.
-   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), **`formatting_guidelines`** (binding Yarvis UI/Markdown rules for sidebar vs card vs `.md` surfaces), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile`.
+   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (`slack_since`, `vip_slack_since`, `slack_carryover_since`, `email_since`, with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, **`open_slack_carryovers[]`** (today's active `unanswered`/`saved` Slack items to reconcile on update runs), `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), **`formatting_guidelines`** (binding Yarvis UI/Markdown rules for sidebar vs card vs `.md` surfaces), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile` (incl. `slack_user_id`).
    - Hard stop: if `get_run_bootstrap` fails or returns 0 watchlist items and 0 VIP channels, stop and report it (`finish_briefing_run` with `status: "failed"`).
    - **Formatting contract (Mandatory on every run):** Treat `bootstrap.formatting_guidelines` as active session memory rules for all writes (full reference: `yarvis://docs/formatting-guidelines`). Pass `bootstrap.formatting_guidelines` verbatim into every subagent prompt so every writer formats for Yarvis's 380px Right Rail (`prior_recap` as reverse-chronological bold-dated bullets, bold lead-ins on `talking_points`/`bullets`, max 2-col tables in sidebar fields, no `#`/`##` headings in sidebar fields).
 2. Call `start_briefing_run(date, run_type, summary)` and keep `run_id`.
@@ -80,7 +80,7 @@ Spawn in parallel right after `sync_calendar_gws` completes:
      - For every meeting in `sync_calendar_gws.brief_matches.matched_events[]`, link its real evergreen `company-brief/` / `people-brief/` `doc_ids` via `upsert_deep_brief(subject_type, subject_name, summary, doc_ids, event_id)` grounded in `top_excerpt` (or `read_local_document`).
      - For **every** external company or candidate in `unmatched_external_events[]`, call **`upsert_deep_brief(..., date, event_id, summary, quick_brief_markdown)`** with a **grounded** 1-page quick brief incorporating **internal Slack/Gmail intro, deck & `#corpdev-backroom` history FIRST**, plus public web info (marking only genuinely unfound facts as `[unverified]`). `yarvis mcp` atomically writes `~/.yarvis/docs/briefs/<date>-<type>-<slug>.md` (`ownership: managed`), indexes it in FTS5, and attaches it straight to Yarvis's Event Inspector!
 - **Subagent 2 (Gmail Pre-Collected Triage, `model: sonnet`):** Call **`fetch_gmail_delta_gws(since: bootstrap.lookback_windows.email_since, max_threads: 25)`** in 1 call! Rust already filtered out noise, skipped unchanged threads, preserved `new` and `new_reply` threads, fetched ONLY the latest message per thread (zero oversized failures!), and stripped HTML & quoted chains. Summarize and classify directly into **`upsert_email_items_batch`** + **`upsert_actions_batch`**! *(Fallback to Gmail MCP `search_threads` + `filter_candidates` + `get_thread`/`get_message` only if `fetch_gmail_delta_gws` errors.)*
-- **Subagent 3 (Slack Tiered Sweep + DMs, `model: sonnet`):** Jump straight to `slack_read_channel(channel_id)` using cached IDs from `bootstrap.vip_slack_channels` / `slack_channel_cache`, persist any newly discovered IDs via `cache_slack_channels`, sweep Tier 1 + active Tier 2 + DMs, commit via `upsert_slack_channels_batch`, `upsert_slack_dm`, and `upsert_actions_batch`. Return meeting-relevant Slack updates as `pending_event_updates[]` (`date`, `event_title_hint`, `title`, `summary`, `link_url`) in your receipt.
+- **Subagent 3 (Slack 3-Layer Sweep + DMs, `model: sonnet`):** Jump straight to `slack_read_channel(channel_id, response_format: "detailed")` using cached IDs from `bootstrap.vip_slack_channels` / `slack_channel_cache`, persist newly discovered IDs via `cache_slack_channels`, sweep all 3 layers (Layer 1: `normal` since `slack_since` as `bucket: "recent"`, `critical`/`high` VIP & active deal channels since `vip_slack_since` with older items as `bucket: "rolling"`; Layer 2: unanswered DMs/`@mentions`/asks back to `slack_carryover_since` where the user has neither replied nor reacted as `bucket: "unanswered"`; Layer 3: `is:saved` / `is:todos` back to `slack_carryover_since` as `bucket: "saved"`), and commit via `upsert_slack_channels_batch`, `upsert_slack_dm`, and `upsert_actions_batch`. Return meeting-relevant Slack updates as `pending_event_updates[]` (`date`, `event_title_hint`, `title`, `summary`, `link_url`) in your receipt.
 - **Subagent 4a (Active Deal Topics, default/opus) + Subagent 4b (Project/Topic Watchlist & Daily Intel, default/opus):**
   - 4a checks **BOTH Slack AND Gmail** (using `fetch_gmail_delta_gws` with deal `extra_queries` or Gmail search, plus Granola if connected) for every `due_topics` item with `kind == "deal"`, then calls `upsert_topic_update`. Never call Calendar `search_events`.
   - 4b MUST update **every** non-deal topic in `bootstrap.due_topics[]`, including due `weekly` topics (such as `code-review` and `corpdev-weekly`), via `upsert_topic_update` (even if `signal_level: "quiet"`), and commit all daily intel in one `upsert_intel_items_batch`.
@@ -88,7 +88,7 @@ Spawn in parallel right after `sync_calendar_gws` completes:
 ### Update Run Fan-Out (2 Mandatory Parallel Subagents, `model: sonnet`)
 Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both subagents in parallel:
 - **Subagent A (Gmail Delta + Brief Relink):** Call `fetch_gmail_delta_gws(since: bootstrap.lookback_windows.email_since)` -> if `kept_count > 0`, commit via `upsert_email_items_batch` + `upsert_actions_batch`; relink any newly matched `brief_matches` via `upsert_deep_brief`.
-- **Subagent B (Tier 1 Slack + DMs + Breaking Topics):** Read Tier 1 Slack channels (using cached IDs!) + DMs since `slack_since` -> `upsert_slack_channels_batch`, `upsert_slack_dm`, return `pending_event_updates[]` in receipt + `upsert_topic_update` for `every_run` topics or breaking deal signals.
+- **Subagent B (Tier 1 Slack + Carryover Reconciliation + Breaking Topics):** Read Tier 1 Slack channels (using cached IDs!) + DMs since `slack_since` (`bucket: "recent"`), paginate `is:saved` / `is:todos` completely (omit `active_saved_*` if truncated/errored!), and check only the open `unanswered` items in `bootstrap.open_slack_carryovers[]` (using `resolved_channel_id` + `external_key`) for a reply or reaction from the user -> `upsert_slack_channels_batch`, `upsert_slack_dm` (canonical `dm:<conv_id>:<ts>`), **`reconcile_slack_carryovers(date, tz: bootstrap.active_timezone, ...)`**, return `pending_event_updates[]` in receipt + `upsert_topic_update` for `every_run` topics or breaking deal signals.
 
 ---
 
@@ -106,11 +106,25 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 - Classify every kept thread into `act_today` or `fyi`, preserve `received_at` verbatim so future reply checks stay accurate, and commit in 1 call via `upsert_email_items_batch` (plus follow-up commitments via `upsert_actions_batch`, always passing the thread's `link_url` as `source_url` and `"Gmail"` or sender context as `source_label`).
 - Fallback path (only if `fetch_gmail_delta_gws` fails): Gmail `search_threads` -> `filter_candidates(kind: "email", ...)` -> `get_thread` (with `search_messages` -> `get_message` fallback on oversized threads).
 
-### 3. Slack
-- Use cached `resolved_channel_id`s first (zero redundant `slack_search_channels` calls!). Persist any newly resolved IDs via `cache_slack_channels`.
-- Tier 1 (100% direct read, morning and update): all active watchlist channels, all `critical`/`high` VIP channels, and DMs/group DMs (`is:dm`, `is:mpim`, plus high-priority attendees and active deals).
-- Tier 2 (`normal` thematic channels, morning runs): read in parallel batches; 0-message channels count as verified quiet.
-- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include required `external_ts`, `author`, `summary`, `posted_at` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm` (always pass the real Slack DM permalink as `link_url` when available!), follow-ups via `upsert_actions_batch` (always pass the originating Slack message/channel permalink as `source_url` and `#channel` or `Slack DM` as `source_label`, or doc URL + label for doc tasks!), and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
+### 3. Slack (3-Layer Sweep + Hourly Reconciliation)
+- Use cached `resolved_channel_id`s first (zero redundant `slack_search_channels` calls!). Persist any newly resolved IDs via `cache_slack_channels`. Use `bootstrap.user_profile.slack_user_id` (falling back to one `slack_search_users` lookup on `user_profile.email` if empty) to detect whether the user has replied or reacted.
+- **Layer 1 — Tiered Channel Lookback:**
+  - **Tier 1 (`critical`/`high` VIP + active deal/watchlist channels):** On morning runs, read back to `lookback_windows.vip_slack_since` (`response_format: "detailed"`); tag messages at/after `slack_since` with `bucket: "recent"` and older messages in `[vip_slack_since, slack_since)` with `bucket: "rolling"`. On update runs, read incrementally since `slack_since` (`bucket: "recent"`).
+  - **Tier 2 (`normal` thematic channels, morning runs):** Read since `slack_since` (`bucket: "recent"`) in parallel batches; 0-message channels count as verified quiet.
+- **Layer 2 — Unanswered Items (up to `lookback_windows.slack_carryover_since`):**
+  - On morning runs, check DMs/group DMs (`is:dm`, `is:mpim`), direct `@mentions` (`<@slack_user_id>`), and direct asks in Tier 1 channels back to `slack_carryover_since`.
+  - Surface older messages with **`bucket: "unanswered"`** ONLY when the user has **neither replied** (posted after the message in that DM or in the thread) **nor reacted** with any emoji (`response_format: "detailed"` includes reactions and thread info).
+- **Layer 3 — Native Slack Saved / Later (`is:saved` / `is:todos`):**
+  - Run `slack_search_public_and_private` with `filters: "is:saved"` (and `is:todos` when supported) bounded by `slack_carryover_since`, **paginating via `next_cursor` until exhausted**, and write kept items with **`bucket: "saved"`**.
+- **Canonical DM Identity Contract (Mandatory):**
+  - Always use **`dm:<conv_id>:<message_ts>`** (e.g. `dm:D01234567:1733645123.000100`, using the immutable Slack DM/MPIM conversation ID or user ID + message `ts`) as `external_id` on `upsert_slack_dm`, and always pass the real Slack DM permalink as `link_url`.
+- **Hourly `update` Reconciliation (`reconcile_slack_carryovers`):**
+  - Pass **`tz: bootstrap.active_timezone`** so logical-date comparisons match the user's local day (not UTC).
+  - Paginate `is:saved` (and `is:todos` when supported) to completion before supplying `active_saved_messages` / `active_saved_dm_external_ids`. **Omit** an `active_saved_*` snapshot (do NOT pass a partial list or `[]`) if search errored, hit result caps, or pagination was incomplete, and log a warning — omitted means "unknown / preserve existing saves", while `[]` means "confirmed zero saved items".
+  - For each open `unanswered` entry in `bootstrap.open_slack_carryovers[]`, jump straight to `resolved_channel_id` (both channels and canonical DMs) to check whether the user replied (in DM or thread) or added a reaction; reuse `external_key` verbatim in `resolved_dm_external_ids` and `{ channel_name, external_ts: external_key }` in `resolved_messages`. Confirmed `active_saved_*` bookmarks always survive reply/reaction resolution.
+  - If a previously `saved` direct ask was unsaved in Slack AND still has no reply/reaction from the user, re-upsert it with `bucket: "unanswered"` right after `reconcile_slack_carryovers` so it reopens cleanly as `unanswered`.
+  - Call **`reconcile_slack_carryovers(date, tz: bootstrap.active_timezone, ...)`** once; older carryovers disappear live via WAL, same-day ones demote cleanly to `recent` (without re-firing notifications), and normal `recent` messages are never pruned.
+- Commit active channels in 1 call via `upsert_slack_channels_batch` (always include `external_ts`, `author`, `summary`, `posted_at`, and `bucket` on each nested `messages[]` item!), notable DMs via `upsert_slack_dm` (canonical `dm:<conv_id>:<ts>`, `bucket`, and Slack permalink `link_url`), follow-ups via `upsert_actions_batch` (always pass the originating Slack message/channel permalink as `source_url` and `#channel` or `Slack DM` as `source_label`, or doc URL + label for doc tasks!), and return meeting-relevant Slack items as `pending_event_updates[]` in your receipt.
 
 ### 4. Watchlist Topics & Daily Intel
 - Process **EVERY** topic in `bootstrap.due_topics[]` (do not skip due `weekly` topics like `code-review` or `corpdev-weekly`!). Deal topics (4a) MUST check BOTH Slack and Gmail (plus Granola if connected). Never call Calendar `search_events`.
@@ -126,7 +140,7 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 3. Verify all 6 gate checks:
    - Calendar Today + Tomorrow synced (`sync_calendar_gws`), conflicts clustered, preps auto-linked, deep briefs linked?
    - Gmail delta fetched (`fetch_gmail_delta_gws`), all kept `new`/`new_reply` threads triaged & written?
-   - Slack Tier 1 + DMs + active Tier 2 read (using cached IDs), written with nested `messages[]`, and `attach_event_updates_batch` applied?
+   - Slack coverage verified for run type (Morning: Tier 1 VIP rolling + Tier 2 recent + unanswered + fully paginated `is:saved`; Update: incremental Tier 1 + DMs + `reconcile_slack_carryovers(date, tz)` with incomplete-snapshot warnings if any), written with nested `messages[]` + `bucket`, and `attach_event_updates_batch` applied?
    - All `due_topics[]` updated (with Slack + Gmail checked for deals) & intel written on morning runs?
    - Open actions, answered questions, and `bootstrap.pending_instructions[]` processed (`mark_instruction_applied` called)?
 4. Close honestly with `finish_briefing_run(run_id, status, summary)` (`completed` | `partial` | `failed`).

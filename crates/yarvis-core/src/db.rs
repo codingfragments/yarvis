@@ -129,9 +129,16 @@ pub const MIGRATIONS: &[MigrationSpec] = &[
         summary: "Add optional source_url and source_label columns on action_items for direct task source links",
         sql: include_str!("../migrations/0015_action_source_links.sql"),
     },
+    MigrationSpec {
+        version: 16,
+        name: "0016_slack_carryover_buckets",
+        domain: "dashboard",
+        summary: "Add bucket ('recent'|'rolling'|'unanswered'|'saved') and resolved_at columns on slack_messages and slack_dms",
+        sql: include_str!("../migrations/0016_slack_carryover_buckets.sql"),
+    },
 ];
 
-pub const LATEST_SCHEMA_VERSION: i64 = 15;
+pub const LATEST_SCHEMA_VERSION: i64 = 16;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SchemaChangelogEntry {
@@ -563,18 +570,20 @@ mod tests {
         let meta = get_db_metadata(&conn).unwrap();
         assert_eq!(
             meta.get("schema_version").map(String::as_str),
-            Some("15")
+            Some("16")
         );
         assert_eq!(
             meta.get("domain_version.trackers").map(String::as_str),
             Some(DOMAIN_VERSION_TRACKERS)
         );
         let log = list_schema_changelog(&conn, 10).unwrap();
-        assert_eq!(log.len(), 2);
-        assert_eq!(log[0].schema_version, 15);
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[0].schema_version, 16);
         assert_eq!(log[0].event_kind, "migrate");
-        assert_eq!(log[1].schema_version, 14);
-        assert_eq!(log[1].event_kind, "baseline");
+        assert_eq!(log[1].schema_version, 15);
+        assert_eq!(log[1].event_kind, "migrate");
+        assert_eq!(log[2].schema_version, 14);
+        assert_eq!(log[2].event_kind, "baseline");
 
         let status = db_status(&conn, &db_path).unwrap();
         assert_eq!(status.schema_version, LATEST_SCHEMA_VERSION);

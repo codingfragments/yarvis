@@ -265,12 +265,15 @@ export interface EmailPreviewV2 {
 	tags: TagBadgeV2[];
 }
 
+export type SlackBucketV2 = 'recent' | 'rolling' | 'unanswered' | 'saved';
+
 export interface SlackMessagePreviewV2 {
 	id: number;
 	external_ts: string;
 	author: string;
 	summary: string;
 	urgency: string;
+	bucket?: SlackBucketV2 | string;
 	link_url: string | null;
 	posted_at: string;
 	tags: TagBadgeV2[];
@@ -293,6 +296,7 @@ export interface SlackDmPreviewV2 {
 	summary: string;
 	action_needed: string | null;
 	urgency: string;
+	bucket?: SlackBucketV2 | string;
 	link_url: string | null;
 	posted_at: string;
 	tags: TagBadgeV2[];
@@ -491,6 +495,7 @@ export interface UserProfileConfigV2 {
 	role: string;
 	company: string;
 	timezone: string;
+	slack_user_id?: string;
 }
 
 export interface BriefingScheduleConfigV2 {
@@ -498,6 +503,8 @@ export interface BriefingScheduleConfigV2 {
 	intraday_updates: boolean;
 	email_lookback_hours: number;
 	slack_lookback_hours: number;
+	vip_slack_lookback_days: number;
+	slack_carryover_max_days: number;
 	intelligence_lookback_days: number;
 }
 

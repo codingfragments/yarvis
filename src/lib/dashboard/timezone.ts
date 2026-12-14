@@ -120,3 +120,42 @@ export function todayDateInZone(zone: string, refDate: Date = new Date()): strin
 		return refDate.toISOString().slice(0, 10);
 	}
 }
+
+/**
+ * Format a UTC RFC3339 timestamp for display relative to a logical briefing date (YYYY-MM-DD).
+ * Same-day timestamps return "HH:MM"; earlier days return e.g. "3d ago · 14:32".
+ */
+export function formatUtcTimeWithAge(
+	utcIso: string | null | undefined,
+	zone: string,
+	referenceDateYmd?: string | null
+): string {
+	if (!utcIso) return '—';
+	const d = new Date(utcIso);
+	if (Number.isNaN(d.getTime())) return utcIso;
+	const clock = formatUtcTime(utcIso, zone);
+	const msgDay = todayDateInZone(zone, d);
+	const refDay =
+		referenceDateYmd && /^\d{4}-\d{2}-\d{2}$/.test(referenceDateYmd)
+			? referenceDateYmd
+			: todayDateInZone(zone);
+	if (msgDay === refDay) return clock;
+	const [my, mm, md] = msgDay.split('-').map(Number);
+	const [ry, rm, rd] = refDay.split('-').map(Number);
+	const diffDays = Math.round(
+		(Date.UTC(ry, rm - 1, rd) - Date.UTC(my, mm - 1, md)) / 86_400_000
+	);
+	if (diffDays > 0 && diffDays <= 90) {
+		return `${diffDays}d ago · ${clock}`;
+	}
+	try {
+		const shortDate = new Intl.DateTimeFormat('en-US', {
+			month: 'short',
+			day: 'numeric',
+			timeZone: zone
+		}).format(d);
+		return `${shortDate} · ${clock}`;
+	} catch {
+		return `${msgDay} · ${clock}`;
+	}
+}
