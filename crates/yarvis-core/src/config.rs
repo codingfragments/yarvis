@@ -50,6 +50,8 @@ pub struct UserProfileConfig {
     pub company: String,
     #[serde(default)]
     pub timezone: String,
+    #[serde(default)]
+    pub slack_user_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +64,10 @@ pub struct BriefingScheduleConfig {
     pub email_lookback_hours: u32,
     #[serde(default = "default_slack_lookback")]
     pub slack_lookback_hours: u32,
+    #[serde(default = "default_vip_slack_lookback_days")]
+    pub vip_slack_lookback_days: u32,
+    #[serde(default = "default_slack_carryover_max_days")]
+    pub slack_carryover_max_days: u32,
     #[serde(default = "default_intel_lookback")]
     pub intelligence_lookback_days: u32,
 }
@@ -78,6 +84,12 @@ fn default_email_lookback() -> u32 {
 fn default_slack_lookback() -> u32 {
     24
 }
+fn default_vip_slack_lookback_days() -> u32 {
+    4
+}
+fn default_slack_carryover_max_days() -> u32 {
+    14
+}
 fn default_intel_lookback() -> u32 {
     3
 }
@@ -89,6 +101,8 @@ impl Default for BriefingScheduleConfig {
             intraday_updates: true,
             email_lookback_hours: default_email_lookback(),
             slack_lookback_hours: default_slack_lookback(),
+            vip_slack_lookback_days: default_vip_slack_lookback_days(),
+            slack_carryover_max_days: default_slack_carryover_max_days(),
             intelligence_lookback_days: default_intel_lookback(),
         }
     }
@@ -537,6 +551,7 @@ pub fn import_briefing_config_yaml<P: AsRef<Path>>(
             role: yaml_str(u, "role").unwrap_or_default(),
             company: yaml_str(u, "company").unwrap_or_default(),
             timezone: yaml_str(u, "timezone").unwrap_or_default(),
+            slack_user_id: yaml_str(u, "slack_user_id").unwrap_or_default(),
         };
         write_rule(conn, "user_profile", &profile, &now)?;
     }
@@ -557,6 +572,14 @@ pub fn import_briefing_config_yaml<P: AsRef<Path>>(
                 .get("slack_lookback_hours")
                 .and_then(|x| x.as_u64())
                 .unwrap_or(24) as u32,
+            vip_slack_lookback_days: b
+                .get("vip_slack_lookback_days")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(u64::from(default_vip_slack_lookback_days())) as u32,
+            slack_carryover_max_days: b
+                .get("slack_carryover_max_days")
+                .and_then(|x| x.as_u64())
+                .unwrap_or(u64::from(default_slack_carryover_max_days())) as u32,
             intelligence_lookback_days: b
                 .get("intelligence_lookback_days")
                 .and_then(|x| x.as_u64())

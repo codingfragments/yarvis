@@ -392,6 +392,7 @@
 					<V2SlackTab
 						channels={ov.slack_channels}
 						dms={ov.slack_dms}
+						briefingDate={ov.day.date}
 						selectedSlack={store.rightRailOpen && store.rightRailMode === 'slack' ? store.inspectedSlack : null}
 						highlightedItem={store.highlightedItem}
 						selectedTagIds={store.selectedTagIds}

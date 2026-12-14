@@ -130,6 +130,7 @@ fn build_slack_channel_tag_filter_sql(
                     SELECT 1 FROM slack_messages sm
                     JOIN entity_tags et ON et.entity_type = 'slack_message' AND et.entity_id = sm.id
                     WHERE sm.channel_id = sc.id
+                      AND sm.resolved_at IS NULL
                       AND et.tag_id IN ({})
                 )
             )",
@@ -532,9 +533,10 @@ pub fn get_day_overview_with_docs_dir(
     let mut sc_tags = fetch_tags_for_entities(conn, "slack_channel", &sc_ids)?;
     let slack_id_cache = load_slack_channel_cache(conn).unwrap_or_default();
     let mut msg_stmt = conn.prepare(
-        "SELECT id, external_ts, author, summary, urgency, link_url, posted_at
+        "SELECT id, external_ts, author, summary, urgency, bucket, link_url, posted_at
          FROM slack_messages
          WHERE channel_id = ?1
+           AND resolved_at IS NULL
          ORDER BY posted_at DESC, id DESC",
     )?;
     let mut all_msg_ids: Vec<i64> = Vec::new();
@@ -553,8 +555,9 @@ pub fn get_day_overview_with_docs_dir(
                     author: r.get(2)?,
                     summary: r.get(3)?,
                     urgency: r.get(4)?,
-                    link_url: r.get(5)?,
-                    posted_at: r.get(6)?,
+                    bucket: r.get(5)?,
+                    link_url: r.get(6)?,
+                    posted_at: r.get(7)?,
                     tags: Vec::new(),
                 })
             })?
@@ -578,12 +581,14 @@ pub fn get_day_overview_with_docs_dir(
         }
     }
 
-    // Slack DMs (filtered by tag groups)
+    // Slack DMs (filtered by tag groups; resolved carryovers excluded)
     let (dm_filter, dm_binds) = build_tag_filter_sql("slack_dm", "sd.id", &tag_groups, 2);
     let dm_sql = format!(
-        "SELECT sd.id, sd.sender, sd.summary, sd.action_needed, sd.urgency, sd.link_url, sd.posted_at
+        "SELECT sd.id, sd.sender, sd.summary, sd.action_needed, sd.urgency, sd.bucket, sd.link_url, sd.posted_at
          FROM slack_dms sd
-         WHERE sd.date = ?1 {dm_filter}
+         WHERE sd.date = ?1
+           AND sd.resolved_at IS NULL
+           {dm_filter}
          ORDER BY
             CASE sd.urgency WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
             sd.posted_at DESC,
@@ -603,8 +608,9 @@ pub fn get_day_overview_with_docs_dir(
                 summary: r.get(2)?,
                 action_needed: r.get(3)?,
                 urgency: r.get(4)?,
-                link_url: r.get(5)?,
-                posted_at: r.get(6)?,
+                bucket: r.get(5)?,
+                link_url: r.get(6)?,
+                posted_at: r.get(7)?,
                 tags: Vec::new(),
             })
         })?
@@ -1078,9 +1084,11 @@ pub fn get_related_context(
         "SELECT sm.id, sm.channel_id, sc.date, sc.channel_name, sm.author, sm.summary, sm.urgency, sm.posted_at, COALESCE(sm.link_url, sc.link_url), sm.external_ts
          FROM slack_messages sm
          JOIN slack_channels sc ON sc.id = sm.channel_id
+         WHERE sm.resolved_at IS NULL
          ORDER BY sc.date DESC, sm.posted_at DESC
          LIMIT 150",
     )?;
+    let mut seen_slack_keys: HashSet<(String, String)> = HashSet::new();
     for row in sm_stmt
         .query_map([], |r| {
             Ok((
@@ -1102,6 +1110,13 @@ pub fn get_related_context(
             continue;
         }
         if entity_type == "slack_channel" && Some(row.1) == parent_channel_id {
+            continue;
+        }
+        let dedup_key = (
+            row.3.trim().trim_start_matches('#').to_lowercase(),
+            row.9.trim().to_string(),
+        );
+        if !seen_slack_keys.insert(dedup_key) {
             continue;
         }
         let reason = if sm_tags.contains_key(&row.0) || sc_tags.contains_key(&row.1) {

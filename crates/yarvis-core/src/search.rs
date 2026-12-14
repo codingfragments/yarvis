@@ -24,6 +24,15 @@ pub fn upsert_fts_entry(
     Ok(())
 }
 
+/// Remove a single entity row from `search_fts`.
+pub fn delete_fts_entry(conn: &Connection, entity_type: &str, entity_id: i64) -> Result<()> {
+    conn.execute(
+        "DELETE FROM search_fts WHERE entity_type = ?1 AND entity_id = ?2",
+        params![entity_type, entity_id],
+    )?;
+    Ok(())
+}
+
 /// Rebuild the entire `search_fts` index from all operational tables (including attendees, deep briefs, docs).
 pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
     conn.execute("DELETE FROM search_fts", [])?;
@@ -152,7 +161,8 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
                       FROM entity_tags et JOIN tags t ON t.id = et.tag_id
                       WHERE et.entity_type = 'slack_message' AND et.entity_id = sm.id), '')
          FROM slack_messages sm
-         JOIN slack_channels sc ON sc.id = sm.channel_id",
+         JOIN slack_channels sc ON sc.id = sm.channel_id
+         WHERE sm.resolved_at IS NULL",
         [],
     )?;
 
@@ -168,7 +178,8 @@ pub fn rebuild_search_index(conn: &Connection) -> Result<()> {
             COALESCE((SELECT GROUP_CONCAT(t.namespace || ':' || t.slug || ' ' || t.label, ' ')
                       FROM entity_tags et JOIN tags t ON t.id = et.tag_id
                       WHERE et.entity_type = 'slack_dm' AND et.entity_id = sd.id), '')
-         FROM slack_dms sd",
+         FROM slack_dms sd
+         WHERE sd.resolved_at IS NULL",
         [],
     )?;
 
