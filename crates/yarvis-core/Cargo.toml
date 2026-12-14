@@ -6,6 +6,7 @@ description = "Core SQLite WAL storage, migrations, queries, and fixture seeder 
 
 [dependencies]
 chrono.workspace = true
+chrono-tz.workspace = true
 dirs.workspace = true
 flate2.workspace = true
 rusqlite.workspace = true

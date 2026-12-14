@@ -1089,6 +1089,25 @@ pub fn get_related_context(
          LIMIT 150",
     )?;
     let mut seen_slack_keys: HashSet<(String, String)> = HashSet::new();
+    // Exclude previous-day copies of the inspected Slack message itself
+    if entity_type == "slack_message" {
+        if let Ok(Some((self_ch, self_ts))) = conn
+            .query_row(
+                "SELECT sc.channel_name, sm.external_ts
+                 FROM slack_messages sm
+                 JOIN slack_channels sc ON sc.id = sm.channel_id
+                 WHERE sm.id = ?1",
+                params![entity_id],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()
+        {
+            seen_slack_keys.insert((
+                self_ch.trim().trim_start_matches('#').to_lowercase(),
+                self_ts.trim().to_string(),
+            ));
+        }
+    }
     for row in sm_stmt
         .query_map([], |r| {
             Ok((
@@ -1116,7 +1135,7 @@ pub fn get_related_context(
             row.3.trim().trim_start_matches('#').to_lowercase(),
             row.9.trim().to_string(),
         );
-        if !seen_slack_keys.insert(dedup_key) {
+        if seen_slack_keys.contains(&dedup_key) {
             continue;
         }
         let reason = if sm_tags.contains_key(&row.0) || sc_tags.contains_key(&row.1) {
@@ -1125,6 +1144,7 @@ pub fn get_related_context(
             kw_hit(&format!("{} {} {}", row.3, row.4, row.5)).map(|k| format!("matches '{k}'"))
         };
         if let Some(match_reason) = reason {
+            seen_slack_keys.insert(dedup_key);
             let link_url = row
                 .8
                 .filter(|s| !s.trim().is_empty())

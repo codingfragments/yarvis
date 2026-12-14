@@ -887,13 +887,13 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_slack_dm",
-            "description": "Create or update a Slack direct message highlight keyed by (date, external_id).",
+            "description": "Create or update a Slack direct message highlight keyed by (date, external_id). Use canonical `dm:<conv_id>:<message_ts>` as external_id so hourly carryover reconciliation can jump straight to the conversation.",
             "inputSchema": {
                 "type": "object",
                 "required": ["date", "external_id", "sender", "summary", "posted_at"],
                 "properties": {
                     "date": { "type": "string" },
-                    "external_id": { "type": "string" },
+                    "external_id": { "type": "string", "description": "Canonical stable DM key: dm:<conv_id>:<message_ts> (e.g. dm:D01234567:1733645123.000100)." },
                     "sender": { "type": "string" },
                     "summary": { "type": "string", "description": "1-2 tight sentences; **bold** the ask, deadline, or key figure. Put URLs in link_url." },
                     "action_needed": { "type": "string", "description": "Plain imperative phrase (<=12 words), no Markdown." },
@@ -1030,7 +1030,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "get_run_bootstrap",
-            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, RFC 3339 lookback windows (with Smart Weekday Lookback Clamp on Tue-Fri mornings), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_actions, answered_questions, pending_instructions, and compact formatting_guidelines.",
+            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, tiered RFC 3339 lookback windows (slack_since, vip_slack_since, slack_carryover_since, email_since with Smart Weekday Lookback Clamp), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_slack_carryovers (active unanswered/saved items for hourly reconciliation), open_actions, answered_questions, pending_instructions, and compact formatting_guidelines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1227,15 +1227,16 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "reconcile_slack_carryovers",
-            "description": "Reconcile carried-over Slack items ('unanswered' / 'saved') on hourly update runs. Older carryovers (posted before `date`) are soft-resolved and removed from today's view + FTS; same-day items are demoted to 'recent'. Never touches 'recent' or 'rolling' rows.",
+            "description": "Reconcile carried-over Slack items ('unanswered' / 'saved') on hourly update runs. Compares posted_at in `tz` against logical `date`: older carryovers are soft-resolved and removed from today's view + FTS; same-day items are demoted to 'recent' and marked notified so handled items never alert. `resolved_*` only clears 'unanswered' items (confirmed `active_saved_*` bookmarks survive replies/reactions). Omit `active_saved_*` whenever Slack pagination or search coverage was incomplete; pass `[]` only when confirmed zero saved items exist. Never touches 'recent' or 'rolling' rows.",
             "inputSchema": {
                 "type": "object",
                 "required": ["date"],
                 "properties": {
-                    "date": { "type": "string", "description": "Logical briefing date YYYY-MM-DD" },
+                    "date": { "type": "string", "description": "Logical briefing date YYYY-MM-DD in active local timezone." },
+                    "tz": { "type": "string", "description": "Active IANA timezone (e.g. bootstrap.active_timezone) used to determine whether posted_at falls on `date` or an earlier day. Defaults to user_profile.timezone, else UTC." },
                     "resolved_messages": {
                         "type": "array",
-                        "description": "Channel messages ('unanswered'/'saved') the user replied or reacted to in Slack.",
+                        "description": "Channel messages (bucket='unanswered') the user replied or reacted to in Slack. Reuse `{channel_name, external_ts: external_key}` from bootstrap.open_slack_carryovers[].",
                         "items": {
                             "type": "object",
                             "required": ["channel_name", "external_ts"],
@@ -1248,12 +1249,12 @@ fn tools_list() -> Value {
                     },
                     "resolved_dm_external_ids": {
                         "type": "array",
-                        "description": "DM external_ids ('unanswered'/'saved') the user replied or reacted to in Slack.",
+                        "description": "DM external_ids (bucket='unanswered') the user replied or reacted to in Slack. Reuse `external_key` verbatim from bootstrap.open_slack_carryovers[].",
                         "items": { "type": "string" }
                     },
                     "active_saved_messages": {
                         "type": "array",
-                        "description": "Optional full current snapshot of Slack is:saved/is:todos channel messages; any active bucket='saved' message for `date` omitted here is automatically resolved.",
+                        "description": "Optional authoritative FULL paginated snapshot of currently saved Slack channel messages (is:saved / is:todos). OMIT if search errored or pagination was incomplete; pass [] only when confirmed empty. Blank keys are rejected.",
                         "items": {
                             "type": "object",
                             "required": ["channel_name", "external_ts"],
@@ -1266,7 +1267,7 @@ fn tools_list() -> Value {
                     },
                     "active_saved_dm_external_ids": {
                         "type": "array",
-                        "description": "Optional full current snapshot of Slack is:saved/is:todos DM external_ids; any active bucket='saved' DM for `date` omitted here is automatically resolved.",
+                        "description": "Optional authoritative FULL paginated snapshot of currently saved Slack DM external_ids (is:saved / is:todos). OMIT if search errored or pagination was incomplete; pass [] only when confirmed empty. Blank keys are rejected.",
                         "items": { "type": "string" }
                     }
                 },
@@ -3761,7 +3762,7 @@ mod tests {
                     "name": "upsert_slack_dm",
                     "arguments": {
                         "date": "2026-12-08",
-                        "external_id": "dm-zen-1",
+                        "external_id": "dm:D01234567:1700100.0003",
                         "sender": "Pat",
                         "summary": "Quick question on timeline",
                         "bucket": "unanswered",
@@ -3775,7 +3776,7 @@ mod tests {
         .unwrap();
         assert!(dm_res.get("error").is_none());
 
-        // 3. get_run_bootstrap returns open_slack_carryovers + tiered windows
+        // 3. get_run_bootstrap returns open_slack_carryovers + tiered windows + DM resolved_channel_id
         let boot_res = handle_request_with_docs(
             &json!({
                 "jsonrpc": "2.0",
@@ -3783,7 +3784,7 @@ mod tests {
                 "method": "tools/call",
                 "params": {
                     "name": "get_run_bootstrap",
-                    "arguments": { "date": "2026-12-08" }
+                    "arguments": { "date": "2026-12-08", "tz": "Europe/Berlin" }
                 }
             }),
             &tmp,
@@ -3795,9 +3796,12 @@ mod tests {
                 .unwrap();
         assert!(boot_json["lookback_windows"]["vip_slack_since"].is_string());
         assert!(boot_json["lookback_windows"]["slack_carryover_since"].is_string());
-        assert_eq!(boot_json["open_slack_carryovers"].as_array().unwrap().len(), 3);
+        let carryovers = boot_json["open_slack_carryovers"].as_array().unwrap();
+        assert_eq!(carryovers.len(), 3);
+        let dm_co = carryovers.iter().find(|c| c["kind"] == "dm").unwrap();
+        assert_eq!(dm_co["resolved_channel_id"], "D01234567");
 
-        // 4. Reconcile via MCP tool: Sam + Pat answered, Alex unsaved
+        // 4. Reconcile via MCP tool with explicit tz: Sam + Pat answered, Alex unsaved
         let rec_res = handle_request_with_docs(
             &json!({
                 "jsonrpc": "2.0",
@@ -3807,8 +3811,9 @@ mod tests {
                     "name": "reconcile_slack_carryovers",
                     "arguments": {
                         "date": "2026-12-08",
+                        "tz": "Europe/Berlin",
                         "resolved_messages": [{ "channel_name": "#deal-zen", "external_ts": "1700100.0001" }],
-                        "resolved_dm_external_ids": ["dm-zen-1"],
+                        "resolved_dm_external_ids": ["dm:D01234567:1700100.0003"],
                         "active_saved_messages": []
                     }
                 }

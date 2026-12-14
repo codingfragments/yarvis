@@ -144,6 +144,25 @@
 	let newEmailCat = $state('automated');
 	let intelCategories = $state<IntelSearchCategoryConfigV2[]>([]);
 
+	const effectiveVipSlackHours = $derived(
+		Math.max(
+			Math.min(30, Math.max(1, schedule.vip_slack_lookback_days || 4)) * 24,
+			Math.min(2160, Math.max(1, schedule.slack_lookback_hours || 24))
+		)
+	);
+	const effectiveCarryoverHours = $derived(
+		Math.max(
+			Math.min(90, Math.max(1, schedule.slack_carryover_max_days || 14)) * 24,
+			effectiveVipSlackHours
+		)
+	);
+	const vipExpanded = $derived(
+		effectiveVipSlackHours > Math.min(30, Math.max(1, schedule.vip_slack_lookback_days || 4)) * 24
+	);
+	const carryoverExpanded = $derived(
+		effectiveCarryoverHours > Math.min(90, Math.max(1, schedule.slack_carryover_max_days || 14)) * 24
+	);
+
 	function slugify(raw: string): string {
 		return raw
 			.trim()
@@ -1527,7 +1546,7 @@
 						<div class="flex items-center justify-between text-xs">
 							<span class="font-medium text-base-content/80">VIP / Deal Slack lookback</span>
 							<span class="font-mono text-[11px] text-primary">
-								{schedule.vip_slack_lookback_days}d · since {cutoffDateForDays(schedule.vip_slack_lookback_days)}
+								{fmtHoursSpan(effectiveVipSlackHours)} · since {cutoffDateForHours(effectiveVipSlackHours)}{#if vipExpanded} (expanded to match Slack){/if}
 							</span>
 						</div>
 						<div class="flex items-center gap-2">
@@ -1538,7 +1557,13 @@
 								step="1"
 								class="range range-xs range-primary flex-1"
 								value={Math.min(14, Math.max(1, schedule.vip_slack_lookback_days))}
-								oninput={(e) => (schedule.vip_slack_lookback_days = Number(e.currentTarget.value))}
+								oninput={(e) => {
+									const v = Number(e.currentTarget.value);
+									schedule.vip_slack_lookback_days = v;
+									if (schedule.slack_carryover_max_days < v) {
+										schedule.slack_carryover_max_days = v;
+									}
+								}}
 							/>
 							<input
 								type="number"
@@ -1546,6 +1571,11 @@
 								max="30"
 								class="input input-xs input-bordered font-mono w-20 text-xs"
 								bind:value={schedule.vip_slack_lookback_days}
+								onchange={() => {
+									if (schedule.slack_carryover_max_days < schedule.vip_slack_lookback_days) {
+										schedule.slack_carryover_max_days = schedule.vip_slack_lookback_days;
+									}
+								}}
 								aria-label="VIP Slack lookback days"
 							/>
 							<span class="font-mono text-[11px] text-base-content/45">d</span>
@@ -1557,7 +1587,7 @@
 						<div class="flex items-center justify-between text-xs">
 							<span class="font-medium text-base-content/80">Slack unanswered / saved cap</span>
 							<span class="font-mono text-[11px] text-primary">
-								{schedule.slack_carryover_max_days}d · since {cutoffDateForDays(schedule.slack_carryover_max_days)}
+								{fmtHoursSpan(effectiveCarryoverHours)} · since {cutoffDateForHours(effectiveCarryoverHours)}{#if carryoverExpanded} (expanded to match VIP/Slack){/if}
 							</span>
 						</div>
 						<div class="flex items-center gap-2">

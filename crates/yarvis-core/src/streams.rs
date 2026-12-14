@@ -4,11 +4,11 @@ use crate::models::{
 };
 use crate::search::{delete_fts_entry, upsert_fts_entry};
 use crate::tags::{attach_tag_specs, fetch_tags_for_entities};
-use crate::time::{normalize_utc, now_utc, validate_date};
+use crate::time::{local_date_for_rfc3339, normalize_utc, now_utc, parse_iana_tz, validate_date};
 use crate::{CoreError, Result};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 const VALID_RUN_TYPES: &[&str] = &["morning", "update", "manual"];
 const VALID_RUN_STATUS: &[&str] = &["running", "completed", "partial", "failed"];
@@ -92,18 +92,26 @@ pub struct SlackMessageKeyInput {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ReconcileSlackCarryoversInput {
     pub date: String,
-    /// Channel messages (bucket 'unanswered' or 'saved') that the user answered/reacted to in Slack.
+    /// Active IANA timezone (e.g. `Europe/Berlin`, `America/Los_Angeles`) used to convert
+    /// UTC `posted_at` instants into logical dates before comparing with `date`.
+    /// Defaults to stored `user_profile.timezone` if set, else `UTC`.
+    #[serde(default)]
+    pub tz: Option<String>,
+    /// Channel messages (`bucket = 'unanswered'`) that the user answered/reacted to in Slack.
+    /// Confirmed `saved` items are governed by `active_saved_messages` and survive reply/reaction.
     #[serde(default)]
     pub resolved_messages: Vec<SlackMessageKeyInput>,
-    /// DM external_ids (bucket 'unanswered' or 'saved') that the user answered/reacted to in Slack.
+    /// DM external_ids (`bucket = 'unanswered'`) that the user answered/reacted to in Slack.
     #[serde(default)]
     pub resolved_dm_external_ids: Vec<String>,
     /// Optional authoritative snapshot of currently saved channel messages (`is:saved`/`is:todos`).
-    /// When present, any active `bucket = 'saved'` message for `date` not in this list is resolved.
+    /// Omit (`None`) whenever pagination or search coverage was incomplete.
+    /// When `Some(...)`, any active `bucket = 'saved'` message for `date` not in this set is resolved.
     #[serde(default)]
     pub active_saved_messages: Option<Vec<SlackMessageKeyInput>>,
     /// Optional authoritative snapshot of currently saved DM external_ids (`is:saved`/`is:todos`).
-    /// When present, any active `bucket = 'saved'` DM for `date` not in this list is resolved.
+    /// Omit (`None`) whenever pagination or search coverage was incomplete.
+    /// When `Some(...)`, any active `bucket = 'saved'` DM for `date` not in this set is resolved.
     #[serde(default)]
     pub active_saved_dm_external_ids: Option<Vec<String>>,
 }
@@ -182,6 +190,54 @@ fn slack_bucket_rank(bucket: &str) -> u8 {
 
 fn normalize_channel_key(name: &str) -> String {
     name.trim().trim_start_matches('#').to_lowercase()
+}
+
+fn canonical_channel_display_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.starts_with('#') {
+        trimmed.to_string()
+    } else {
+        format!("#{trimmed}")
+    }
+}
+
+/// Shared bucket + soft-resolution merge helper for `slack_messages` and `slack_dms`.
+///
+/// Rules:
+/// - New row -> `(incoming_bucket, None)`.
+/// - Previously resolved row:
+///   - Explicit `unanswered` or `saved` reopens the row cleanly with the **incoming** bucket
+///     (never ranking against stale resolved history).
+///   - Routine `recent`/`rolling` (or omitted bucket) preserves `prev_bucket` and `prev_resolved`
+///     so already-resolved carryovers are never resurrected.
+/// - Active (`resolved_at IS NULL`) row:
+///   - Omitted bucket preserves `prev_bucket`.
+///   - Explicit bucket takes the higher-signal classification (`saved` > `unanswered` > `recent` > `rolling`).
+fn merge_slack_bucket_and_resolved(
+    existing: Option<(&str, Option<&str>)>,
+    bucket_explicit: bool,
+    incoming_bucket: &str,
+) -> (String, Option<String>) {
+    match existing {
+        None => (incoming_bucket.to_string(), None),
+        Some((prev_bucket, Some(prev_resolved))) => {
+            if bucket_explicit && matches!(incoming_bucket, "unanswered" | "saved") {
+                (incoming_bucket.to_string(), None)
+            } else {
+                (prev_bucket.to_string(), Some(prev_resolved.to_string()))
+            }
+        }
+        Some((prev_bucket, None)) => {
+            let merged_bucket = if !bucket_explicit {
+                prev_bucket.to_string()
+            } else if slack_bucket_rank(incoming_bucket) >= slack_bucket_rank(prev_bucket) {
+                incoming_bucket.to_string()
+            } else {
+                prev_bucket.to_string()
+            };
+            (merged_bucket, None)
+        }
+    }
 }
 
 pub fn start_briefing_run(
@@ -448,12 +504,27 @@ pub fn upsert_slack_channel(
     let tx = conn.unchecked_transaction()?;
     ensure_day(&tx, &date, &now)?;
 
+    // Canonicalize channel lookup case-insensitively with/without leading '#' so
+    // '#deal-acme' and 'deal-acme' reuse one row instead of duplicating channels.
+    let norm_key = normalize_channel_key(channel_name);
+    let existing_ch: Option<(i64, String, String)> = tx
+        .query_row(
+            "SELECT id, channel_name, activity_level
+             FROM slack_channels
+             WHERE date = ?1 AND LOWER(LTRIM(channel_name, '#')) = ?2
+             ORDER BY id ASC LIMIT 1",
+            params![date, norm_key],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let effective_channel_name = existing_ch
+        .as_ref()
+        .map(|(_, name, _)| name.clone())
+        .unwrap_or_else(|| canonical_channel_display_name(channel_name));
+    let prev_activity_level = existing_ch.as_ref().map(|(_, _, lvl)| lvl.clone());
+
     // Look up cached Slack channel ID (C0.../G0...) to auto-build direct Slack permalinks when omitted
-    let norm_ch = if channel_name.starts_with('#') {
-        channel_name.to_lowercase()
-    } else {
-        format!("#{}", channel_name.to_lowercase())
-    };
+    let norm_ch = format!("#{norm_key}");
     let cached_channel_id: Option<String> = tx
         .query_row(
             "SELECT channel_id FROM slack_channel_cache WHERE LOWER(channel_name) = ?1",
@@ -496,7 +567,7 @@ pub fn upsert_slack_channel(
             updated_at = excluded.updated_at",
         params![
             date,
-            channel_name,
+            effective_channel_name,
             activity_level,
             summary,
             msg_count,
@@ -507,7 +578,7 @@ pub fn upsert_slack_channel(
 
     let ch_id: i64 = tx.query_row(
         "SELECT id FROM slack_channels WHERE date = ?1 AND channel_name = ?2",
-        params![date, channel_name],
+        params![date, effective_channel_name],
         |r| r.get(0),
     )?;
 
@@ -522,7 +593,7 @@ pub fn upsert_slack_channel(
         "slack_channel",
         ch_id,
         &date,
-        channel_name,
+        &effective_channel_name,
         summary,
         &ch_tag_text,
     )?;
@@ -564,28 +635,13 @@ pub fn upsert_slack_channel(
                 )
                 .optional()?;
 
-            let (final_bucket, final_resolved_at) = match existing {
-                Some((_, ref prev_bucket, ref prev_resolved)) => {
-                    let merged_bucket = if !bucket_explicit {
-                        prev_bucket.clone()
-                    } else if slack_bucket_rank(&incoming_bucket) >= slack_bucket_rank(prev_bucket) {
-                        incoming_bucket.clone()
-                    } else {
-                        prev_bucket.clone()
-                    };
-                    // Explicit 'unanswered'/'saved' re-opens a previously resolved carryover;
-                    // routine 'recent'/'rolling' sweeps never resurrect an already-resolved item.
-                    let merged_resolved = if bucket_explicit
-                        && matches!(incoming_bucket.as_str(), "unanswered" | "saved")
-                    {
-                        None
-                    } else {
-                        prev_resolved.clone()
-                    };
-                    (merged_bucket, merged_resolved)
-                }
-                None => (incoming_bucket.clone(), None),
-            };
+            let (final_bucket, final_resolved_at) = merge_slack_bucket_and_resolved(
+                existing
+                    .as_ref()
+                    .map(|(_, b, r)| (b.as_str(), r.as_deref())),
+                bucket_explicit,
+                &incoming_bucket,
+            );
 
             tx.execute(
                 "INSERT INTO slack_messages (channel_id, external_ts, author, summary, urgency, bucket, resolved_at, link_url, posted_at)
@@ -626,7 +682,7 @@ pub fn upsert_slack_channel(
                     "slack_message",
                     msg_id,
                     &date,
-                    &format!("{channel_name} · {}", m.author.trim()),
+                    &format!("{effective_channel_name} · {}", m.author.trim()),
                     m.summary.trim(),
                     &msg_tag_text,
                 )?;
@@ -645,21 +701,28 @@ pub fn upsert_slack_channel(
         }
     }
 
-    // Recompute message_count from active (unresolved) rows when caller did not pin an explicit count
-    let final_msg_count: i64 = if input.message_count.is_none() && input.messages.is_some() {
-        let active_cnt: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM slack_messages WHERE channel_id = ?1 AND resolved_at IS NULL",
-            params![ch_id],
-            |r| r.get(0),
-        )?;
-        tx.execute(
-            "UPDATE slack_channels SET message_count = ?1 WHERE id = ?2",
-            params![active_cnt, ch_id],
-        )?;
-        active_cnt
-    } else {
-        msg_count
-    };
+    // Recompute message_count from active (unresolved) rows when caller did not pin an explicit count.
+    // Also avoid flipping a quiet channel to busy if every supplied message was already resolved.
+    let (final_msg_count, final_activity_level): (i64, String) =
+        if input.message_count.is_none() && input.messages.is_some() {
+            let active_cnt: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM slack_messages WHERE channel_id = ?1 AND resolved_at IS NULL",
+                params![ch_id],
+                |r| r.get(0),
+            )?;
+            let eff_activity = if active_cnt == 0 && out_messages.is_empty() {
+                prev_activity_level.unwrap_or_else(|| "quiet".to_string())
+            } else {
+                activity_level.clone()
+            };
+            tx.execute(
+                "UPDATE slack_channels SET message_count = ?1, activity_level = ?2 WHERE id = ?3",
+                params![active_cnt, eff_activity, ch_id],
+            )?;
+            (active_cnt, eff_activity)
+        } else {
+            (msg_count, activity_level)
+        };
 
     tx.execute(
         "UPDATE briefing_days SET updated_at = ?1 WHERE date = ?2",
@@ -678,8 +741,8 @@ pub fn upsert_slack_channel(
 
     Ok(SlackChannelPreview {
         id: ch_id,
-        channel_name: channel_name.to_string(),
-        activity_level,
+        channel_name: effective_channel_name,
+        activity_level: final_activity_level,
         summary: summary.to_string(),
         message_count: final_msg_count,
         link_url: effective_ch_link,
@@ -717,26 +780,13 @@ pub fn upsert_slack_dm(conn: &Connection, input: &UpsertSlackDmInput) -> Result<
         )
         .optional()?;
 
-    let (final_bucket, final_resolved_at) = match existing {
-        Some((_, ref prev_bucket, ref prev_resolved)) => {
-            let merged_bucket = if !bucket_explicit {
-                prev_bucket.clone()
-            } else if slack_bucket_rank(&incoming_bucket) >= slack_bucket_rank(prev_bucket) {
-                incoming_bucket.clone()
-            } else {
-                prev_bucket.clone()
-            };
-            let merged_resolved = if bucket_explicit
-                && matches!(incoming_bucket.as_str(), "unanswered" | "saved")
-            {
-                None
-            } else {
-                prev_resolved.clone()
-            };
-            (merged_bucket, merged_resolved)
-        }
-        None => (incoming_bucket.clone(), None),
-    };
+    let (final_bucket, final_resolved_at) = merge_slack_bucket_and_resolved(
+        existing
+            .as_ref()
+            .map(|(_, b, r)| (b.as_str(), r.as_deref())),
+        bucket_explicit,
+        &incoming_bucket,
+    );
 
     tx.execute(
         "INSERT INTO slack_dms (date, external_id, sender, summary, action_needed, urgency, bucket, resolved_at, link_url, posted_at)
@@ -814,25 +864,93 @@ pub fn upsert_slack_dm(conn: &Connection, input: &UpsertSlackDmInput) -> Result<
 
 /// Reconcile carried-over Slack items (`unanswered` / `saved`) on incremental hourly update runs.
 ///
-/// - Older carried-over items (`posted_at` date < `date`) are soft-resolved (`resolved_at = now`)
-///   and removed from `search_fts` so they disappear from the dashboard live via WAL.
-/// - Same-day items (`posted_at` date >= `date`) are demoted to `bucket = 'recent'` instead of
-///   hidden, so they drop out of the "Needs Attention & Saved" strip while remaining in today's log.
-/// - Normal `recent` and `rolling` rows are never touched.
+/// - Uses `BEGIN IMMEDIATE` to prevent WAL read-to-write `SQLITE_BUSY_SNAPSHOT` upgrade races.
+/// - Converts UTC `posted_at` instants into the active IANA timezone (`input.tz`, falling back to
+///   stored `user_profile.timezone`, else `UTC`) before comparing against logical briefing `date`.
+/// - `resolved_messages` / `resolved_dm_external_ids` only resolve `bucket = 'unanswered'` rows
+///   (and skip any key confirmed in `active_saved_*` so active bookmarks survive replies/reactions).
+/// - `active_saved_*` snapshots validate every entry (rejecting blank/malformed keys) and reconcile
+///   only `bucket = 'saved'` rows. Omit (`None`) when Slack pagination/coverage was incomplete.
+/// - Older carried-over items (`local_date < date`) are soft-resolved (`resolved_at = now`) and
+///   removed from `search_fts`; same-day items (`local_date >= date`) are demoted to `bucket = 'recent'`
+///   and recorded in `notified_events` so already-handled items never trigger stale push notifications.
+/// - Channel `message_count` is decremented by the number of resolved messages (preserving explicit
+///   channel activity counts) and only flipped to `quiet` when the resulting count reaches 0.
 pub fn reconcile_slack_carryovers(
     conn: &Connection,
     input: &ReconcileSlackCarryoversInput,
 ) -> Result<ReconcileSlackCarryoversReport> {
     let date = validate_date(&input.date)?;
+
+    // Validate snapshot entries strictly BEFORE starting transaction so malformed keys never
+    // silently collapse an authoritative snapshot into an empty set.
+    let active_saved_msg_set: Option<HashSet<(String, String)>> = match input.active_saved_messages {
+        Some(ref list) => {
+            let mut set = HashSet::with_capacity(list.len());
+            for (idx, k) in list.iter().enumerate() {
+                let ch = normalize_channel_key(&k.channel_name);
+                let ts = k.external_ts.trim().to_string();
+                if ch.is_empty() || ts.is_empty() {
+                    return Err(CoreError::Message(format!(
+                        "active_saved_messages[{idx}] has empty channel_name or external_ts"
+                    )));
+                }
+                set.insert((ch, ts));
+            }
+            Some(set)
+        }
+        None => None,
+    };
+
+    let active_saved_dm_set: Option<HashSet<String>> = match input.active_saved_dm_external_ids {
+        Some(ref list) => {
+            let mut set = HashSet::with_capacity(list.len());
+            for (idx, raw) in list.iter().enumerate() {
+                let id = raw.trim().to_string();
+                if id.is_empty() {
+                    return Err(CoreError::Message(format!(
+                        "active_saved_dm_external_ids[{idx}] cannot be empty"
+                    )));
+                }
+                set.insert(id);
+            }
+            Some(set)
+        }
+        None => None,
+    };
+
+    // Resolve effective IANA timezone: explicit input.tz -> stored user_profile.timezone -> UTC
+    let effective_tz_raw: Option<String> = input
+        .tz
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            conn.query_row(
+                "SELECT json_extract(value_json, '$.timezone') FROM harness_rules WHERE key = 'user_profile'",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .flatten()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        });
+    let tz = parse_iana_tz(effective_tz_raw.as_deref())?;
     let now = now_utc();
 
-    let tx = conn.unchecked_transaction()?;
+    // Acquire write lock up-front (`BEGIN IMMEDIATE`) so parallel subagent writers cannot cause
+    // SQLITE_BUSY_SNAPSHOT when upgrading from read snapshot to write lock in WAL mode.
+    let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
 
     // Collect candidate (msg_id, channel_id, posted_at) to resolve/demote
     let mut target_msgs: Vec<(i64, i64, String)> = Vec::new();
     let mut seen_msg_ids: HashSet<i64> = HashSet::new();
 
-    // 1. Explicitly resolved channel messages (unanswered or saved)
+    // 1. Explicitly resolved channel messages (reply/reaction -> 'unanswered' only; never overrides active saved)
     {
         let mut stmt = tx.prepare(
             "SELECT sm.id, sm.channel_id, sm.posted_at
@@ -841,13 +959,19 @@ pub fn reconcile_slack_carryovers(
              WHERE sc.date = ?1
                AND LOWER(LTRIM(sc.channel_name, '#')) = ?2
                AND sm.external_ts = ?3
-               AND sm.bucket IN ('unanswered', 'saved')
+               AND sm.bucket = 'unanswered'
                AND sm.resolved_at IS NULL",
         )?;
         for key in &input.resolved_messages {
             let norm_ch = normalize_channel_key(&key.channel_name);
             let ext_ts = key.external_ts.trim();
             if norm_ch.is_empty() || ext_ts.is_empty() {
+                continue;
+            }
+            if active_saved_msg_set
+                .as_ref()
+                .is_some_and(|set| set.contains(&(norm_ch.clone(), ext_ts.to_string())))
+            {
                 continue;
             }
             for row in stmt
@@ -867,21 +991,8 @@ pub fn reconcile_slack_carryovers(
         }
     }
 
-    // 2. Authoritative `is:saved` snapshot reconciliation for channel messages
-    if let Some(ref active_saved) = input.active_saved_messages {
-        let active_set: HashSet<(String, String)> = active_saved
-            .iter()
-            .filter_map(|k| {
-                let ch = normalize_channel_key(&k.channel_name);
-                let ts = k.external_ts.trim().to_string();
-                if ch.is_empty() || ts.is_empty() {
-                    None
-                } else {
-                    Some((ch, ts))
-                }
-            })
-            .collect();
-
+    // 2. Authoritative `is:saved` snapshot reconciliation for channel messages ('saved' only)
+    if let Some(ref active_set) = active_saved_msg_set {
         let mut stmt = tx.prepare(
             "SELECT sm.id, sm.channel_id, sc.channel_name, sm.external_ts, sm.posted_at
              FROM slack_messages sm
@@ -911,46 +1022,59 @@ pub fn reconcile_slack_carryovers(
 
     let mut resolved_messages = 0usize;
     let mut demoted_today_messages = 0usize;
-    let mut affected_channels: HashSet<i64> = HashSet::new();
+    let mut resolved_per_channel: HashMap<i64, i64> = HashMap::new();
 
     for (msg_id, ch_id, posted_at) in target_msgs {
-        let posted_day = &posted_at[..posted_at.len().min(10)];
-        if posted_day < date.as_str() {
+        let posted_local_day = local_date_for_rfc3339(&posted_at, tz)?;
+        if posted_local_day.as_str() < date.as_str() {
             tx.execute(
                 "UPDATE slack_messages SET resolved_at = ?1 WHERE id = ?2",
                 params![now, msg_id],
             )?;
             delete_fts_entry(&tx, "slack_message", msg_id)?;
             resolved_messages += 1;
-            affected_channels.insert(ch_id);
+            *resolved_per_channel.entry(ch_id).or_insert(0) += 1;
         } else {
             tx.execute(
                 "UPDATE slack_messages SET bucket = 'recent' WHERE id = ?1",
                 params![msg_id],
             )?;
+            // Suppress push notification for an already-handled same-day message demoted to 'recent'
+            tx.execute(
+                "INSERT OR IGNORE INTO notified_events (kind, entity_id, notified_at)
+                 VALUES ('slack_message', ?1, ?2)",
+                params![msg_id, now],
+            )?;
             demoted_today_messages += 1;
         }
     }
 
-    // Recompute message_count (and quiet status if empty) for affected channels
-    let updated_channels = affected_channels.len();
-    for ch_id in affected_channels {
+    // Adjust channel counts by decrementing only the number of messages actually resolved here
+    // (preserving explicit channel activity counts when only sparse highlights are stored).
+    let updated_channels = resolved_per_channel.len();
+    for (ch_id, resolved_here) in resolved_per_channel {
         let active_cnt: i64 = tx.query_row(
             "SELECT COUNT(*) FROM slack_messages WHERE channel_id = ?1 AND resolved_at IS NULL",
             params![ch_id],
             |r| r.get(0),
         )?;
+        let prev_count: i64 = tx.query_row(
+            "SELECT message_count FROM slack_channels WHERE id = ?1",
+            params![ch_id],
+            |r| r.get(0),
+        )?;
+        let new_count = (prev_count - resolved_here).max(active_cnt).max(0);
         tx.execute(
             "UPDATE slack_channels
              SET message_count = ?1,
                  activity_level = CASE WHEN ?1 = 0 THEN 'quiet' ELSE activity_level END,
                  updated_at = ?2
              WHERE id = ?3",
-            params![active_cnt, now, ch_id],
+            params![new_count, now, ch_id],
         )?;
     }
 
-    // 3. Collect candidate (dm_id, posted_at) for Slack DMs
+    // 3. Collect candidate (dm_id, posted_at) for Slack DMs ('unanswered' only; skips active saved)
     let mut target_dms: Vec<(i64, String)> = Vec::new();
     let mut seen_dm_ids: HashSet<i64> = HashSet::new();
 
@@ -960,12 +1084,18 @@ pub fn reconcile_slack_carryovers(
              FROM slack_dms
              WHERE date = ?1
                AND external_id = ?2
-               AND bucket IN ('unanswered', 'saved')
+               AND bucket = 'unanswered'
                AND resolved_at IS NULL",
         )?;
         for ext_id in &input.resolved_dm_external_ids {
             let ext_id = ext_id.trim();
             if ext_id.is_empty() {
+                continue;
+            }
+            if active_saved_dm_set
+                .as_ref()
+                .is_some_and(|set| set.contains(ext_id))
+            {
                 continue;
             }
             for row in stmt
@@ -981,14 +1111,8 @@ pub fn reconcile_slack_carryovers(
         }
     }
 
-    // 4. Authoritative `is:saved` snapshot reconciliation for DMs
-    if let Some(ref active_saved_dms) = input.active_saved_dm_external_ids {
-        let active_set: HashSet<String> = active_saved_dms
-            .iter()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .collect();
-
+    // 4. Authoritative `is:saved` snapshot reconciliation for DMs ('saved' only)
+    if let Some(ref active_set) = active_saved_dm_set {
         let mut stmt = tx.prepare(
             "SELECT id, external_id, posted_at
              FROM slack_dms
@@ -1016,8 +1140,8 @@ pub fn reconcile_slack_carryovers(
     let mut demoted_today_dms = 0usize;
 
     for (dm_id, posted_at) in target_dms {
-        let posted_day = &posted_at[..posted_at.len().min(10)];
-        if posted_day < date.as_str() {
+        let posted_local_day = local_date_for_rfc3339(&posted_at, tz)?;
+        if posted_local_day.as_str() < date.as_str() {
             tx.execute(
                 "UPDATE slack_dms SET resolved_at = ?1 WHERE id = ?2",
                 params![now, dm_id],
@@ -1028,6 +1152,12 @@ pub fn reconcile_slack_carryovers(
             tx.execute(
                 "UPDATE slack_dms SET bucket = 'recent' WHERE id = ?1",
                 params![dm_id],
+            )?;
+            // Suppress push notification for an already-handled same-day DM demoted to 'recent'
+            tx.execute(
+                "INSERT OR IGNORE INTO notified_events (kind, entity_id, notified_at)
+                 VALUES ('slack_dm', ?1, ?2)",
+                params![dm_id, now],
             )?;
             demoted_today_dms += 1;
         }

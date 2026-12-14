@@ -41,6 +41,7 @@
 		selectedTagIds: number[];
 		hasActiveFilters: boolean;
 		displayZone: string;
+		briefingDate?: string | null;
 		onShowActions: () => void;
 		onInspectEvent: (eventId: number) => void;
 		onInspectTopic: (topicId: number) => void;
@@ -77,6 +78,7 @@
 		selectedTagIds,
 		hasActiveFilters,
 		displayZone,
+		briefingDate = null,
 		onShowActions,
 		onInspectEvent,
 		onInspectTopic,
@@ -322,6 +324,7 @@
 				error={relatedError}
 				{selectedTagIds}
 				{displayZone}
+				{briefingDate}
 				{onToggleTag}
 				{onInspectEvent}
 				{onInspectTopic}

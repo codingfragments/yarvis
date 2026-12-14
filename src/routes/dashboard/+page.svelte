@@ -392,6 +392,7 @@
 					<V2SlackTab
 						channels={ov.slack_channels}
 						dms={ov.slack_dms}
+						allTags={ov.all_tags}
 						briefingDate={ov.day.date}
 						selectedSlack={store.rightRailOpen && store.rightRailMode === 'slack' ? store.inspectedSlack : null}
 						highlightedItem={store.highlightedItem}
@@ -457,6 +458,7 @@
 					selectedTagIds={store.selectedTagIds}
 					hasActiveFilters={store.hasActiveFilters}
 					displayZone={displayTz.zone}
+					briefingDate={ov.day.date}
 					onShowActions={() => store.showActionsRail()}
 					onInspectEvent={(id) => void store.inspectEvent(id)}
 					onInspectTopic={(id) => void store.inspectTopic(id)}

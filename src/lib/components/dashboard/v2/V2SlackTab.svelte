@@ -14,13 +14,16 @@
 		SlackChannelPreviewV2,
 		SlackDmPreviewV2,
 		SlackInspectSelectionV2,
-		SlackMessagePreviewV2
+		SlackMessagePreviewV2,
+		TagBadgeV2,
+		TagRecordV2
 	} from '$lib/types/dashboardV2';
 	import V2TagPills from './V2TagPills.svelte';
 
 	interface Props {
 		channels: SlackChannelPreviewV2[];
 		dms: SlackDmPreviewV2[];
+		allTags?: TagRecordV2[];
 		briefingDate?: string | null;
 		selectedSlack?: SlackInspectSelectionV2 | null;
 		highlightedItem?: { entityType: string; entityId: number } | null;
@@ -35,6 +38,7 @@
 	let {
 		channels,
 		dms,
+		allTags = [],
 		briefingDate = null,
 		selectedSlack = null,
 		highlightedItem = null,
@@ -74,6 +78,30 @@
 		}
 	}
 
+	// Group active selectedTagIds by namespace (OR within namespace, AND across namespaces)
+	// so standalone carryover cards in shared channels obey exact multi-namespace filter semantics.
+	const selectedTagGroups = $derived.by(() => {
+		if (selectedTagIds.length === 0) return [] as number[][];
+		const nsById = new Map<number, string>();
+		for (const t of allTags) nsById.set(t.id, t.namespace);
+		const groups = new Map<string, number[]>();
+		for (const id of selectedTagIds) {
+			const ns = nsById.get(id) ?? `__id_${id}`;
+			const arr = groups.get(ns) ?? [];
+			arr.push(id);
+			groups.set(ns, arr);
+		}
+		return Array.from(groups.values());
+	});
+
+	function matchesSelectedTags(msgTags: TagBadgeV2[], chTags: TagBadgeV2[]): boolean {
+		if (selectedTagGroups.length === 0) return true;
+		const effectiveIds = new Set<number>();
+		for (const t of msgTags) effectiveIds.add(t.id);
+		for (const t of chTags) effectiveIds.add(t.id);
+		return selectedTagGroups.every((group) => group.some((id) => effectiveIds.has(id)));
+	}
+
 	const carryoverItems = $derived.by(() => {
 		const list: CarryoverEntry[] = [];
 		for (const dm of dms) {
@@ -83,7 +111,7 @@
 		}
 		for (const ch of channels) {
 			for (const msg of ch.messages) {
-				if (isCarryoverBucket(msg.bucket)) {
+				if (isCarryoverBucket(msg.bucket) && matchesSelectedTags(msg.tags, ch.tags)) {
 					list.push({ kind: 'message', channel: ch, message: msg, bucket: msg.bucket });
 				}
 			}
@@ -105,17 +133,34 @@
 
 	const regularDms = $derived(dms.filter((d) => !isCarryoverBucket(d.bucket)));
 
-	const channelEntries = $derived(
-		channels.map((ch) => ({
-			channel: ch,
-			streamMessages: ch.messages.filter((m) => !isCarryoverBucket(m.bucket))
-		}))
+	interface ChannelEntry {
+		channel: SlackChannelPreviewV2;
+		streamMessages: SlackMessagePreviewV2[];
+		carryoverCount: number;
+	}
+
+	const channelEntries = $derived<ChannelEntry[]>(
+		channels.map((ch) => {
+			const streamMessages = ch.messages.filter((m) => !isCarryoverBucket(m.bucket));
+			return {
+				channel: ch,
+				streamMessages,
+				carryoverCount: ch.messages.length - streamMessages.length
+			};
+		})
 	);
+
+	function isChannelActive(e: ChannelEntry): boolean {
+		if (e.streamMessages.length > 0) return true;
+		// Preserve channels that have independent activity beyond carryover highlights
+		if (e.channel.message_count > e.carryoverCount) return true;
+		return false;
+	}
 
 	$effect(() => {
 		if (highlightedItem?.entityType === 'slack_channel') {
 			const target = channelEntries.find((e) => e.channel.id === highlightedItem.entityId);
-			if (target && target.streamMessages.length === 0 && target.channel.message_count === 0) {
+			if (target && !isChannelActive(target)) {
 				activeOnly = false;
 			}
 		}
@@ -125,12 +170,16 @@
 		activeOnly
 			? channelEntries.filter(
 					(e) =>
-						e.streamMessages.length > 0 ||
-						(e.channel.messages.length === 0 && e.channel.message_count > 0)
+						isChannelActive(e) ||
+						(highlightedItem?.entityType === 'slack_channel' &&
+							highlightedItem.entityId === e.channel.id)
 				)
 			: channelEntries
 	);
-	const hiddenQuietCount = $derived(channelEntries.length - visibleChannels.length);
+	const hiddenChannelCount = $derived(channelEntries.length - visibleChannels.length);
+	const hasHiddenCarryoverOnly = $derived(
+		activeOnly && channelEntries.some((e) => !isChannelActive(e) && e.carryoverCount > 0)
+	);
 
 	function activityBadge(level: string): string {
 		switch (level) {
@@ -361,7 +410,7 @@
 						bind:checked={activeOnly}
 					/>
 					<span>
-						Active only{#if hiddenQuietCount > 0} ({hiddenQuietCount} quiet hidden){/if}
+						Active only{#if hiddenChannelCount > 0} ({hiddenChannelCount} {hasHiddenCarryoverOnly ? 'hidden' : 'quiet hidden'}){/if}
 					</span>
 				</label>
 			</div>
@@ -369,13 +418,13 @@
 			{#if visibleChannels.length === 0}
 				<div class="rounded-lg bg-base-200/35 border border-base-content/10 px-4 py-5 text-xs text-base-content/50 flex items-center justify-between">
 					<span>No active channels{hasActiveFilters ? ' matching filters' : ''}.</span>
-					{#if hiddenQuietCount > 0}
+					{#if hiddenChannelCount > 0}
 						<button
 							type="button"
 							class="btn btn-xs btn-ghost text-primary"
 							onclick={() => (activeOnly = false)}
 						>
-							Show {hiddenQuietCount} quiet
+							Show {hiddenChannelCount} {hasHiddenCarryoverOnly ? 'hidden' : 'quiet'}
 						</button>
 					{/if}
 				</div>
