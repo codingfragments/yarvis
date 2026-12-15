@@ -242,9 +242,10 @@ export interface ActionItemPreviewV2 {
 
 export interface QuestionPreviewV2 {
 	id: number;
+	external_key?: string | null;
 	title: string;
 	context: string;
-	status: 'pending' | 'answered' | 'processed' | string;
+	status: 'pending' | 'answered' | 'processed' | 'dismissed' | 'expired' | string;
 	answer: string | null;
 	asked_date: string;
 	answered_at: string | null;

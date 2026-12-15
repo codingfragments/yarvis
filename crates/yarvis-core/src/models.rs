@@ -246,6 +246,7 @@ pub struct ActionItemPreview {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QuestionPreview {
     pub id: i64,
+    pub external_key: Option<String>,
     pub title: String,
     pub context: String,
     pub status: String,

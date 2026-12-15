@@ -33,6 +33,7 @@
 			action: ActionItemPreviewV2
 		) => Promise<{ status: 'created' | 'exists' } | null>;
 		onOpenQuestion: (q: QuestionPreviewV2) => void;
+		onDismissQuestion?: (questionId: number) => void;
 	}
 
 	let {
@@ -48,7 +49,8 @@
 		onToggleActionDone,
 		onDismissAction,
 		onSendActionToThings,
-		onOpenQuestion
+		onOpenQuestion,
+		onDismissQuestion
 	}: Props = $props();
 
 	let todoFilter = $state<'open' | 'completed' | 'all'>('open');
@@ -88,8 +90,10 @@
 
 	const visibleQuestions = $derived.by(() => {
 		if (qFilter === 'pending') return baseQuestions.filter((q) => q.status === 'pending');
-		if (qFilter === 'answered') return baseQuestions.filter((q) => q.status !== 'pending');
-		return baseQuestions;
+		if (qFilter === 'answered') {
+			return baseQuestions.filter((q) => q.status === 'answered' || q.status === 'processed');
+		}
+		return baseQuestions.filter((q) => q.status !== 'dismissed' && q.status !== 'expired');
 	});
 
 	const pendingQCount = $derived(baseQuestions.filter((q) => q.status === 'pending').length);
@@ -335,7 +339,7 @@
 							: 'btn-ghost border border-base-content/10'}"
 						onclick={() => (qScope = 'today')}
 					>
-						This Day
+						Through Day
 					</button>
 				</div>
 
@@ -378,13 +382,25 @@
 								</span>
 								<span class="text-sm font-medium text-base-content/95">{q.title}</span>
 							</div>
-							<button
-								type="button"
-								class="btn btn-xs btn-ghost text-primary shrink-0"
-								onclick={() => onOpenQuestion(q)}
-							>
-								{q.answer ? 'Edit' : 'Answer'}
-							</button>
+							<div class="flex items-center gap-1 shrink-0">
+								{#if q.status === 'pending' && onDismissQuestion}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-base-content/50 hover:text-error"
+										onclick={() => onDismissQuestion(q.id)}
+										title="Dismiss question without answering"
+									>
+										Dismiss
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn btn-xs btn-ghost text-primary"
+									onclick={() => onOpenQuestion(q)}
+								>
+									{q.answer ? 'Edit' : 'Answer'}
+								</button>
+							</div>
 						</div>
 
 						{#if q.context}

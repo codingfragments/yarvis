@@ -9,8 +9,8 @@ use yarvis_core::activity_log::{
     sanitize_json_value, ActivityLogEvent,
 };
 use yarvis_core::actions::{
-    list_answered_questions, list_open_actions, mark_question_processed, upsert_action_item,
-    upsert_question, UpsertActionItemInput, UpsertQuestionInput,
+    close_question, list_answered_questions, list_open_actions, mark_question_processed,
+    upsert_action_item, upsert_question, UpsertActionItemInput, UpsertQuestionInput,
 };
 use yarvis_core::bootstrap::{
     cache_slack_channels, filter_candidates, get_run_bootstrap, CandidateItemInput,
@@ -47,7 +47,10 @@ use yarvis_core::streams::{
 };
 use yarvis_core::tags::{list_tags, upsert_tag, UpsertTagInput};
 use yarvis_core::feedback::{list_feedback, update_feedback, UpdateFeedbackInput};
-use yarvis_core::topics::{list_tracked_topics, upsert_topic_update, UpsertTopicUpdateInput};
+use yarvis_core::topics::{
+    apply_answered_topic_stage, list_tracked_topics, upsert_topic_update,
+    ApplyAnsweredTopicStageInput, UpsertTopicUpdateInput,
+};
 
 const OVERVIEW_DOC: &str = r#"# Yarvis Dashboard v2 — MCP Overview
 
@@ -690,15 +693,15 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "upsert_question",
-            "description": "Create or update a briefing question keyed by external_key. Preserves user answer and answered/processed status.",
+            "description": "Create or update a briefing question keyed by a stable semantic external_key (e.g. 'q:v1:watch:xbow', 'q:v1:schedule:<id>', 'q:v1:stance:<slug>:<episode>'). Preserves user answer, answered/processed status, and FTS answer text. Always pass asked_date = bootstrap.date (local logical date).",
             "inputSchema": {
                 "type": "object",
                 "required": ["title"],
                 "properties": {
-                    "external_key": { "type": "string" },
+                    "external_key": { "type": "string", "description": "Stable semantic decision key (e.g. q:v1:<category>:<subject>) to prevent duplicate questions across runs." },
                     "title": { "type": "string" },
-                    "context": { "type": "string" },
-                    "asked_date": { "type": "string", "description": "Optional YYYY-MM-DD (defaults to today UTC)" },
+                    "context": { "type": "string", "description": "Concrete options, brief evidence/source, and what the user's answer changes." },
+                    "asked_date": { "type": "string", "description": "Logical local date YYYY-MM-DD (pass bootstrap.date)." },
                     "tags": { "type": "array", "items": { "type": "string", "description": "namespace:slug" } }
                 },
                 "additionalProperties": false
@@ -717,12 +720,40 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "mark_question_processed",
-            "description": "Mark an answered question as processed once the harness has incorporated the user's answer.",
+            "description": "Mark an answered question as processed ONLY AFTER its answer has been incorporated into this run (and any confirmed config/stage updates applied).",
             "inputSchema": {
                 "type": "object",
                 "required": ["question_id"],
                 "properties": {
                     "question_id": { "type": "integer" }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "close_question",
+            "description": "Retire a pending question without fabricating an answer: 'expired' when a time-bound scheduling/conflict window has passed, or 'dismissed' when no longer relevant. Refuses to overwrite answered/processed decisions.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["question_id", "status"],
+                "properties": {
+                    "question_id": { "type": "integer" },
+                    "status": { "type": "string", "enum": ["dismissed", "expired"] }
+                },
+                "additionalProperties": false
+            }
+        }),
+        json!({
+            "name": "apply_answered_topic_stage",
+            "description": "Apply a user-confirmed deal/topic stage change from an answered question directly to tracked_topics.stage (preserving all other watchlist config, tags, and docs). Requires an answered/processed question with non-empty answer and checks expected_current_stage before writing.",
+            "inputSchema": {
+                "type": "object",
+                "required": ["question_id", "topic_slug", "new_stage"],
+                "properties": {
+                    "question_id": { "type": "integer", "description": "ID of the answered question authorizing this stage update." },
+                    "topic_slug": { "type": "string", "description": "Slug in tracked_topics (e.g. 'meticulous', 'tensorlake')." },
+                    "expected_current_stage": { "type": ["string", "null"], "description": "Current stage seen in bootstrap.watchlist_stages (null or empty if currently unset)." },
+                    "new_stage": { "type": "string", "description": "Confirmed stage value (e.g. 'active', 'diligence', 'post_loi', 'late_stage_ma', 'passed', 'closed')." }
                 },
                 "additionalProperties": false
             }
@@ -1030,7 +1061,7 @@ fn tools_list() -> Value {
         }),
         json!({
             "name": "get_run_bootstrap",
-            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, tiered RFC 3339 lookback windows (slack_since, vip_slack_since, slack_carryover_since, email_since with Smart Weekday Lookback Clamp), cadence-filtered due_topics, compact valid_tags, cached Slack channel IDs, open_slack_carryovers (active unanswered/saved items for hourly reconciliation), open_actions, answered_questions, pending_instructions, and compact formatting_guidelines.",
+            "description": "Single-call compact startup bootstrap replacing 6-7 verbose Phase 0 calls. Deterministically computes run_type (morning|update), today/tomorrow, tiered RFC 3339 lookback windows (slack_since, vip_slack_since, slack_carryover_since, email_since with Smart Weekday Lookback Clamp), cadence-filtered due_topics + full watchlist_stages, compact valid_tags, cached Slack channel IDs, open_slack_carryovers, open_actions, pending_questions + answered_questions + question_counts, pending_instructions, and compact formatting_guidelines.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -1793,6 +1824,30 @@ pub fn handle_request_with_docs(
                             .and_then(|c| mark_question_processed(&c, id))
                             .map_err(|e| (-32602, e.to_string()))
                             .and_then(|q| text_result(&q))
+                    })
+                }
+                "close_question" => {
+                    let qid = args
+                        .get("question_id")
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| (-32602, "Missing integer question_id".to_string()));
+                    let status = args
+                        .get("status")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    qid.and_then(|id| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| close_question(&c, id, status))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|q| text_result(&q))
+                    })
+                }
+                "apply_answered_topic_stage" => {
+                    parse_args::<ApplyAnsweredTopicStageInput>(args).and_then(|input| {
+                        open_and_migrate(db_path)
+                            .and_then(|c| apply_answered_topic_stage(&c, &input))
+                            .map_err(|e| (-32602, e.to_string()))
+                            .and_then(|res| text_result(&res))
                     })
                 }
                 "start_briefing_run" => {
@@ -3828,6 +3883,256 @@ mod tests {
         assert_eq!(rec_json["resolved_messages"], 2);
         assert_eq!(rec_json["resolved_dms"], 1);
         assert_eq!(rec_json["updated_channels"], 1);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn mcp_question_bootstrap_close_and_apply_answered_topic_stage() {
+        use yarvis_core::actions::answer_question;
+        use yarvis_core::topics::{upsert_tracked_topic, UpsertTrackedTopicInput};
+
+        let tmp = std::env::temp_dir().join(format!(
+            "yarvis-mcp-questions-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp);
+        let docs_dir = std::env::temp_dir().join(format!(
+            "yarvis-mcp-questions-docs-{}",
+            std::process::id()
+        ));
+
+        // 1. tools/list advertises close_question and apply_answered_topic_stage
+        let tools_res = handle_request_with_docs(
+            &json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let names: Vec<&str> = tools_res["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert!(names.contains(&"close_question"));
+        assert!(names.contains(&"apply_answered_topic_stage"));
+
+        // 2. Seed a tracked deal with stage = "passed" (and weekly cadence so it's in watchlist_stages even when quiet)
+        {
+            let conn = open_and_migrate(&tmp).unwrap();
+            upsert_tracked_topic(
+                &conn,
+                &docs_dir,
+                &UpsertTrackedTopicInput {
+                    id: None,
+                    slug: Some("meticulous".into()),
+                    title: "Meticulous".into(),
+                    kind: Some("deal".into()),
+                    stage: Some("passed".into()),
+                    description: Some("Frontend testing startup".into()),
+                    search_guidance: Some("Check #corpdev-backroom".into()),
+                    keywords: Some(vec!["meticulous".into()]),
+                    slack_channels: None,
+                    key_contacts: None,
+                    internal_leads: None,
+                    show_in_lens: Some(true),
+                    generate_brief: Some(false),
+                    tag_id: None,
+                    tracking_prompt: None,
+                    sources_json: None,
+                    color: None,
+                    cadence: Some("weekly".into()),
+                    active: Some(true),
+                    sort_order: None,
+                    doc_ownership: None,
+                    doc_path_override: None,
+                },
+            )
+            .unwrap();
+        }
+
+        // 3. Upsert two questions via MCP (one stage question + one time-bound scheduling question)
+        let q1_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_question",
+                    "arguments": {
+                        "external_key": "q:v1:stage:meticulous",
+                        "title": "Confirm Meticulous deal stage",
+                        "context": "Active POC & LOI traffic while DB stage is passed.",
+                        "asked_date": "2026-12-15"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let q1_id = serde_json::from_str::<Value>(q1_res["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+
+        let q2_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "upsert_question",
+                    "arguments": {
+                        "external_key": "q:v1:schedule:scaleops",
+                        "title": "ScaleOps slot: Dec 21 vs Dec 22?",
+                        "context": "Dec 21 overrides sec pod sync.",
+                        "asked_date": "2026-12-15"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let q2_id = serde_json::from_str::<Value>(q2_res["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+
+        // 4. apply_answered_topic_stage MUST reject unanswered question
+        let reject_unans = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 4,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_answered_topic_stage",
+                    "arguments": {
+                        "question_id": q1_id,
+                        "topic_slug": "meticulous",
+                        "expected_current_stage": "passed",
+                        "new_stage": "active"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(reject_unans.get("error").is_some());
+
+        // 5. User answers q1; bootstrap exposes pending_questions, answered_questions (with external_key), question_counts, watchlist_stages
+        {
+            let conn = open_and_migrate(&tmp).unwrap();
+            answer_question(&conn, q1_id, "Meticulous is an active deal.").unwrap();
+        }
+        let boot_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 5,
+                "method": "tools/call",
+                "params": { "name": "get_run_bootstrap", "arguments": { "date": "2026-12-15" } }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let boot: Value =
+            serde_json::from_str(boot_res["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(boot["pending_questions"].as_array().unwrap().len(), 1);
+        assert_eq!(boot["pending_questions"][0]["external_key"], "q:v1:schedule:scaleops");
+        assert_eq!(boot["answered_questions"].as_array().unwrap().len(), 1);
+        assert_eq!(boot["answered_questions"][0]["external_key"], "q:v1:stage:meticulous");
+        assert_eq!(boot["question_counts"]["created_today"], 2);
+        assert_eq!(boot["question_counts"]["pending_total"], 1);
+        assert_eq!(boot["watchlist_stages"][0]["slug"], "meticulous");
+        assert_eq!(boot["watchlist_stages"][0]["stage"], "passed");
+
+        // 6. Stage mismatch guard rejects wrong expected_current_stage
+        let reject_mismatch = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 6,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_answered_topic_stage",
+                    "arguments": {
+                        "question_id": q1_id,
+                        "topic_slug": "meticulous",
+                        "expected_current_stage": "diligence",
+                        "new_stage": "active"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(reject_mismatch.get("error").is_some());
+
+        // 7. Valid apply_answered_topic_stage updates ONLY stage and preserves search_guidance/description
+        let apply_ok = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 7,
+                "method": "tools/call",
+                "params": {
+                    "name": "apply_answered_topic_stage",
+                    "arguments": {
+                        "question_id": q1_id,
+                        "topic_slug": "meticulous",
+                        "expected_current_stage": "passed",
+                        "new_stage": "active"
+                    }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(apply_ok.get("error").is_none());
+        let apply_json: Value =
+            serde_json::from_str(apply_ok["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(apply_json["previous_stage"], "passed");
+        assert_eq!(apply_json["new_stage"], "active");
+
+        // 8. Expire q2 via close_question -> pending_total drops to 0 and created_today excludes expired
+        let exp_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 8,
+                "method": "tools/call",
+                "params": {
+                    "name": "close_question",
+                    "arguments": { "question_id": q2_id, "status": "expired" }
+                }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        assert!(exp_res.get("error").is_none());
+
+        let boot2_res = handle_request_with_docs(
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 9,
+                "method": "tools/call",
+                "params": { "name": "get_run_bootstrap", "arguments": { "date": "2026-12-15" } }
+            }),
+            &tmp,
+            &docs_dir,
+        )
+        .unwrap();
+        let boot2: Value =
+            serde_json::from_str(boot2_res["result"]["content"][0]["text"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(boot2["question_counts"]["pending_total"], 0);
+        assert_eq!(boot2["watchlist_stages"][0]["stage"], "active");
 
         let _ = std::fs::remove_file(&tmp);
     }

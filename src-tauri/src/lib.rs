@@ -122,6 +122,7 @@ pub fn run() {
             commands::dashboard_v2::dashboard_v2_set_action_status,
             commands::dashboard_v2::dashboard_v2_set_action_things_key,
             commands::dashboard_v2::dashboard_v2_answer_question,
+            commands::dashboard_v2::dashboard_v2_close_question,
             commands::dashboard_v2::dashboard_v2_list_all_questions,
             commands::dashboard_v2::dashboard_v2_delete_question,
             commands::dashboard_v2::dashboard_v2_purge_questions,
