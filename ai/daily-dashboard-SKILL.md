@@ -1,7 +1,7 @@
 ---
 name: daily-dashboard
-version: 2.21.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. tiered Slack lookbacks, `open_slack_carryovers[]`, `pending_questions[]`, `question_counts`, `watchlist_stages[]`, `pending_instructions[]`, and `formatting_guidelines`), 3-layer Slack sweep with hourly `reconcile_slack_carryovers`, structured 6-category Question discovery + answer application (`apply_answered_topic_stage`, `close_question`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.21.1
+description: "Populates and updates Yarvis Dashboard v2 in SQLite WAL via `yarvis mcp` using deterministic local Calendar sync (`sync_calendar_gws`), reply-safe Gmail delta (`fetch_gmail_delta_gws`), single-call `get_run_bootstrap`, 3-layer Slack sweep with hourly `reconcile_slack_carryovers`, structured 6-category Question discovery + answer application (`apply_answered_topic_stage`, `close_question`), 1:1 prep, managed quick briefs, and `run_doctor`. Invoked ONLY by /daily-dashboard. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ."
 ---
 
 # daily-dashboard Skill (v2.21, `yarvis mcp`)

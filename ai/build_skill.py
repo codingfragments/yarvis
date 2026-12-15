@@ -62,6 +62,14 @@ def build_one(out_dir: Path, skill_name: str, src_filename: str) -> None:
         )
         sys.exit(1)
 
+    desc = fm.get("description", "")
+    if len(desc) > 1024:
+        print(
+            f"ERROR: description in {src_filename} is {len(desc)} chars (Claude Desktop max is 1024)",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     skill_path = out_dir / f"{skill_name}.skill"
     zip_path = out_dir / f"{skill_name}.zip"
 
