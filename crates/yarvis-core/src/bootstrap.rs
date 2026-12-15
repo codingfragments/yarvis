@@ -1,4 +1,4 @@
-use crate::actions::{list_answered_questions, list_open_actions};
+use crate::actions::{list_answered_questions, list_open_actions, list_pending_questions};
 use crate::config::{
     get_harness_config, CalendarClassificationConfig, EmailAutoFilePattern, UserProfileConfig,
 };
@@ -90,9 +90,35 @@ pub struct CompactOpenAction {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CompactAnsweredQuestion {
     pub id: i64,
+    pub external_key: Option<String>,
     pub status: String,
     pub title: String,
+    pub context: String,
     pub answer: String,
+    pub answered_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactPendingQuestion {
+    pub id: i64,
+    pub external_key: Option<String>,
+    pub title: String,
+    pub context: String,
+    pub asked_date: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuestionCounts {
+    pub created_today: usize,
+    pub pending_total: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactTopicStage {
+    pub slug: String,
+    pub title: String,
+    pub kind: String,
+    pub stage: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -114,9 +140,14 @@ pub struct RunBootstrap {
     pub open_slack_carryovers: Vec<CompactOpenSlackCarryover>,
     pub due_topics: Vec<CompactDueTopic>,
     pub quiet_not_due_topics: Vec<String>,
+    /// Compact stage snapshot for ALL active watchlist items (due and not-due) so incremental
+    /// runs can detect stage mismatches accurately without extra calls.
+    pub watchlist_stages: Vec<CompactTopicStage>,
     pub valid_tags: Vec<String>,
     pub open_actions: Vec<CompactOpenAction>,
+    pub pending_questions: Vec<CompactPendingQuestion>,
     pub answered_questions: Vec<CompactAnsweredQuestion>,
+    pub question_counts: QuestionCounts,
     pub pending_instructions: Vec<ClaudeInstruction>,
     pub existing_today_event_count: i64,
     pub existing_tomorrow_event_count: i64,
@@ -491,6 +522,17 @@ pub fn get_run_bootstrap(
         }
     }
 
+    let watchlist_stages: Vec<CompactTopicStage> = cfg
+        .watchlist
+        .iter()
+        .map(|t| CompactTopicStage {
+            slug: t.slug.clone(),
+            title: t.title.clone(),
+            kind: t.kind.clone(),
+            stage: t.stage.clone(),
+        })
+        .collect();
+
     let valid_tags: Vec<String> = list_tags(conn, None, None, false)?
         .into_iter()
         .filter(|t| t.namespace == "deal" || t.namespace == "topic")
@@ -508,17 +550,43 @@ pub fn get_run_bootstrap(
         })
         .collect();
 
+    let pending_questions: Vec<CompactPendingQuestion> = list_pending_questions(conn)?
+        .into_iter()
+        .map(|q| CompactPendingQuestion {
+            id: q.id,
+            external_key: q.external_key,
+            title: q.title,
+            context: q.context,
+            asked_date: q.asked_date,
+        })
+        .collect();
+
     let answered_questions: Vec<CompactAnsweredQuestion> = list_answered_questions(conn, true)?
         .into_iter()
         .filter_map(|q| {
             q.answer.map(|ans| CompactAnsweredQuestion {
                 id: q.id,
+                external_key: q.external_key,
                 status: q.status,
                 title: q.title,
+                context: q.context,
                 answer: ans,
+                answered_at: q.answered_at,
             })
         })
         .collect();
+
+    let created_today: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM questions WHERE asked_date = ?1 AND status NOT IN ('dismissed', 'expired')",
+            params![today],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    let question_counts = QuestionCounts {
+        created_today: created_today.max(0) as usize,
+        pending_total: pending_questions.len(),
+    };
 
     let pending_instructions = list_pending_for_run(conn).unwrap_or_default();
 
@@ -666,9 +734,12 @@ pub fn get_run_bootstrap(
         open_slack_carryovers,
         due_topics,
         quiet_not_due_topics,
+        watchlist_stages,
         valid_tags,
         open_actions,
+        pending_questions,
         answered_questions,
+        question_counts,
         pending_instructions,
         existing_today_event_count,
         existing_tomorrow_event_count,

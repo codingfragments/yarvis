@@ -253,7 +253,7 @@ pub fn get_period_summary(
     // 4. Answered / processed questions during [from, to]
     let (q_filter, q_binds) = build_tag_filter_sql("question", "q.id", &tag_groups, 3);
     let q_sql = format!(
-        "SELECT q.id, q.title, q.context, q.status, q.answer, q.asked_date, q.answered_at, q.processed_at
+        "SELECT q.id, q.external_key, q.title, q.context, q.status, q.answer, q.asked_date, q.answered_at, q.processed_at
          FROM questions q
          WHERE q.status IN ('answered', 'processed')
            AND (
@@ -274,13 +274,14 @@ pub fn get_period_summary(
         .query_map(q_params.as_slice(), |r| {
             Ok(QuestionPreview {
                 id: r.get(0)?,
-                title: r.get(1)?,
-                context: r.get(2)?,
-                status: r.get(3)?,
-                answer: r.get(4)?,
-                asked_date: r.get(5)?,
-                answered_at: r.get(6)?,
-                processed_at: r.get(7)?,
+                external_key: r.get(1)?,
+                title: r.get(2)?,
+                context: r.get(3)?,
+                status: r.get(4)?,
+                answer: r.get(5)?,
+                asked_date: r.get(6)?,
+                answered_at: r.get(7)?,
+                processed_at: r.get(8)?,
                 tags: Vec::new(),
             })
         })?

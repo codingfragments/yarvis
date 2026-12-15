@@ -6,7 +6,7 @@ use std::process::Command;
 use std::time::Instant;
 use tauri::{AppHandle, State};
 use yarvis_core::actions::{
-    answer_question, create_manual_action, delete_question, list_all_questions,
+    answer_question, close_question, create_manual_action, delete_question, list_all_questions,
     purge_old_questions, set_action_status, set_action_things_key, CreateManualActionInput,
 };
 use yarvis_core::activity_log::{
@@ -392,6 +392,17 @@ pub fn dashboard_v2_list_all_questions(db_path: String) -> Result<Vec<QuestionPr
     let path = resolve_db(&db_path);
     let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
     list_all_questions(&conn).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn dashboard_v2_close_question(
+    db_path: String,
+    question_id: i64,
+    status: String,
+) -> Result<QuestionPreview, String> {
+    let path = resolve_db(&db_path);
+    let conn = open_and_migrate(&path).map_err(|e| e.to_string())?;
+    close_question(&conn, question_id, &status).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -514,8 +514,24 @@ export function getDashboardV2Store() {
 				await v2Service.answerQuestion(activeDbPath, target.id, answer);
 				questionEditor = { open: false, question: null, saving: false, error: null };
 				await this.silentRefresh();
+				if (allQuestions.length > 0) {
+					void this.loadAllQuestions();
+				}
 			} catch (e) {
 				questionEditor = { ...questionEditor, saving: false, error: String(e) };
+			}
+		},
+
+		async dismissQuestion(questionId: number) {
+			if (!activeDbPath || !isTauri()) return;
+			try {
+				await v2Service.closeQuestion(activeDbPath, questionId, 'dismissed');
+				await this.silentRefresh();
+				if (allQuestions.length > 0) {
+					void this.loadAllQuestions();
+				}
+			} catch (e) {
+				error = String(e);
 			}
 		},
 

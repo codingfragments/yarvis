@@ -417,12 +417,14 @@ pub fn get_day_overview_with_docs_dir(
         }
     }
 
-    // Questions (filtered by tag groups)
+    // Questions (filtered by tag groups; retired dismissed/expired excluded from active day overview)
     let (q_filter, q_binds) = build_tag_filter_sql("question", "q.id", &tag_groups, 2);
     let q_sql = format!(
-        "SELECT q.id, q.title, q.context, q.status, q.answer, q.asked_date, q.answered_at, q.processed_at
+        "SELECT q.id, q.external_key, q.title, q.context, q.status, q.answer, q.asked_date, q.answered_at, q.processed_at
          FROM questions q
-         WHERE q.asked_date <= ?1 {q_filter}
+         WHERE q.asked_date <= ?1
+           AND q.status NOT IN ('dismissed', 'expired')
+           {q_filter}
          ORDER BY
             CASE q.status WHEN 'pending' THEN 0 WHEN 'answered' THEN 1 ELSE 2 END,
             q.asked_date DESC,
@@ -438,13 +440,14 @@ pub fn get_day_overview_with_docs_dir(
         .query_map(q_params.as_slice(), |r| {
             Ok(QuestionPreview {
                 id: r.get(0)?,
-                title: r.get(1)?,
-                context: r.get(2)?,
-                status: r.get(3)?,
-                answer: r.get(4)?,
-                asked_date: r.get(5)?,
-                answered_at: r.get(6)?,
-                processed_at: r.get(7)?,
+                external_key: r.get(1)?,
+                title: r.get(2)?,
+                context: r.get(3)?,
+                status: r.get(4)?,
+                answer: r.get(5)?,
+                asked_date: r.get(6)?,
+                answered_at: r.get(7)?,
+                processed_at: r.get(8)?,
                 tags: Vec::new(),
             })
         })?

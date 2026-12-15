@@ -347,6 +347,18 @@ export async function answerQuestion(
 	});
 }
 
+export async function closeQuestion(
+	dbPath: string,
+	questionId: number,
+	status: 'dismissed' | 'expired' = 'dismissed'
+): Promise<QuestionPreviewV2> {
+	return invoke<QuestionPreviewV2>('dashboard_v2_close_question', {
+		dbPath,
+		questionId,
+		status
+	});
+}
+
 export async function listAllQuestions(dbPath: string): Promise<QuestionPreviewV2[]> {
 	return invoke<QuestionPreviewV2[]>('dashboard_v2_list_all_questions', { dbPath });
 }

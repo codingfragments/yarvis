@@ -100,13 +100,14 @@ fn row_to_action(r: &rusqlite::Row<'_>) -> rusqlite::Result<ActionItemPreview> {
 fn row_to_question(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuestionPreview> {
     Ok(QuestionPreview {
         id: r.get(0)?,
-        title: r.get(1)?,
-        context: r.get(2)?,
-        status: r.get(3)?,
-        answer: r.get(4)?,
-        asked_date: r.get(5)?,
-        answered_at: r.get(6)?,
-        processed_at: r.get(7)?,
+        external_key: r.get(1)?,
+        title: r.get(2)?,
+        context: r.get(3)?,
+        status: r.get(4)?,
+        answer: r.get(5)?,
+        asked_date: r.get(6)?,
+        answered_at: r.get(7)?,
+        processed_at: r.get(8)?,
         tags: Vec::new(),
     })
 }
@@ -133,7 +134,7 @@ pub fn get_action_by_id(conn: &Connection, action_id: i64) -> Result<Option<Acti
 pub fn get_question_by_id(conn: &Connection, question_id: i64) -> Result<Option<QuestionPreview>> {
     let item = conn
         .query_row(
-            "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+            "SELECT id, external_key, title, context, status, answer, asked_date, answered_at, processed_at
              FROM questions WHERE id = ?1",
             params![question_id],
             row_to_question,
@@ -510,6 +511,22 @@ pub fn upsert_question(
         attach_tag_specs(&tx, "question", id, specs)?;
     }
 
+    // Index the persisted row (preserving original asked_date, merged context, and existing answer)
+    let (persisted_date, persisted_title, persisted_ctx, persisted_ans): (
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = tx.query_row(
+        "SELECT asked_date, title, context, answer FROM questions WHERE id = ?1",
+        params![id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+    )?;
+    let fts_body = format!(
+        "{} {}",
+        persisted_ctx,
+        persisted_ans.as_deref().unwrap_or("")
+    );
     tx.execute(
         "DELETE FROM search_fts WHERE entity_type = 'question' AND entity_id = ?1",
         params![id],
@@ -517,7 +534,7 @@ pub fn upsert_question(
     tx.execute(
         "INSERT INTO search_fts (entity_type, entity_id, date, title, body, tags_text)
          VALUES ('question', ?1, ?2, ?3, ?4, '')",
-        params![id, asked_date, title, context],
+        params![id, persisted_date, persisted_title, fts_body.trim()],
     )?;
 
     tx.commit()?;
@@ -527,7 +544,8 @@ pub fn upsert_question(
 
 /// Save or update a user's answer to any question (pending, answered, OR processed — because
 /// SQLite `questions` is the live authoritative Decisions Log, never locked out after processing!).
-/// Saving empty text reverts the question to `pending`.
+/// Saving empty text reverts the question to `pending`. Editing a processed answer clears
+/// `processed_at` so the next briefing run knows to re-incorporate the updated answer.
 pub fn answer_question(
     conn: &Connection,
     question_id: i64,
@@ -545,7 +563,7 @@ pub fn answer_question(
         )?;
     } else {
         conn.execute(
-            "UPDATE questions SET status = 'answered', answer = ?1, answered_at = ?2, updated_at = ?2 WHERE id = ?3",
+            "UPDATE questions SET status = 'answered', answer = ?1, answered_at = ?2, processed_at = NULL, updated_at = ?2 WHERE id = ?3",
             params![trimmed, now, question_id],
         )?;
     }
@@ -566,15 +584,66 @@ pub fn answer_question(
         .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))
 }
 
-/// List all questions (pending, answered, and processed) newest first for the Answers Manager UI.
+/// Retire a pending question without fabricating an answer (`dismissed` by user or `expired` after deadline).
+/// Refuses to overwrite an already `answered` or `processed` decision.
+pub fn close_question(
+    conn: &Connection,
+    question_id: i64,
+    status: &str,
+) -> Result<QuestionPreview> {
+    let st = status.trim().to_lowercase();
+    if st != "dismissed" && st != "expired" {
+        return Err(CoreError::Message(format!(
+            "Invalid close status '{st}': expected 'dismissed' or 'expired'"
+        )));
+    }
+    let current = get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))?;
+    if matches!(current.status.as_str(), "answered" | "processed") {
+        return Err(CoreError::Message(format!(
+            "Cannot mark an {} question as '{st}' (preserves Decisions Log)",
+            current.status
+        )));
+    }
+    let now = now_utc();
+    conn.execute(
+        "UPDATE questions SET status = ?1, updated_at = ?2 WHERE id = ?3",
+        params![st, now, question_id],
+    )?;
+    get_question_by_id(conn, question_id)?
+        .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))
+}
+
+/// List all questions (pending, answered, processed, dismissed, expired) newest first.
 pub fn list_all_questions(conn: &Connection) -> Result<Vec<QuestionPreview>> {
     let mut stmt = conn.prepare(
-        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+        "SELECT id, external_key, title, context, status, answer, asked_date, answered_at, processed_at
          FROM questions
          ORDER BY
-            CASE status WHEN 'answered' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+            CASE status WHEN 'answered' THEN 0 WHEN 'pending' THEN 1 WHEN 'processed' THEN 2 ELSE 3 END,
             COALESCE(answered_at, updated_at) DESC,
             id DESC",
+    )?;
+    let mut items = stmt
+        .query_map([], row_to_question)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    let ids: Vec<i64> = items.iter().map(|q| q.id).collect();
+    let mut tmap = fetch_tags_for_entities(conn, "question", &ids)?;
+    for item in &mut items {
+        if let Some(t) = tmap.remove(&item.id) {
+            item.tags = t;
+        }
+    }
+    Ok(items)
+}
+
+/// List currently pending (unanswered, active) questions newest first for startup bootstrap.
+pub fn list_pending_questions(conn: &Connection) -> Result<Vec<QuestionPreview>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, external_key, title, context, status, answer, asked_date, answered_at, processed_at
+         FROM questions
+         WHERE status = 'pending'
+         ORDER BY asked_date DESC, id DESC",
     )?;
     let mut items = stmt
         .query_map([], row_to_question)?
@@ -618,7 +687,7 @@ pub fn purge_old_questions(
     let where_sql = if include_pending {
         "asked_date < ?1"
     } else {
-        "status IN ('answered', 'processed') AND COALESCE(SUBSTR(answered_at, 1, 10), asked_date) < ?1"
+        "status IN ('answered', 'processed', 'dismissed', 'expired') AND COALESCE(SUBSTR(answered_at, 1, 10), asked_date) < ?1"
     };
 
     let mut stmt = conn.prepare(&format!("SELECT id FROM questions WHERE {where_sql}"))?;
@@ -647,14 +716,15 @@ pub fn purge_old_questions(
 pub fn mark_question_processed(conn: &Connection, question_id: i64) -> Result<QuestionPreview> {
     let current = get_question_by_id(conn, question_id)?
         .ok_or_else(|| CoreError::Message(format!("Question id {question_id} not found")))?;
-    if current.status == "pending" {
-        return Err(CoreError::Message(
-            "Cannot mark a pending (unanswered) question as processed".into(),
-        ));
+    if !matches!(current.status.as_str(), "answered" | "processed") {
+        return Err(CoreError::Message(format!(
+            "Cannot mark a {} question as processed (must be answered first)",
+            current.status
+        )));
     }
     let now = now_utc();
     conn.execute(
-        "UPDATE questions SET status = 'processed', processed_at = COALESCE(processed_at, ?1), updated_at = ?1 WHERE id = ?2",
+        "UPDATE questions SET status = 'processed', processed_at = ?1, updated_at = ?1 WHERE id = ?2",
         params![now, question_id],
     )?;
     get_question_by_id(conn, question_id)?
@@ -666,12 +736,12 @@ pub fn list_answered_questions(
     include_processed: bool,
 ) -> Result<Vec<QuestionPreview>> {
     let sql = if include_processed {
-        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+        "SELECT id, external_key, title, context, status, answer, asked_date, answered_at, processed_at
          FROM questions
          WHERE status IN ('answered', 'processed')
          ORDER BY COALESCE(answered_at, updated_at) DESC, id DESC"
     } else {
-        "SELECT id, title, context, status, answer, asked_date, answered_at, processed_at
+        "SELECT id, external_key, title, context, status, answer, asked_date, answered_at, processed_at
          FROM questions
          WHERE status = 'answered'
          ORDER BY COALESCE(answered_at, updated_at) DESC, id DESC"
@@ -837,20 +907,26 @@ mod tests {
         assert_eq!(ans.answer.as_deref(), Some("Yes, ask Marcus to cover."));
         assert!(ans.answered_at.is_some());
 
-        // Rerun upsert must preserve user's answer
+        // Rerun upsert must preserve user's answer AND keep answer-only text indexed in search_fts
         let rerun = upsert_question(
             &conn,
             &UpsertQuestionInput {
                 external_key: Some("q-001".into()),
                 title: "Delegate Globex call?".into(),
                 context: Some("Updated context".into()),
-                asked_date: Some("2026-12-01".into()),
+                asked_date: Some("2026-12-09".into()),
                 tags: None,
             },
         )
         .unwrap();
         assert_eq!(rerun.status, "answered");
+        assert_eq!(rerun.external_key.as_deref(), Some("q-001"));
         assert_eq!(rerun.answer.as_deref(), Some("Yes, ask Marcus to cover."));
+        let fts_hits = crate::search::search_fts(&conn, "Marcus", None, 10).unwrap();
+        assert!(
+            fts_hits.iter().any(|h| h.entity_type == "question" && h.entity_id == q.id),
+            "answer text must stay searchable in FTS after keyed rerun"
+        );
 
         // Harness reads answered questions
         assert_eq!(list_answered_questions(&conn, false).unwrap().len(), 1);
@@ -868,16 +944,39 @@ mod tests {
         assert!(list_answered_questions(&conn, false).unwrap().is_empty());
         assert_eq!(list_answered_questions(&conn, true).unwrap().len(), 1);
 
-        // Editing a processed question IS allowed (live source of truth!) and transitions back to answered
+        // Editing a processed question IS allowed (live source of truth!), transitions back to answered,
+        // and clears processed_at so the next run records a fresh processing timestamp.
         let revised = answer_question(&conn, q.id, "Updated: Elena will cover instead.").unwrap();
         assert_eq!(revised.status, "answered");
+        assert!(revised.processed_at.is_none());
         assert_eq!(
             revised.answer.as_deref(),
             Some("Updated: Elena will cover instead.")
         );
+        // close_question refuses to overwrite an answered decision
+        assert!(close_question(&conn, q.id, "expired").is_err());
 
-        // Delete question removes it cleanly
+        // Separate pending question can be retired via close_question ('expired' / 'dismissed')
+        let q_stale = upsert_question(
+            &conn,
+            &UpsertQuestionInput {
+                external_key: Some("q:v1:schedule:slot-1".into()),
+                title: "Pick ScaleOps slot".into(),
+                context: Some("Dec 21 vs Dec 22".into()),
+                asked_date: Some("2026-12-01".into()),
+                tags: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(list_pending_questions(&conn).unwrap().len(), 1);
+        let expired = close_question(&conn, q_stale.id, "expired").unwrap();
+        assert_eq!(expired.status, "expired");
+        assert!(list_pending_questions(&conn).unwrap().is_empty());
+        assert!(mark_question_processed(&conn, q_stale.id).is_err());
+
+        // Delete questions cleanly
         delete_question(&conn, q.id).unwrap();
+        delete_question(&conn, q_stale.id).unwrap();
         assert!(list_all_questions(&conn).unwrap().is_empty());
     }
 }

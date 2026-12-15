@@ -1,10 +1,10 @@
 ---
 name: daily-dashboard
-version: 2.20.0
-description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. tiered Slack lookbacks, `open_slack_carryovers[]`, `pending_instructions[]`, and `formatting_guidelines`), 3-layer Slack sweep (recent + VIP rolling + unanswered/saved carryovers with hourly `reconcile_slack_carryovers`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
+version: 2.21.0
+description: "Populates and updates Yarvis Dashboard v2 directly in SQLite WAL via `yarvis mcp` using deterministic local Google Calendar sync (`sync_calendar_gws`), deterministic reply-safe Gmail pre-collection (`fetch_gmail_delta_gws`), single-call bootstrap (`get_run_bootstrap` incl. tiered Slack lookbacks, `open_slack_carryovers[]`, `pending_questions[]`, `question_counts`, `watchlist_stages[]`, `pending_instructions[]`, and `formatting_guidelines`), 3-layer Slack sweep with hourly `reconcile_slack_carryovers`, structured 6-category Question discovery + answer application (`apply_answered_topic_stage`, `close_question`), dedicated 7-day 1:1 prep synthesis, managed 1-page quick briefs, full-schema batch writers, `get_event_detail` read-back verification, race-free Phase 4 event updates, bounded retries, and self-diagnosing `run_doctor`. Invoked ONLY by /daily-dashboard, never auto-triggered. Supports force=morning|update, date=YYYY-MM-DD, tz=IANA_TZ. Never writes daily.json or question.md, and never generates HTML widgets."
 ---
 
-# daily-dashboard Skill (v2.20, `yarvis mcp`)
+# daily-dashboard Skill (v2.21, `yarvis mcp`)
 
 Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite WAL database** via the **`yarvis` MCP server** (`yarvis mcp`). Yarvis watches the WAL file and pushes every write live to the desktop UI within about 1 second.
 
@@ -25,7 +25,7 @@ Synthesizes and updates the daily briefing directly into Yarvis's local **SQLite
 | `tz={IANA_TZ}` | detected local TZ, else `user_profile.timezone` | Timezone override when traveling. |
 
 Announce startup concisely:
-> Running daily-dashboard v2.20. Run type: [morning | update]. Date: [YYYY-MM-DD]
+> Running daily-dashboard v2.21. Run type: [morning | update]. Date: [YYYY-MM-DD]
 
 ---
 
@@ -40,7 +40,7 @@ Announce startup concisely:
 ## Phase 0 & Phase 1: Single-Call Bootstrap + Instant Local Calendar Sync + Start Run
 
 1. Call **`get_run_bootstrap(date, tz, force_run_type?)`** as your FIRST startup read.
-   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (`slack_since`, `vip_slack_since`, `slack_carryover_since`, `email_since`, with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, **`open_slack_carryovers[]`** (today's active `unanswered`/`saved` Slack items to reconcile on update runs), `valid_tags[]`, `open_actions[]`, `answered_questions[]`, **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), **`formatting_guidelines`** (binding Yarvis UI/Markdown rules for sidebar vs card vs `.md` surfaces), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile` (incl. `slack_user_id`).
+   - Returns: `run_type` (`morning` | `update`), `date` (`today`), `tomorrow`, `active_timezone`, pre-computed RFC 3339 `lookback_windows` (`slack_since`, `vip_slack_since`, `slack_carryover_since`, `email_since`, with automatic Tue-Fri weekday clamp), `config_fingerprint`, pre-filtered `due_topics[]`, `watchlist_stages[]` (stage snapshot for ALL active watchlist items), `vip_slack_channels[]` with pre-cached `resolved_channel_id`s, `slack_channel_cache`, **`open_slack_carryovers[]`** (today's active `unanswered`/`saved` Slack items to reconcile on update runs), `valid_tags[]`, `open_actions[]`, **`pending_questions[]`**, **`answered_questions[]`** (with `external_key`, `context`, `answered_at`), **`question_counts`** (`{ created_today, pending_total }`), **`pending_instructions[]`** (user-entered per-item or recurring instructions from Yarvis!), **`formatting_guidelines`** (binding Yarvis UI/Markdown rules for sidebar vs card vs `.md` surfaces), `email_auto_file_patterns[]`, `calendar_classification`, `intel_search_categories[]`, `user_profile` (incl. `slack_user_id`).
    - Hard stop: if `get_run_bootstrap` fails or returns 0 watchlist items and 0 VIP channels, stop and report it (`finish_briefing_run` with `status: "failed"`).
    - **Formatting contract (Mandatory on every run):** Treat `bootstrap.formatting_guidelines` as active session memory rules for all writes (full reference: `yarvis://docs/formatting-guidelines`). Pass `bootstrap.formatting_guidelines` verbatim into every subagent prompt so every writer formats for Yarvis's 380px Right Rail (`prior_recap` as reverse-chronological bold-dated bullets, bold lead-ins on `talking_points`/`bullets`, max 2-col tables in sidebar fields, no `#`/`##` headings in sidebar fields).
 2. Call `start_briefing_run(date, run_type, summary)` and keep `run_id`.
@@ -51,13 +51,16 @@ Announce startup concisely:
    - Deterministically syncs `today` + `tomorrow` events, maps attendees/RSVPs, drops personal blocks/working locations, collapses duplicate travel, clusters conflicts, auto-links `prep_doc_id`, and returns `brief_matches` (with top excerpts) + compact `events[]`.
    - Because Calendar events are ALREADY in SQLite before Phase 3 starts, there is ZERO race condition for Slack `add_event_update` or topic lookups!
    - *(Fallback: only if `sync_calendar_gws` errors, e.g. expired `gws` token, note the error in warnings and let Subagent 1 fall back to cloud Google Calendar `list_events` + `upsert_calendar_events_batch` + `match_briefs_for_events`.)*
-4. Mark newly answered questions (`status == "answered"`) seen via `mark_question_processed(question_id)`. Never copy answers into `memory.md`.
+5. **Consume & apply `bootstrap.answered_questions[]` BEFORE marking processed (Closed Decision Loop):**
+   - Pass all relevant `answered_questions[]` (both `answered` and `processed`) into the matching subagents so every domain reflects Stefan's live decisions.
+   - If an answered question clearly confirms a deal/topic stage change that differs from `bootstrap.watchlist_stages[]`, apply it deterministically via **`apply_answered_topic_stage(question_id, topic_slug, expected_current_stage, new_stage)`**! (If the answer implies a broader config change not supported via MCP, surface it explicitly in Phase 5 Warnings rather than pretending it was applied.)
+   - **Do NOT** call `mark_question_processed(question_id)` at startup — call it in **Phase 4** ONLY AFTER the answer has been incorporated into this run's synthesis and any confirmed stage update has succeeded. Never copy answers into `memory.md`.
 
 ---
 
 ## Execution Environment (Direct-Write Parallel Subagents + Model Tiering)
 
-Each subagent writes its own domain directly via `yarvis mcp` batch tools and returns ONLY a compact receipt (<= 15 lines). When your Agent tool supports `model`, use **`sonnet`** for mechanical triage/sweep subagents and keep **default/opus** for deal synthesis and the main agent.
+Each subagent writes its own domain directly via `yarvis mcp` batch tools and returns ONLY a compact receipt (<= 15 lines), which MUST end with a **`question_candidates[]`** line: either `none` or `1–2` compact candidates (`category | q:v1:... | title | evidence | consequence | deadline?`). Subagents do **NOT** call `upsert_question` directly — the Main Agent deduplicates, ranks against the daily budget, and writes selected questions in Phase 4! When your Agent tool supports `model`, use **`sonnet`** for mechanical triage/sweep subagents and keep **default/opus** for deal synthesis and the main agent.
 
 ### Morning Run Fan-Out (5 Parallel Subagents)
 Spawn in parallel right after `sync_calendar_gws` completes:
@@ -131,22 +134,41 @@ Calendar is ALREADY synced in Phase 1 via `sync_calendar_gws`! Now run both suba
 - Write each due topic via `upsert_topic_update` (including a concise `signal_level: "quiet"` check-in if checked with no new signal). Pass `long_markdown` only when `doc_ownership == "managed"` and `generate_brief == true`.
 - Commit all daily intel in 1 call via `upsert_intel_items_batch(items)`. Use configured `deal:`/`topic:` slugs from `bootstrap.valid_tags` (bare ad-hoc tags auto-normalize to `custom:<slug>`). Mark unverified claims explicitly as unverified.
 
+### 5. Questions & Decision Discovery (Mandatory Subagent Evaluation + Centralized Selection)
+- **Governing rule:** Ask when Stefan holds missing judgment, preference, or context that would materially change what Yarvis tracks, prioritizes, frames, or recommends. **Do NOT ask** merely because someone asked Stefan to perform a routine task (routine execution stays an `action_item`). Questions and actions may coexist when distinct (e.g., Question = which slot/stance to pick; Action = reply once decided).
+- **6 Qualifying Trigger Categories** (every subagent evaluates its domain and emits `0–2` `question_candidates[]` or explicit `none`):
+  - **A. Watchlist / stage / config calibration:** Credible fresh evidence contradicts `bootstrap.watchlist_stages[]`, or an emerging deal/topic appears repeatedly and isn't tracked (check `bootstrap.watchlist_stages` / `list_tracked_topics(active_only: false, briefs_only: false)` first; nullable `stage: null` alone is NOT a trigger).
+  - **B. Ambiguous external meetings / people:** Internal Slack + Gmail + Yarvis research could not establish identity, purpose, or relevance AND that uncertainty materially changes prep.
+  - **C. Scheduling / conflict tradeoffs (time-bound):** Two viable commitments compete and priorities/RSVPs don't resolve it. Never ask retrospectively after the meeting passed.
+  - **D. Executive / deal stance & judgment:** Conflicting internal signals (e.g. team vs exec view) or an explicit request for Stefan's subjective position on a consequential call/disclosure.
+  - **E. Triage / noise calibration (low frequency, <= 1/week):** Repeated misclassification or recurring blast pattern where one rule improves future runs (never ask 3 separate questions for 3 similar OKR emails).
+  - **F. Ownership & delegation:** Genuinely unclear whether Stefan or another lead owns an ongoing thread/follow-up so Yarvis tracks the right owner.
+- **Anti-Fatigue Guardrails (enforced centrally by Main Agent in Phase 4):**
+  - **Daily budget (cap, never a quota):** `0–3` new on morning runs, `0–1` new on update runs, max **3/day** total (check `bootstrap.question_counts.created_today`). Suppress non-urgent additions when `bootstrap.question_counts.pending_total >= 5`.
+  - **One decision per question:** Never bundle two companies/decisions into one question; include concrete options, brief evidence, and what the answer changes in `context`.
+  - **Stable semantic `external_key` + local date:** Always pass `external_key` (`q:v1:<category>:<subject>`, e.g. `q:v1:watch:xbow`, `q:v1:stage:meticulous`, `q:v1:stance:<slug>:<episode>`, `q:v1:schedule:<id>`, `q:v1:triage:<pattern>`) and `asked_date: bootstrap.date`. Check both `bootstrap.pending_questions[]` and `bootstrap.answered_questions[]` (including legacy unkeyed answers semantically) — never re-ask an already-answered decision without materially new evidence, and never repurpose an answered key for a new decision.
+  - **Retire expired pending questions:** If an entry in `bootstrap.pending_questions[]` is a time-bound scheduling/conflict question whose window has already passed (or whose underlying conflict/stage mismatch is now resolved), call **`close_question(question_id, status: "expired")`** instead of leaving it rotting.
+
 ---
 
-## Phase 4 & 4.5: Main-Agent Synthesis, Event Updates, Completeness Gate & Close
+## Phase 4 & 4.5: Main-Agent Synthesis, Event Updates, Question Selection, Completeness Gate & Close
 
 1. Commit all `pending_event_updates[]` from subagent receipts in **1 call** via **`attach_event_updates_batch(updates)`**.
-2. Write `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)` (morning, or on update when focus materially changes) and any cross-domain `upsert_question` (check `search_briefings` first; raise deal stage mismatches once if uncovered).
-3. Verify all 6 gate checks:
+2. Write `upsert_briefing_day(date, greeting, focus_text, calendar_summary, fun_fact, fun_joke)` (morning, or on update when focus materially changes).
+3. **Centralized Question Selection & Closed Decision Loop:**
+   - Collect `question_candidates[]` from every subagent receipt, deduplicate against `bootstrap.pending_questions[]` and `bootstrap.answered_questions[]` (plus `search_briefings`), rank by urgency/consequence/reusability under the daily budget (`created_today <= 3`, `pending_total < 5` for non-urgent), and call **`upsert_question(external_key, title, context, asked_date: bootstrap.date, tags)`** for selected candidates only.
+   - Expire any past-deadline scheduling questions in `bootstrap.pending_questions[]` via `close_question(id, "expired")`.
+   - Call **`mark_question_processed(question_id)`** on newly answered (`status == "answered"`) questions ONLY AFTER their answers were applied to this run (and any confirmed stage change succeeded via `apply_answered_topic_stage`).
+4. Verify all 6 gate checks:
    - Calendar Today + Tomorrow synced (`sync_calendar_gws`), conflicts clustered, preps auto-linked, deep briefs linked?
    - Gmail delta fetched (`fetch_gmail_delta_gws`), all kept `new`/`new_reply` threads triaged & written?
    - Slack coverage verified for run type (Morning: Tier 1 VIP rolling + Tier 2 recent + unanswered + fully paginated `is:saved`; Update: incremental Tier 1 + DMs + `reconcile_slack_carryovers(date, tz)` with incomplete-snapshot warnings if any), written with nested `messages[]` + `bucket`, and `attach_event_updates_batch` applied?
    - All `due_topics[]` updated (with Slack + Gmail checked for deals) & intel written on morning runs?
-   - Open actions, answered questions, and `bootstrap.pending_instructions[]` processed (`mark_instruction_applied` called)?
-4. Close honestly with `finish_briefing_run(run_id, status, summary)` (`completed` | `partial` | `failed`).
+   - Every gathering subagent evaluated Question triggers (`question_candidates[]` reported), Main Agent applied daily budget/dedup, expired stale pending questions, and incorporated `answered_questions[]` + `pending_instructions[]` before marking processed/applied?
+5. Close honestly with `finish_briefing_run(run_id, status, summary)` (`completed` | `partial` | `failed`).
 
 ---
 
 ## Phase 5: Concise Chat Summary
 
-Report: run type, date, `run_id`, status, `config_fingerprint`, lookback windows used (note if clamped), whether `sync_calendar_gws` and `fetch_gmail_delta_gws` ran deterministically (with skipped noise/unchanged counts), counts written per domain, Slack coverage, and only genuine warnings.
+Report: run type, date, `run_id`, status, `config_fingerprint`, lookback windows used (note if clamped), whether `sync_calendar_gws` and `fetch_gmail_delta_gws` ran deterministically (with skipped noise/unchanged counts), counts written per domain, Slack coverage, Questions summary (candidates considered / created / expired / suppressed + reason, and any answered stage updates applied), and only genuine warnings.

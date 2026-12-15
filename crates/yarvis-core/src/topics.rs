@@ -879,6 +879,108 @@ pub fn upsert_topic_update(
         .ok_or_else(|| CoreError::Message("Updated tracked topic missing".into()))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyAnsweredTopicStageInput {
+    pub question_id: i64,
+    pub topic_slug: String,
+    /// Guard: must match the topic's current `stage` (use null or empty string if currently unset).
+    #[serde(default)]
+    pub expected_current_stage: Option<String>,
+    /// New stage value (e.g. `active`, `diligence`, `post_loi`, `late_stage_ma`, `passed`, `closed`).
+    pub new_stage: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApplyAnsweredTopicStageResult {
+    pub question_id: i64,
+    pub topic_slug: String,
+    pub previous_stage: Option<String>,
+    pub new_stage: String,
+    pub updated_at: String,
+}
+
+/// Narrow, user-decision-gated stage update on `tracked_topics`.
+///
+/// Requires an answered (or processed) question with a non-empty user answer and checks
+/// `expected_current_stage` before mutating ONLY `tracked_topics.stage` & `updated_at`,
+/// preserving all other watchlist configuration, tags, guidance, and documents.
+pub fn apply_answered_topic_stage(
+    conn: &Connection,
+    input: &ApplyAnsweredTopicStageInput,
+) -> Result<ApplyAnsweredTopicStageResult> {
+    let slug = input.topic_slug.trim().to_lowercase();
+    if slug.is_empty() {
+        return Err(CoreError::Message("topic_slug cannot be empty".into()));
+    }
+    let new_stage = input.new_stage.trim().to_string();
+    if new_stage.is_empty() {
+        return Err(CoreError::Message("new_stage cannot be empty".into()));
+    }
+
+    let q_row: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT status, answer FROM questions WHERE id = ?1",
+            params![input.question_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((q_status, q_answer)) = q_row else {
+        return Err(CoreError::Message(format!(
+            "Question id {} not found",
+            input.question_id
+        )));
+    };
+    if !matches!(q_status.as_str(), "answered" | "processed")
+        || q_answer.as_deref().map(str::trim).unwrap_or("").is_empty()
+    {
+        return Err(CoreError::Message(format!(
+            "Question id {} must be answered with non-empty user text before updating topic stage (status='{q_status}')",
+            input.question_id
+        )));
+    }
+
+    let topic_row: Option<(i64, String, Option<String>)> = conn
+        .query_row(
+            "SELECT id, slug, stage FROM tracked_topics WHERE LOWER(slug) = ?1",
+            params![slug],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((topic_id, persisted_slug, current_stage)) = topic_row else {
+        return Err(CoreError::Message(format!(
+            "Tracked topic '{slug}' not found"
+        )));
+    };
+
+    let norm_opt = |s: Option<&str>| {
+        s.map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_lowercase)
+    };
+    let expected_norm = norm_opt(input.expected_current_stage.as_deref());
+    let actual_norm = norm_opt(current_stage.as_deref());
+    if expected_norm != actual_norm {
+        return Err(CoreError::Message(format!(
+            "Stage mismatch on topic '{persisted_slug}': expected {:?}, actual {:?}",
+            input.expected_current_stage, current_stage
+        )));
+    }
+
+    let now = now_utc();
+    conn.execute(
+        "UPDATE tracked_topics SET stage = ?1, updated_at = ?2 WHERE id = ?3",
+        params![new_stage, now, topic_id],
+    )?;
+
+    Ok(ApplyAnsweredTopicStageResult {
+        question_id: input.question_id,
+        topic_slug: persisted_slug,
+        previous_stage: current_stage,
+        new_stage,
+        updated_at: now,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -414,6 +414,7 @@
 						seeding={store.seeding}
 						onSelectTab={(t) => (store.activeTab = t)}
 						onOpenQuestion={(q) => store.openQuestionEditor(q)}
+						onDismissQuestion={(id) => void store.dismissQuestion(id)}
 						onToggleTag={(id) => void store.toggleTag(id)}
 						onClearTags={() => void store.clearTags()}
 						onSimulateMiddayUpdate={() => void handleMiddayUpdate()}
@@ -493,6 +494,7 @@
 						onDismissAction={(id) => void store.dismissAction(id)}
 						onSendActionToThings={(action) => store.sendActionToThings(action)}
 						onOpenQuestion={(q) => store.openQuestionEditor(q)}
+						onDismissQuestion={(id) => void store.dismissQuestion(id)}
 					/>
 				{/if}
 			</main>

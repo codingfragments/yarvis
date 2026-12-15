@@ -34,6 +34,7 @@
 		seeding: boolean;
 		onSelectTab: (tab: V2TabKey) => void;
 		onOpenQuestion: (q: QuestionPreviewV2) => void;
+		onDismissQuestion?: (questionId: number) => void;
 		onToggleTag: (id: number) => void;
 		onClearTags: () => void;
 		onSimulateMiddayUpdate: () => void;
@@ -50,6 +51,7 @@
 		seeding,
 		onSelectTab,
 		onOpenQuestion,
+		onDismissQuestion,
 		onToggleTag,
 		onClearTags,
 		onSimulateMiddayUpdate
@@ -269,16 +271,28 @@
 								{/if}
 							</div>
 
-							<button
-								type="button"
-								class="btn btn-xs shrink-0 gap-1 {isPending
-									? 'btn-primary'
-									: 'btn-ghost border border-base-content/15 text-base-content/70'}"
-								onclick={() => onOpenQuestion(q)}
-							>
-								<Pencil class="w-3 h-3" />
-								<span>{isPending ? 'Answer' : 'Edit'}</span>
-							</button>
+							<div class="flex items-center gap-1 shrink-0">
+								{#if isPending && onDismissQuestion}
+									<button
+										type="button"
+										class="btn btn-xs btn-ghost text-base-content/50 hover:text-error"
+										onclick={() => onDismissQuestion(q.id)}
+										title="Dismiss question without answering"
+									>
+										Dismiss
+									</button>
+								{/if}
+								<button
+									type="button"
+									class="btn btn-xs gap-1 {isPending
+										? 'btn-primary'
+										: 'btn-ghost border border-base-content/15 text-base-content/70'}"
+									onclick={() => onOpenQuestion(q)}
+								>
+									<Pencil class="w-3 h-3" />
+									<span>{isPending ? 'Answer' : 'Edit'}</span>
+								</button>
+							</div>
 						</div>
 
 						{#if q.answer}
