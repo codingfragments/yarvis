@@ -103,6 +103,10 @@ let highlightTimer: ReturnType<typeof setTimeout> | null = null;
 
 let activeDbPath = '';
 let activeDocsDir = '';
+let followingToday = $state(true);
+let todayProvider: (() => string | null) | null = null;
+let refreshInFlight = false;
+let refreshQueued = false;
 
 const selectedDateIndex = $derived(
 	selectedDate ? availableDates.indexOf(selectedDate) : -1
@@ -316,6 +320,13 @@ export function getDashboardV2Store() {
 		},
 		get isLatestDate() {
 			return isLatestDate;
+		},
+		get followingToday() {
+			return followingToday;
+		},
+
+		setTodayProvider(fn: (() => string | null) | null) {
+			todayProvider = fn;
 		},
 
 		toggleRightRail() {
@@ -613,9 +624,17 @@ export function getDashboardV2Store() {
 			};
 		},
 
-		async load(dbPath: string, date?: string | null, managedDocsDir?: string | null) {
+		async load(
+			dbPath: string,
+			date?: string | null,
+			managedDocsDir?: string | null,
+			followToday?: boolean
+		) {
 			activeDbPath = dbPath;
 			if (managedDocsDir !== undefined) activeDocsDir = managedDocsDir ?? '';
+			if (followToday !== undefined) {
+				followingToday = followToday;
+			}
 			if (!isTauri()) {
 				error = null;
 				return;
@@ -623,9 +642,16 @@ export function getDashboardV2Store() {
 			loading = true;
 			error = null;
 			try {
+				const liveToday = todayProvider?.() ?? null;
+				const requestedDate =
+					date !== undefined
+						? date
+						: followingToday && liveToday
+							? liveToday
+							: selectedDate;
 				const res = await v2Service.getDayOverview(
 					dbPath,
-					date ?? selectedDate,
+					requestedDate,
 					selectedTagIds,
 					activeDocsDir || null
 				);
@@ -647,6 +673,13 @@ export function getDashboardV2Store() {
 				if (selectedTopicId !== null && rightRailMode === 'topic') {
 					void fetchTopicDetail(selectedTopicId, true);
 				}
+				if (
+					inspectedEmail !== null &&
+					(!overview || !overview.emails.some((e) => e.id === inspectedEmail!.id))
+				) {
+					inspectedEmail = null;
+					if (rightRailMode === 'email') rightRailMode = 'actions';
+				}
 				reconcileInspectedSlack();
 			} catch (e) {
 				error = String(e);
@@ -655,36 +688,55 @@ export function getDashboardV2Store() {
 			}
 		},
 
-		async silentRefresh() {
+		async silentRefresh(todayOverride?: string | null) {
 			if (!activeDbPath || !isTauri()) return;
+			if (refreshInFlight) {
+				refreshQueued = true;
+				return;
+			}
+			refreshInFlight = true;
 			try {
-				const res = await v2Service.getDayOverview(
-					activeDbPath,
-					selectedDate,
-					selectedTagIds,
-					activeDocsDir || null
-				);
-				status = res.status;
-				availableDates = res.available_dates;
-				selectedDate = res.selected_date;
-				overview = res.overview;
-				lastSyncAt = new Date().toISOString();
-				if (
-					selectedEventId !== null &&
-					(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
-				) {
-					selectedEventId = null;
-					eventDetail = null;
-					if (rightRailMode === 'inspector') rightRailMode = 'actions';
-				} else if (selectedEventId !== null && rightRailMode === 'inspector') {
-					await fetchEventDetail(selectedEventId, true);
-				}
-				if (selectedTopicId !== null && rightRailMode === 'topic') {
-					await fetchTopicDetail(selectedTopicId, true);
-				}
-				reconcileInspectedSlack();
+				do {
+					refreshQueued = false;
+					const liveToday = todayOverride ?? todayProvider?.() ?? null;
+					const targetDate = followingToday && liveToday ? liveToday : selectedDate;
+					const res = await v2Service.getDayOverview(
+						activeDbPath,
+						targetDate,
+						selectedTagIds,
+						activeDocsDir || null
+					);
+					status = res.status;
+					availableDates = res.available_dates;
+					selectedDate = res.selected_date;
+					overview = res.overview;
+					lastSyncAt = new Date().toISOString();
+					if (
+						selectedEventId !== null &&
+						(!overview || !overview.calendar_events.some((e) => e.id === selectedEventId))
+					) {
+						selectedEventId = null;
+						eventDetail = null;
+						if (rightRailMode === 'inspector') rightRailMode = 'actions';
+					} else if (selectedEventId !== null && rightRailMode === 'inspector') {
+						await fetchEventDetail(selectedEventId, true);
+					}
+					if (selectedTopicId !== null && rightRailMode === 'topic') {
+						await fetchTopicDetail(selectedTopicId, true);
+					}
+					if (
+						inspectedEmail !== null &&
+						(!overview || !overview.emails.some((e) => e.id === inspectedEmail!.id))
+					) {
+						inspectedEmail = null;
+						if (rightRailMode === 'email') rightRailMode = 'actions';
+					}
+					reconcileInspectedSlack();
+				} while (refreshQueued);
 			} catch (e) {
 				error = String(e);
+			} finally {
+				refreshInFlight = false;
 			}
 		},
 
@@ -734,9 +786,11 @@ export function getDashboardV2Store() {
 		},
 
 		async selectDate(date: string) {
+			const liveToday = todayProvider?.() ?? null;
+			followingToday = Boolean(liveToday && date === liveToday);
 			selectedDate = date;
 			if (activeDbPath) {
-				await this.load(activeDbPath, date);
+				await this.load(activeDbPath, date, undefined, followingToday);
 			}
 		},
 
@@ -756,8 +810,9 @@ export function getDashboardV2Store() {
 		},
 
 		async goToToday(todayStr: string) {
+			followingToday = true;
 			if (!activeDbPath) return;
-			await this.load(activeDbPath, todayStr, activeDocsDir);
+			await this.load(activeDbPath, todayStr, activeDocsDir, true);
 		},
 
 		async seedDemo(dbPath: string, managedDocsDir: string, reset = false) {

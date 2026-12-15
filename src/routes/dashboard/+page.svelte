@@ -25,10 +25,11 @@
 	const settings = getSettingsStore();
 	const inTauri = isTauri();
 
+	let nowTick = $state(Date.now());
 	const displayTz = $derived(
 		resolveDisplayTimeZone(settings.current.timezone_mode, settings.current.pinned_timezone)
 	);
-	const todayStr = $derived(todayDateInZone(displayTz.zone));
+	const todayStr = $derived(todayDateInZone(displayTz.zone, new Date(nowTick)));
 	const isTodayDate = $derived(store.selectedDate === todayStr);
 
 	const latestRun = $derived(store.overview?.runs[0] ?? null);
@@ -37,12 +38,61 @@
 	let shortcutsOpen = $state(false);
 	let stopWatch: (() => void) | null = null;
 	let watchedPath = '';
+	let prevTodayStr = '';
+
+	function handleGoToToday() {
+		nowTick = Date.now();
+		const freshToday = todayDateInZone(displayTz.zone, new Date(nowTick));
+		prevTodayStr = freshToday;
+		void store.goToToday(freshToday);
+	}
+
+	$effect(() => {
+		if (store.lastSyncAt) {
+			nowTick = Date.now();
+		}
+	});
+
+	function syncOnWakeOrRollover(force = false) {
+		nowTick = Date.now();
+		if (!inTauri || !watchedPath) return;
+		const freshToday = todayDateInZone(displayTz.zone, new Date(nowTick));
+		const lastMs = store.lastSyncAt ? Date.parse(store.lastSyncAt) : 0;
+		const stale = Number.isNaN(lastMs) || Date.now() - lastMs > 15_000;
+		const dayRolled = Boolean(prevTodayStr && freshToday !== prevTodayStr);
+		if (force || dayRolled || stale) {
+			prevTodayStr = freshToday;
+			void store.silentRefresh(freshToday);
+		}
+	}
 
 	onMount(() => {
 		const h = window.location.hash.slice(1);
 		if ((V2_TAB_KEYS as readonly string[]).includes(h)) {
 			store.activeTab = h as V2TabKey;
 		}
+		store.setTodayProvider(() => todayDateInZone(displayTz.zone));
+		prevTodayStr = todayDateInZone(displayTz.zone);
+
+		// Keep `todayStr` reactive across midnight and recover cleanly from macOS overnight sleep
+		const clockTimer = window.setInterval(() => {
+			const nextNow = Date.now();
+			nowTick = nextNow;
+			const freshToday = todayDateInZone(displayTz.zone, new Date(nextNow));
+			if (prevTodayStr && freshToday !== prevTodayStr) {
+				prevTodayStr = freshToday;
+				if (inTauri && watchedPath) {
+					void store.silentRefresh(freshToday);
+				}
+			}
+		}, 60_000);
+
+		const onFocus = () => syncOnWakeOrRollover(false);
+		const onVisibility = () => {
+			if (!document.hidden) syncOnWakeOrRollover(false);
+		};
+		window.addEventListener('focus', onFocus);
+		document.addEventListener('visibilitychange', onVisibility);
 
 		const onKey = (e: KeyboardEvent) => {
 			if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
@@ -86,7 +136,7 @@
 				void store.nextDate();
 			} else if (e.key === 't' || e.key === 'T') {
 				e.preventDefault();
-				void store.goToToday(todayStr);
+				handleGoToToday();
 			} else if (e.key === 'r' || e.key === 'R') {
 				e.preventDefault();
 				void handleRefresh();
@@ -101,7 +151,11 @@
 		window.addEventListener('keydown', onKey);
 
 		return () => {
+			window.clearInterval(clockTimer);
+			window.removeEventListener('focus', onFocus);
+			document.removeEventListener('visibilitychange', onVisibility);
 			window.removeEventListener('keydown', onKey);
+			store.setTodayProvider(null);
 			stopWatch?.();
 			stopWatch = null;
 		};
@@ -114,7 +168,9 @@
 		if (dbPath === watchedPath) return;
 		watchedPath = dbPath;
 
-		void store.load(dbPath, todayStr, docsDir);
+		const initialToday = todayDateInZone(displayTz.zone);
+		prevTodayStr = initialToday;
+		void store.load(dbPath, initialToday, docsDir, true);
 		stopWatch?.();
 		void store.startWatching(dbPath).then((unsub) => {
 			stopWatch = unsub;
@@ -166,9 +222,13 @@
 	}
 
 	async function handleRefresh() {
+		nowTick = Date.now();
+		const freshToday = todayDateInZone(displayTz.zone, new Date(nowTick));
+		prevTodayStr = freshToday;
 		const dbPath = settings.current.db_path || '~/.yarvis/yarvis.db';
 		const docsDir = settings.current.managed_docs_dir || '~/.yarvis/docs';
-		await store.load(dbPath, store.selectedDate, docsDir);
+		const targetDate = store.followingToday ? freshToday : store.selectedDate;
+		await store.load(dbPath, targetDate, docsDir);
 	}
 
 	async function handleSeedDemo() {
@@ -258,7 +318,7 @@
 			rightRailOpen={store.rightRailOpen}
 			onPrevDate={() => void store.prevDate()}
 			onNextDate={() => void store.nextDate()}
-			onGoToToday={() => void store.goToToday(todayStr)}
+			onGoToToday={handleGoToToday}
 			onToggleTimezoneMode={() => void toggleTimezoneMode()}
 			onOpenSearch={() => (paletteOpen = true)}
 			onOpenMemory={() => void store.openMemoryDocument(settings.current.managed_docs_dir)}
