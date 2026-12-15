@@ -228,30 +228,40 @@ impl DbWatcherState {
 
         // Debounce rapid WAL bursts (~400ms), then gate on SQLite PRAGMA data_version
         // so read-only refreshes or SHM touches NEVER emit phantom dashboard:updated events.
+        // Also poll `PRAGMA data_version` every 30s as a sleep/wake fallback in case macOS
+        // FSEvents drops or coalesces notifications while the machine was asleep overnight.
         thread::spawn(move || {
             let debounce = Duration::from_millis(400);
+            let poll_interval = Duration::from_secs(30);
             let mut sentinel = DataVersionSentinel::new(db_path_for_thread.clone());
 
-            while rx.recv().is_ok() {
+            loop {
+                let got_fs_event = match rx.recv_timeout(poll_interval) {
+                    Ok(()) => true,
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => false,
+                    Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+                };
                 if gen_clone.load(Ordering::SeqCst) != 1 {
                     break;
                 }
-                let mut deadline = Instant::now() + debounce;
-                loop {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
+                if got_fs_event {
+                    let mut deadline = Instant::now() + debounce;
+                    loop {
+                        let remaining = deadline.saturating_duration_since(Instant::now());
+                        if remaining.is_zero() {
+                            break;
+                        }
+                        match rx.recv_timeout(remaining) {
+                            Ok(()) => {
+                                deadline = Instant::now() + debounce;
+                            }
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
+                            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
+                        }
+                    }
+                    if gen_clone.load(Ordering::SeqCst) != 1 {
                         break;
                     }
-                    match rx.recv_timeout(remaining) {
-                        Ok(()) => {
-                            deadline = Instant::now() + debounce;
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break,
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-                    }
-                }
-                if gen_clone.load(Ordering::SeqCst) != 1 {
-                    break;
                 }
 
                 // Gate: only emit when another connection actually committed a write!
@@ -339,6 +349,24 @@ mod tests {
         }
         assert!(sentinel.has_committed_write());
         // Second check without another write MUST return false
+        assert!(!sentinel.has_committed_write());
+
+        // Committing a new day + WAL truncate checkpoint (overnight sleep/wake pattern) MUST be detected
+        {
+            let writer = open_and_migrate(&tmp).unwrap();
+            writer
+                .execute(
+                    "INSERT INTO briefing_days (date, greeting, focus_text, calendar_summary, updated_at) VALUES ('2026-12-08', 'Morning', 'Next day', '', '2026-12-08T07:00:00Z')",
+                    [],
+                )
+                .unwrap();
+            let _: (i64, i64, i64) = writer
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })
+                .unwrap();
+        }
+        assert!(sentinel.has_committed_write());
         assert!(!sentinel.has_committed_write());
 
         let _ = std::fs::remove_file(&tmp);
